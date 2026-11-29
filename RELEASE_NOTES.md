@@ -1,5 +1,9 @@
 # DYWorker 更新内容
 
+## 0.4.1 新增
+
+- **Intel 芯片 Mac 安装包**：新增 macOS x64（Intel 芯片）的 dmg 与 zip 安装包，Intel Mac 用户可在发布页直接下载使用；Apple 芯片用户不受影响，应用内自动更新不变。
+
 ## 0.4.0 新增
 
 - **Browser Use 完整 CDP 访问权限**：支持在已连接的内置浏览器或本机外部 Chromium 浏览器会话中按需开启完整的 Chrome DevTools Protocol (CDP) 访问权限（默认关闭，位于「设置 → 安全授权」，开启前弹出高风险确认提示，受控胶囊与浏览器更多菜单同步展示状态）。
