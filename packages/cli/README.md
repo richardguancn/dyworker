@@ -53,6 +53,7 @@ cat notes.txt | dyw exec "提取关键字段" --output-schema schema.json --outp
 
 ## 主要命令
 
+- **会话内命令**：运行 `dyw` 后，输入 `/` 即可打开菜单，继续输入可筛选。用 `↑` / `↓` 选择、`Tab` 补全、`Enter` 确认、`Esc` 收起。直接输入完整命令也可以执行。单独输入 `/` 后回车可查看完整列表。
 - **执行与会话**：`dyw`、`dyw -p "<目标>"`、`dyw exec "<目标>"`、`dyw -c`（续接上次会话）、`dyw -r [id]`（列表选择或恢复指定会话）
 - **凭据、模型与诊断**：`dyw auth login|status|logout|channel <qq|feishu|wechat|remove>`、`dyw config list|get|set|unset|path`、`dyw models [--remote]`、`dyw doctor [--probe]`
 - **资产与治理**：

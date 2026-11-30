@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { PassThrough, Readable, Writable } from "node:stream";
 import test from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { createHeadlessHost } from "../packages/cli/src/headless-host.mts";
 import { runCli } from "../packages/cli/src/index.mts";
@@ -51,6 +52,7 @@ test("输入历史持久化：敏感过滤、连续去重、多行归一化、50
   const { home, ws } = await makeDirs(t);
 
   assert.equal(shouldSkipHistoryEntry(""), true);
+  assert.equal(shouldSkipHistoryEntry("/"), true);
   assert.equal(shouldSkipHistoryEntry("/exit"), true);
   assert.equal(shouldSkipHistoryEntry("dyw auth login --api-key sk-secret"), true);
   assert.equal(shouldSkipHistoryEntry("Authorization: Bearer abcdef123456"), true);
@@ -97,6 +99,90 @@ test("输入历史持久化：敏感过滤、连续去重、多行归一化、50
   const afterRepl = await loadCliHistory(home);
   assert.equal(afterRepl.at(-1), "/status");
   assert.equal(afterRepl.includes("/exit"), false);
+});
+
+test("交互终端输入 / 打开菜单，可筛选、选择、补全和收起命令", { timeout: 10000 }, async (t) => {
+  const term = process.env.TERM;
+  process.env.TERM = "xterm-256color";
+  t.after(() => {
+    if (term === undefined) delete process.env.TERM;
+    else process.env.TERM = term;
+  });
+  const { home, ws } = await makeDirs(t);
+  const host = await createHeadlessHost({
+    userDataDir: home,
+    env: {
+      DYWORKER_HOME: home,
+      DYWORKER_API_KEY: "sk-menu",
+      DYWORKER_BASE_URL: "http://mock.local/v1/chat/completions",
+      DYWORKER_MODEL: "mock-model",
+    },
+  });
+  t.after(() => host.dispose());
+  const stdin = new PassThrough();
+  stdin.isTTY = true;
+  stdin.setRawMode = () => {};
+  t.after(() => stdin.end());
+  const stdout = createCapture();
+  Object.assign(stdout.stream, { isTTY: true, columns: 80, rows: 24 });
+  const stderr = createCapture();
+  const promptsSeen = [];
+  const done = runRepl({
+    host,
+    workspacePath: ws,
+    initialSession: { id: "sess-slash-menu", messages: [] },
+    color: false,
+    stdin,
+    stdout: stdout.stream,
+    stderr: stderr.stream,
+    fetchImpl: async (_url, options) => {
+      promptsSeen.push(JSON.parse(options.body).messages.at(-1).content);
+      return {
+        ok: true,
+        json: async () => ({ choices: [{ message: { role: "assistant", content: "收到普通消息" } }] }),
+      };
+    },
+  });
+  const waitFor = async (pattern, from = 0) => {
+    const deadline = Date.now() + 1500;
+    while (!pattern.test(stdout.text().slice(from))) {
+      assert.ok(Date.now() < deadline, `未显示 ${pattern}：${JSON.stringify(stdout.text().slice(from))} ${stderr.text()}`);
+      await delay(10);
+    }
+  };
+  const press = (keys) => {
+    const from = stdout.text().length;
+    stdin.write(keys);
+    return from;
+  };
+
+  await waitFor(/dyw> /);
+  await waitFor(/> \/help.*显示帮助/, press("/"));
+  await waitFor(/> \/model.*会话模型[\s\S]*\/mode.*审批模式/, press("mo"));
+  await waitFor(/> \/mode.*审批模式/, press("\x1b[B"));
+  await waitFor(/当前审批模式：[\s\S]*dyw> /, press("\r"));
+
+  await waitFor(/> \/status.*模型状态/, press("/sta"));
+  await waitFor(/tus /, press("\t"));
+  await waitFor(/会话 ID：sess-slash-menu[\s\S]*dyw> /, press("\r"));
+
+  await waitFor(/> \/goal/, press("/g"));
+  await waitFor(/oal /, press("\x1b[B\r"));
+  assert.deepEqual(promptsSeen, []);
+  stdin.write("\x15");
+
+  await waitFor(/可用斜杠命令：[\s\S]*\/exit[\s\S]*dyw> /, press("/\r"));
+  const afterEscape = press("/");
+  await waitFor(/> \/help/, afterEscape);
+  await waitFor(/\x1b\[0J/, press("\x1b"));
+  assert.doesNotMatch(stdout.text().slice(press("\x1b[A")), /> \//);
+  stdin.write("\x15"); // 清除输入行
+
+  await waitFor(/收到普通消息[\s\S]*dyw> /, press("普通消息\r"));
+  assert.deepEqual(promptsSeen, ["普通消息"]);
+  await waitFor(/> \/exit/, press("/ex"));
+  stdin.write("it\r");
+  assert.equal(await done, 0);
 });
 
 test("/edit 外置编辑器解析、写入发送与取消，以及 Esc 快捷中断（不误判方向键）", async (t) => {
