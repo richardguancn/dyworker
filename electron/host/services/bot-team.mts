@@ -74,6 +74,8 @@ export async function createBotTeam({ dataDir, entryUrl, readSettings, host, gen
   });
   const workspace = { id: 'ds-bot-team', path: workspacePath, name: '机器人团队' };
   let closed = false, profiles: any[] = [], adapterKey = '', registration: any, botFiber: any;
+  // 上游把状态保存做成串行的后台写入；读磁盘状态前要先等它落盘。
+  let upstreamSave: (() => Promise<any>) | undefined;
   const lifetime = new AbortController();
   const history = new SessionHistoryController(ctx, observation => observation[Symbol.dispose]());
   const resolvers = hostCtx.agent?.resolvers || {};
@@ -327,6 +329,7 @@ export async function createBotTeam({ dataDir, entryUrl, readSettings, host, gen
     const upstream = await import(entryUrl);
     botFiber = await ctx.plugin({ ...upstream, apply(scope: any, config: any) {
       const runtime = upstream.createRuntime(scope, config);
+      upstreamSave = runtime.save;
       const deliver = runtime.deliver;
       runtime.deliver = (...args: any[]) => {
         const pending = deliver(...args);
@@ -341,6 +344,8 @@ export async function createBotTeam({ dataDir, entryUrl, readSettings, host, gen
 
   return {
     ctx,
+    // 等待上游串行保存队列写完：dyworker-history 等读磁盘状态的接口在保存落盘前读到的是旧快照。
+    whenSaved: () => (upstreamSave ? upstreamSave() : Promise.resolve()),
     async dispatch(request: Request) {
       if (closed) throw new Error('机器人团队已停用');
       await syncModels();
