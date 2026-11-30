@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
-import { AlertTriangle, Check, Copy, Edit3, Eye, EyeOff, Folder, Link2, Loader2, MessageSquare, Package, Radio, RefreshCw, Send, UserCheck, X } from "lucide-react";
+import { AlertTriangle, Brain, Check, Copy, Edit3, Eye, EyeOff, Folder, Link2, Loader2, MessageSquare, Package, Radio, RefreshCw, Send, Sparkles, UserCheck, X } from "lucide-react";
 import { PluginGlyph, pluginTileStyle, resolvePluginVisual } from "../../lib/pluginIcons";
 import { useLanShareStore } from "../../state/lanShareStore";
 import { useLayoutStore } from "../../state/layoutStore";
@@ -10,6 +10,8 @@ import type { LanIdentity, LanOutgoingTransfer, LanPeerRecord, LanShareKind } fr
 function kindLabel(kind: LanShareKind): string {
   if (kind === "project") return "项目";
   if (kind === "plugin") return "插件";
+  if (kind === "skill") return "个人技能";
+  if (kind === "memory") return "记忆";
   return "任务会话";
 }
 
@@ -127,6 +129,22 @@ export function LanShareSendDialog() {
     };
   }, [bridge, sendTarget]);
 
+  useEffect(() => {
+    if (!sendTarget) return;
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.stopPropagation();
+      if (editingNick) {
+        setNickDraft(nickname);
+        setEditingNick(false);
+        return;
+      }
+      closeLanShareSend();
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [closeLanShareSend, editingNick, nickname, sendTarget]);
+
   if (!sendTarget) return null;
 
   const handleRefresh = async () => {
@@ -185,6 +203,11 @@ export function LanShareSendDialog() {
         pluginTarget: sendTarget.pluginTarget,
         includeData: sendTarget.includeData,
         includeConfig: sendTarget.includeConfig,
+        skillId: sendTarget.skillId,
+        skillScope: sendTarget.skillScope,
+        memoryScope: sendTarget.memoryScope,
+        memoryId: sendTarget.memoryId,
+        memoryPageRelPath: sendTarget.memoryPageRelPath,
       });
       if (res?.transfer) {
         setTransfersByPeer((prev) => ({
@@ -237,7 +260,15 @@ export function LanShareSendDialog() {
     } catch {}
   };
 
-  const KindIcon = sendTarget.kind === "project" ? Folder : sendTarget.kind === "plugin" ? Package : MessageSquare;
+  const KindIcon = sendTarget.kind === "project"
+    ? Folder
+    : sendTarget.kind === "plugin"
+      ? Package
+      : sendTarget.kind === "skill"
+        ? Sparkles
+        : sendTarget.kind === "memory"
+          ? Brain
+          : MessageSquare;
   const pluginKey = String(sendTarget.pluginTarget || "").trim();
   const bundleVisual = pluginKey ? pluginBundleVisuals[pluginKey] : undefined;
   const pluginVisual = sendTarget.kind === "plugin"
@@ -258,7 +289,7 @@ export function LanShareSendDialog() {
     : undefined;
 
   return createPortal(
-    <div className="dialog-overlay" role="dialog" aria-label="局域网分享">
+    <div className="dialog-overlay lan-share-overlay" role="dialog" aria-label="局域网分享">
       <div className="add-plugin-dialog lan-share-dialog">
         <header className="add-plugin-header">
           <div className="add-plugin-header-title">

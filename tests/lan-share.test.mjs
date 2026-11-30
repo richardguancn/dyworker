@@ -492,7 +492,7 @@ test("设置序列化与前端/Preload/主进程局域网分享接线契约", as
   assert.match(ipc, /lan-share:remove-peer/);
   assert.match(ipc, /lan-share:send/);
   assert.match(ipc, /lan-share:respond-incoming/);
-  assert.match(ipc, /inject:\s*\[["']sessions["'],\s*["']plugins["'],\s*["']loader["']\]/);
+  assert.match(ipc, /inject:\s*\[["']sessions["'],\s*["']plugins["'],\s*["']loader["'],\s*["']skills["'],\s*["']memory["']\]/);
   assert.doesNotMatch(ipc, /cachedSettings\s*=\s*saved/);
   assert.match(ipc, /onLanShareReady/);
   assert.match(settingsIpc, /applyLanShareSettings/);

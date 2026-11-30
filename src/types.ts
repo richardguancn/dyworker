@@ -1136,6 +1136,11 @@ export interface DyworkerBridge {
     pluginTarget?: string;
     includeData?: boolean;
     includeConfig?: boolean;
+    skillId?: string;
+    skillScope?: "single" | "all";
+    memoryScope?: "single" | "page" | "all";
+    memoryId?: string;
+    memoryPageRelPath?: string;
   }): Promise<{ ok: boolean; transferId?: string; transfer?: LanOutgoingTransfer; error?: string }>;
   cancelLanShare?(payload: { transferId: string }): Promise<{ ok: boolean; error?: string }>;
   respondLanShareIncoming?(payload: {
@@ -1143,6 +1148,7 @@ export interface DyworkerBridge {
     accepted: boolean;
     importData?: boolean;
     overwriteData?: boolean;
+    overwriteExisting?: boolean;
     importConfig?: boolean;
   }): Promise<{ ok: boolean; accepted?: boolean; kind?: LanShareKind; importResult?: any; error?: string }>;
   onLanSharePeersUpdated?(callback: (peers: LanPeerRecord[]) => void): () => void;
@@ -1744,7 +1750,7 @@ export interface PluginShareImportResult extends PluginInstallResult {
   importedConfig?: boolean;
 }
 
-export type LanShareKind = "session" | "project" | "plugin";
+export type LanShareKind = "session" | "project" | "plugin" | "skill" | "memory";
 
 export interface LanIdentity {
   deviceId: string;

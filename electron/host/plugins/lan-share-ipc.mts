@@ -7,7 +7,8 @@ import { randomBytes } from "node:crypto";
 import { promises as fsSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { LanShareService } from "../../lan-share.mts";
+import { LanShareService, parseLanShareKind } from "../../lan-share.mts";
+import { buildMemorySharePackage, importMemorySharePackage } from "../../memory-share.mts";
 import { tryBuildOfflineLocalInstallRunner } from "../../plugin-authoring.mts";
 import {
   exportPluginSharePackage,
@@ -15,6 +16,7 @@ import {
   unpackSharePackageToManagedDir,
 } from "../../plugin-share.mts";
 import { exportFileName, parseTransferPackage } from "../../session-transfer.mts";
+import { buildSkillSharePackage, unpackAndImportSkillSharePackage } from "../../skill-share.mts";
 import { commitTransferPackageImport, prepareTransferPackagePayload } from "./transfer-ipc.mts";
 
 function loadOrCreateDeviceId(dataDir: string): string {
@@ -51,7 +53,7 @@ export function lanShareIpcPlugin(deps: any) {
   return {
     name: "ipc:lan-share",
     // 调用 ctx.plugins.installPackage / setEnabled 时，cordis 4 会校验当前 fiber 是否声明了 loader
-    inject: ["sessions", "plugins", "loader"],
+    inject: ["sessions", "plugins", "loader", "skills", "memory"],
     apply(ctx: any) {
       const {
         trustedHandle,
@@ -161,6 +163,32 @@ export function lanShareIpcPlugin(deps: any) {
               importedConfig: unpacked.pluginConfig !== undefined,
             };
             broadcast("lan-share:imported", { kind: "plugin", offer, result });
+            return result;
+          }
+
+          if (offer.kind === "skill") {
+            const result = await unpackAndImportSkillSharePackage({
+              buffer,
+              skillsService: ctx.skills,
+              homeDir: ctx.skills?.homeDir || os.homedir(),
+              overwriteExisting: Boolean(importOptions?.overwriteExisting),
+              senderName: offer.sender?.displayName,
+            });
+            if (result?.ok) {
+              broadcast("lan-share:imported", { kind: "skill", offer, result });
+            }
+            return result;
+          }
+
+          if (offer.kind === "memory") {
+            const result = await importMemorySharePackage({
+              buffer,
+              memoryService: ctx.memory,
+              senderName: offer.sender?.displayName,
+            });
+            if (result?.ok) {
+              broadcast("lan-share:imported", { kind: "memory", offer, result });
+            }
             return result;
           }
 
@@ -288,7 +316,59 @@ export function lanShareIpcPlugin(deps: any) {
         try {
           await refreshSettingsSnapshot();
           const peerId = String(payload?.peerId || "").trim();
-          const kind = payload?.kind === "project" ? "project" : payload?.kind === "plugin" ? "plugin" : "session";
+          const kind = parseLanShareKind(payload?.kind) || "session";
+          const resolvedAppVersion = String(appVersion || app?.getVersion?.() || "");
+
+          if (kind === "skill") {
+            const allSkills = await ctx.skills.read(String(payload?.workspacePath || ""));
+            let targets: any[] = [];
+            let scopeLabel = "单个技能";
+            if (payload?.skillScope === "all") {
+              targets = allSkills.filter((item: any) => item && !item.pluginId && !item.builtIn && item.source !== "builtin");
+              scopeLabel = "全部个人技能";
+            } else {
+              const skillId = String(payload?.skillId || "").trim();
+              if (!skillId) return { ok: false, error: "缺少要分享的技能标识" };
+              const matched = allSkills.find((item: any) => String(item?.id || "") === skillId && !item?.pluginId);
+              if (!matched) return { ok: false, error: "找不到要分享的个人技能" };
+              targets = [matched];
+            }
+            const packaged = await buildSkillSharePackage(targets, { appVersion: resolvedAppVersion, scopeLabel });
+            if (!packaged.ok || !packaged.buffer) {
+              return { ok: false, error: packaged.error || "个人技能打包失败" };
+            }
+            return await service.sendOffer({
+              peerId,
+              kind: "skill",
+              title: packaged.title!,
+              fileName: packaged.fileName!,
+              meta: packaged.meta,
+              payloadBuffer: packaged.buffer,
+            });
+          }
+
+          if (kind === "memory") {
+            const pages = await ctx.memory.list();
+            const memoryScope = payload?.memoryScope === "single" || payload?.memoryScope === "page" ? payload.memoryScope : "all";
+            const packaged = buildMemorySharePackage({
+              pages,
+              scope: memoryScope,
+              memoryId: payload?.memoryId,
+              pageRelPath: payload?.memoryPageRelPath,
+              appVersion: resolvedAppVersion,
+            });
+            if (!packaged.ok || !packaged.buffer) {
+              return { ok: false, error: packaged.error || "记忆打包失败" };
+            }
+            return await service.sendOffer({
+              peerId,
+              kind: "memory",
+              title: packaged.title!,
+              fileName: packaged.fileName!,
+              meta: packaged.meta,
+              payloadBuffer: packaged.buffer,
+            });
+          }
 
           if (kind === "plugin") {
             const target = String(payload?.pluginTarget || "").trim();
@@ -385,6 +465,7 @@ export function lanShareIpcPlugin(deps: any) {
           importOptions: {
             importData: payload?.importData !== false,
             overwriteData: Boolean(payload?.overwriteData),
+            overwriteExisting: Boolean(payload?.overwriteExisting),
             importConfig: payload?.importConfig !== false,
             allowIncompatible: Boolean(payload?.allowIncompatible),
           },

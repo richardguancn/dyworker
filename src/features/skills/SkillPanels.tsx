@@ -1,6 +1,8 @@
-import { ArrowUpRight, FileCode2, FolderOpen, LoaderCircle, Pencil, Plus, RefreshCw, Search, Sparkles, Trash2, X } from "lucide-react";
+import { ArrowUpRight, FileCode2, FolderOpen, LoaderCircle, Pencil, Plus, Radio, RefreshCw, Search, Sparkles, Trash2, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { defaultSettings } from "../../lib/settings";
+import { useLanShareStore } from "../../state/lanShareStore";
+import { useSessionStore } from "../../state/sessionStore";
 import type { ProviderSettings, SkillLibraryConfig, SkillLibrarySearchResult, SkillRecord } from "../../types";
 import { t } from "../../i18n";
 
@@ -194,12 +196,39 @@ export function SkillsPanel({
   onCreate: () => void;
 }) {
   const [query, setQuery] = useState("");
+  const openLanShareSend = useLanShareStore((s) => s.openLanShareSend);
+  const personalSkills = useMemo(
+    () => items.filter((skill) => !skill.pluginId && !skill.builtIn && skill.source !== "builtin"),
+    [items],
+  );
   const filteredItems = useMemo(() => {
     const text = query.trim().toLowerCase();
     if (!text) return items;
     return items.filter((skill) => [skill.name, skill.description, skill.path, skill.sourceLabel]
       .some((value) => String(value || "").toLowerCase().includes(text)));
   }, [items, query]);
+
+  const shareAllPersonalSkills = () => {
+    if (!personalSkills.length) return;
+    openLanShareSend({
+      kind: "skill",
+      skillScope: "all",
+      workspacePath: useSessionStore.getState().workspacePath,
+      title: "全部个人技能",
+      subtitle: `共 ${personalSkills.length} 个个人技能（不含内置模板）`,
+    });
+  };
+
+  const shareSingleSkill = (skill: SkillRecord) => {
+    openLanShareSend({
+      kind: "skill",
+      skillScope: "single",
+      skillId: skill.id,
+      workspacePath: useSessionStore.getState().workspacePath,
+      title: skill.name,
+      subtitle: skill.path ? "文件技能（含所在目录文件）" : "本地工作模板",
+    });
+  };
 
   return (
     <div className="skills-panel">
@@ -213,6 +242,16 @@ export function SkillsPanel({
         </div>
         <div className="skill-management-actions">
         <button type="button" className="button-primary" onClick={onCreate}><Plus size={13} />{t("skills.create", "创建技能")}</button>
+        <button
+          type="button"
+          className="button-secondary"
+          disabled={!personalSkills.length}
+          title={personalSkills.length ? "将全部个人自定义技能通过局域网分享给同事" : "暂无可分享的个人自定义技能"}
+          onClick={shareAllPersonalSkills}
+        >
+          <Radio size={13} />
+          局域网分享
+        </button>
         <button type="button" className="button-secondary" onClick={onRefresh}>
           <RefreshCw size={13} />
           {t("skills.refresh", "刷新技能")}
@@ -268,10 +307,20 @@ export function SkillsPanel({
                   <input type="checkbox" checked={skill.enabled} disabled={Boolean(skill.availabilityReason)} onChange={(event) => onToggle(skill.id, event.target.checked)} />
                 </label>
               </div>
-              {(skill.path || !skill.readOnly) && (
+              {(!skill.pluginId || skill.path || !skill.readOnly) && (
                 <div className="skill-item-foot">
                   {skill.path ? <small className="skill-path" title={skill.path}>{skill.path}</small> : <span />}
                   <div className="skill-actions">
+                    {!skill.pluginId && (
+                      <button
+                        className="icon-button subtle tiny"
+                        title="局域网分享"
+                        onClick={() => shareSingleSkill(skill)}
+                        aria-label={`局域网分享技能 ${skill.name}`}
+                      >
+                        <Radio size={13} />
+                      </button>
+                    )}
                     {skill.path && (
                       <button className="icon-button subtle tiny" onClick={() => onOpen(skill)} aria-label={`打开技能 ${skill.name}`}>
                         <FolderOpen size={13} />

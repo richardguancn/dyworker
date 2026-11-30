@@ -9,6 +9,11 @@ export interface LanShareSendTarget {
   pluginTarget?: string;
   includeData?: boolean;
   includeConfig?: boolean;
+  skillId?: string;
+  skillScope?: "single" | "all";
+  memoryScope?: "single" | "page" | "all";
+  memoryId?: string;
+  memoryPageRelPath?: string;
   icon?: string;
   iconColor?: string;
   author?: string;

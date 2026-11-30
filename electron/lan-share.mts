@@ -23,8 +23,24 @@ export const OFFER_TTL_MS = 600_000;
 export const MAX_CONTROL_JSON_BYTES = 64 * 1024;
 export const MAX_SESSION_TRANSFER_BYTES = 512 * 1024 * 1024;
 export const MAX_PLUGIN_TRANSFER_BYTES = 50 * 1024 * 1024;
+export const MAX_SKILL_TRANSFER_BYTES = 20 * 1024 * 1024;
+export const MAX_MEMORY_TRANSFER_BYTES = 10 * 1024 * 1024;
 
-export type LanShareKind = "session" | "project" | "plugin";
+export type LanShareKind = "session" | "project" | "plugin" | "skill" | "memory";
+
+export function parseLanShareKind(value: unknown): LanShareKind | "" {
+  if (value === "session" || value === "project" || value === "plugin" || value === "skill" || value === "memory") {
+    return value;
+  }
+  return "";
+}
+
+export function maxTransferBytesForKind(kind: LanShareKind): number {
+  if (kind === "plugin") return MAX_PLUGIN_TRANSFER_BYTES;
+  if (kind === "skill") return MAX_SKILL_TRANSFER_BYTES;
+  if (kind === "memory") return MAX_MEMORY_TRANSFER_BYTES;
+  return MAX_SESSION_TRANSFER_BYTES;
+}
 
 export interface LanIdentity {
   deviceId: string;
@@ -1009,7 +1025,7 @@ export class LanShareService {
           return;
         }
         const body = await readRequestJson(req);
-        const kind = body?.kind === "project" ? "project" : body?.kind === "plugin" ? "plugin" : body?.kind === "session" ? "session" : "";
+        const kind = parseLanShareKind(body?.kind);
         const transferId = String(body?.transferId || "").trim();
         const title = String(body?.title || "").trim();
         const fileName = String(body?.fileName || "").trim();
@@ -1023,7 +1039,7 @@ export class LanShareService {
           writeJsonResponse(res, 400, { ok: false, error: "分享请求参数不完整" });
           return;
         }
-        const maxSize = kind === "plugin" ? MAX_PLUGIN_TRANSFER_BYTES : MAX_SESSION_TRANSFER_BYTES;
+        const maxSize = maxTransferBytesForKind(kind);
         if (!Number.isFinite(sizeBytes) || sizeBytes <= 0 || sizeBytes > maxSize) {
           writeJsonResponse(res, 413, { ok: false, error: "分享文件体积超出允许上限" });
           return;
@@ -1180,7 +1196,7 @@ export class LanShareService {
       return { ok: false, error: "目标地址不在局域网可信范围内" };
     }
 
-    const maxSize = options.kind === "plugin" ? MAX_PLUGIN_TRANSFER_BYTES : MAX_SESSION_TRANSFER_BYTES;
+    const maxSize = maxTransferBytesForKind(options.kind);
     if (!Buffer.isBuffer(options.payloadBuffer) || options.payloadBuffer.length === 0) {
       return { ok: false, error: "分享内容为空" };
     }
@@ -1335,7 +1351,7 @@ export class LanShareService {
       }, 5000);
     } catch {}
 
-    const maxBytes = offer.kind === "plugin" ? MAX_PLUGIN_TRANSFER_BYTES : MAX_SESSION_TRANSFER_BYTES;
+    const maxBytes = maxTransferBytesForKind(offer.kind);
     let downloaded: Buffer;
     try {
       const dlUrl = `http://${offer.senderIp}:${offer.sender.httpPort}/lan-share/download`
