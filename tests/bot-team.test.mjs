@@ -49,7 +49,12 @@ async function settle(team, roomId) {
     await Promise.all(team.ctx.agents.list().map(agent => agent.whenIdle()));
     await new Promise(resolve => setTimeout(resolve, 20));
     const roomBusy = roomId ? (await call(team, 'room-progress', { roomId })).length > 0 : false;
-    if (!roomBusy && team.ctx.agents.list().every(agent => agent.status === 'idle')) return;
+    if (!roomBusy && team.ctx.agents.list().every(agent => agent.status === 'idle')) {
+      // 上游把保存做成串行后台写入，而 dyworker-history 读的是磁盘状态：
+      // 回复刚结束就断言会读到还没写入最后一条的旧快照，先等保存队列落盘。
+      await team.whenSaved();
+      return;
+    }
   }
   throw new Error('机器人没有完成回复');
 }
