@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { ArrowLeft, Pencil, Plus, Trash2, Upload } from "lucide-react";
+import { ArrowLeft, Download, Pencil, Plus, Trash2 } from "lucide-react";
 import type { McpServerConfig, ProviderSettings } from "./types";
 
 type Pair = [string, string];
@@ -90,7 +90,7 @@ export function McpSettingsPanel({ value, onSave }: { value: ProviderSettings; o
       </fieldset>
       <div className="mcp-editor-actions"><button type="button" className="plugins-add-button" disabled={busy} onClick={() => void save()}>{busy ? '保存中…' : '保存'}</button></div>
     </> : <>
-      <header className="mcp-list-heading"><h3>MCP</h3><div><button type="button" className="plugins-text-button" disabled={busy} onClick={() => void importBundle()}><Upload size={14}/>导入 .mcpb</button><button type="button" className="plugins-add-button" disabled={busy} onClick={() => edit(blank())}><Plus size={14}/>添加 MCP</button></div></header>
+      <header className="mcp-list-heading"><h3>MCP</h3><div><button type="button" className="plugins-text-button" disabled={busy} onClick={() => void importBundle()}><Download size={14}/>导入 .mcpb</button><button type="button" className="plugins-add-button" disabled={busy} onClick={() => edit(blank())}><Plus size={14}/>添加 MCP</button></div></header>
       <p className="dialog-note">连接本地或网络上的工具服务。</p>
       {value.mcpServers.length === 0 && <p className="dialog-note">还没有添加 MCP。</p>}
       {value.mcpServers.map(server => <div className="mcp-server-row" key={server.id}>

@@ -30,3 +30,4 @@ docs/product/
 docs/copyright/
 __pycache__/
 *.pyc
+dyworker-cli-*.tgz
