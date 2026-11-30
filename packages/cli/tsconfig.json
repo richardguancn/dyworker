@@ -1,0 +1,43 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "lib": ["ES2022"],
+    "types": ["node"],
+    "rootDir": "../..",
+    "outDir": "./dist",
+    "strict": false,
+    "noImplicitThis": true,
+    "noImplicitAny": false,
+    "verbatimModuleSyntax": true,
+    "rewriteRelativeImportExtensions": true,
+    "esModuleInterop": true,
+    "isolatedModules": true,
+    "skipLibCheck": true
+  },
+  "include": [
+    "src/**/*.mts",
+    "../../electron/**/*.mts",
+    "../../electron/**/*.ts",
+    "../../electron/migration-types.d.ts"
+  ],
+  "exclude": [
+    "dist",
+    "../../electron/main.mts",
+    "../../electron/desktop/**",
+    "../../electron/scripts/**",
+    "../../electron/host/plugins/*-ipc.mts",
+    "../../electron/app-updater.mts",
+    "../../electron/local-reviewer.mts",
+    "../../electron/local-asr*.mts",
+    "../../electron/local-tts*.mts",
+    "../../electron/local-decision*.mts",
+    "../../electron/linux-window-shadow.mts",
+    "../../electron/appearance*.mts",
+    "../../electron/mac-store*.mts",
+    "../../electron/computer-use.mts",
+    "../../electron/clipboard-image.mts",
+    "../../electron/localstorage-import.mts"
+  ]
+}

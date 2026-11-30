@@ -1,0 +1,17 @@
+[Unit]
+Description=DYWorker Headless Service (dyw serve)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/srv/dyworker/workspace
+Environment=DYWORKER_HOME=/var/lib/dyworker
+Environment=DYWORKER_SERVE_TOKEN=replace-with-strong-token
+ExecStart=/usr/bin/env dyw serve --host 127.0.0.1 --port 4318 --scheduler --channels
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

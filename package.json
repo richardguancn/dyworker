@@ -12,6 +12,9 @@
   "homepage": "https://github.com/richardguancn/dyworker",
   "private": true,
   "type": "module",
+  "workspaces": [
+    "packages/*"
+  ],
   "main": "dist/electron/main.mjs",
   "engines": {
     "node": ">=22.18"
@@ -42,7 +45,9 @@
     "package:windows:x64": "node scripts/build.mjs package windows-x64",
     "preview": "vite preview",
     "build:plugins": "node scripts/build-plugins.mjs",
-    "build:icons": "node scripts/build-linux-icons.mjs"
+    "build:icons": "node scripts/build-linux-icons.mjs",
+    "build:cli": "node scripts/build-cli.mjs",
+    "test:cli": "node --test --test-concurrency=1 --test-force-exit \"tests/cli-*.test.mjs\""
   },
   "dependencies": {
     "@deepseek-ai/cordis": "4.0.5-alpha.1",

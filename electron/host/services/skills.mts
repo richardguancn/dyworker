@@ -107,8 +107,8 @@ export class SkillsService extends Service {
     super(ctx, "skills");
     this.dir = config.dir;
     this.homeDir = config.homeDir;
-    this.curated = readCuratedPlugins(config.curatedRoot || bundledCuratedRoot());
-    this.curated.catch(() => {});
+    this.curated = readCuratedPlugins(config.curatedRoot || bundledCuratedRoot())
+      .catch((err: any) => (err?.code === "ENOENT" ? [] : Promise.reject(err)));
   }
 
   file(name) {

@@ -1,0 +1,87 @@
+{
+  "name": "@dyworker/cli",
+  "version": "0.4.1",
+  "description": "DYWorker 无头命令行工具（dyw）—— 本地及服务器 AI 办公与自动化助手",
+  "license": "MIT",
+  "type": "module",
+  "author": {
+    "name": "麻雀软件科技（深圳）有限公司",
+    "email": "guandengyu@gmail.com",
+    "url": "https://www.maquesoft.com/"
+  },
+  "homepage": "https://github.com/richardguancn/dyworker",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "bin": {
+    "dyw": "./bin/dyw.mjs"
+  },
+  "files": [
+    "bin/**",
+    "dist/**",
+    "deploy/**",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "node ../../scripts/build-cli.mjs",
+    "test": "node --test --test-concurrency=1 \"../../tests/cli-*.test.mjs\""
+  },
+  "dependencies": {
+    "@deepseek-ai/cordis": "4.0.5-alpha.1",
+    "@deepseek-ai/cordis-plugin-include": "1.0.10-alpha.1",
+    "@deepseek-ai/cordis-plugin-loader": "1.0.6-alpha.1",
+    "@deepseek-ai/dsh-agent": "0.2.1-alpha.1",
+    "@deepseek-ai/dsh-agent-loop": "0.2.1-alpha.1",
+    "@deepseek-ai/dsh-app-boot": "0.2.1-alpha.1",
+    "@deepseek-ai/dsh-attachment": "0.2.1-alpha.1",
+    "@deepseek-ai/dsh-attachment-local": "0.2.1-alpha.1",
+    "@deepseek-ai/dsh-client-file-upload": "0.2.1-alpha.1",
+    "@deepseek-ai/dsh-commands": "0.2.1-alpha.1",
+    "@deepseek-ai/dsh-compaction-basic": "0.2.1-alpha.1",
+    "@deepseek-ai/dsh-compaction-tool-result-pruner": "0.2.1-alpha.1",
+    "@deepseek-ai/dsh-config-editor": "0.2.1-alpha.1",
+    "@deepseek-ai/dsh-fs-local": "0.2.1-alpha.1",
+    "@deepseek-ai/dsh-jobs-local": "0.2.1-alpha.1",
+    "@deepseek-ai/dsh-llm": "0.2.1-alpha.1",
+    "@deepseek-ai/dsh-ptc-runtime-node": "0.2.1-alpha.1",
+    "@deepseek-ai/dsh-sandbox-local": "0.2.1-alpha.1",
+    "@deepseek-ai/dsh-sandbox-policy": "0.2.1-alpha.1",
+    "@deepseek-ai/dsh-session": "0.2.1-alpha.1",
+    "@deepseek-ai/dsh-session-persistence": "0.2.1-alpha.1",
+    "@deepseek-ai/dsh-session-persistence-jsonl": "0.2.1-alpha.1",
+    "@deepseek-ai/dsh-session-projection": "0.2.1-alpha.1",
+    "@deepseek-ai/dsh-session-projection-cache": "0.2.1-alpha.1",
+    "@deepseek-ai/dsh-session-query": "0.2.1-alpha.1",
+    "@deepseek-ai/dsh-session-query-sqlite": "0.2.1-alpha.1",
+    "@deepseek-ai/dsh-session-title": "0.2.1-alpha.1",
+    "@deepseek-ai/dsh-settings": "0.2.1-alpha.1",
+    "@deepseek-ai/dsh-storage": "0.2.1-alpha.1",
+    "@deepseek-ai/dsh-storage-domain": "0.2.1-alpha.1",
+    "@deepseek-ai/dsh-storage-json": "0.2.1-alpha.1",
+    "@deepseek-ai/dsh-subagent": "0.2.1-alpha.1",
+    "@deepseek-ai/dsh-subagent-fork-in-process": "0.2.1-alpha.1",
+    "@deepseek-ai/dsh-subagent-spawn-in-process": "0.2.1-alpha.1",
+    "@deepseek-ai/dsh-subprocess-local": "0.2.1-alpha.1",
+    "@deepseek-ai/dsh-system-prompt": "0.2.1-alpha.1",
+    "@deepseek-ai/dsh-token-meter": "0.2.1-alpha.1",
+    "@deepseek-ai/dsh-tool-ask-user": "0.2.1-alpha.1",
+    "@deepseek-ai/dsh-tool-jobs": "0.2.1-alpha.1",
+    "@deepseek-ai/dsh-tool-subagent": "0.2.1-alpha.1",
+    "@deepseek-ai/dsh-tool-subagent-control": "0.2.1-alpha.1",
+    "@deepseek-ai/dsh-tool-workflow": "0.2.1-alpha.1",
+    "@deepseek-ai/dsh-tools": "0.2.1-alpha.1",
+    "@deepseek-ai/dsh-typert-protocol": "0.2.1-alpha.1",
+    "@deepseek-ai/dsh-user-questions": "0.2.1-alpha.1",
+    "@deepseek-ai/dsh-workflow-ptc": "0.2.1-alpha.1",
+    "@modelcontextprotocol/sdk": "^1.32.1",
+    "adm-zip": "^0.6.1",
+    "js-yaml": "^5.4.2",
+    "qrcode": "^1.5.4",
+    "semver": "^7.7.3",
+    "typescript": "^5.7.2",
+    "zod": "^3.24.0"
+  },
+  "optionalDependencies": {
+    "weixin-clawbot": "^1.0.0"
+  }
+}
