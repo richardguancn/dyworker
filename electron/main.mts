@@ -1959,7 +1959,15 @@ function notifyInboxItem(item) {
 function notifyLanIncoming(offer) {
   if (typeof Notification?.isSupported === "function" && Notification.isSupported()) {
     try {
-      const kindLabel = offer.kind === "project" ? "项目" : offer.kind === "plugin" ? "插件" : "任务会话";
+      const kindLabel = offer.kind === "project"
+        ? "项目"
+        : offer.kind === "plugin"
+          ? "插件"
+          : offer.kind === "skill"
+            ? "个人技能"
+            : offer.kind === "memory"
+              ? "记忆"
+              : "任务会话";
       const senderLabel = offer.sender?.account
         ? `${offer.sender.displayName}（${offer.sender.account}）`
         : (offer.sender?.displayName || "局域网同事");

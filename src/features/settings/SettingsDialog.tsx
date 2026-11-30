@@ -20,6 +20,7 @@ import { VoiceSettingsPanel } from "./VoiceSettingsPanel";
 import type { ApprovalMode, AppUpdateStatus, DecisionLocalStatus, ModelProfile, ProviderSettings, ReviewerLocalStatus, ScheduleRecord, SettingsTab, SkillRecord, TtsLocalStatus, UsageRecord, VoiceLocalStatus, WikiMemoryPage, WikiMemoryRow } from "../../types";
 import { blobToWavMono } from "../../lib/audio";
 import { settingsWithProfile } from "../../lib/settings";
+import { useLanShareStore } from "../../state/lanShareStore";
 import { useSettingsStore } from "../../state/settingsStore";
 import { t, useLocale } from "../../i18n";
 
@@ -364,10 +365,12 @@ export function SettingsDialog({
     return () => discardSession();
   }, []);
 
-  // Esc 关闭设置（与现有弹窗一致；菜单的 Esc 监听只在菜单打开时挂载，互不干扰）
+  // Esc 关闭设置（与现有弹窗一致；菜单或局域网分享弹窗打开时不穿透关闭设置页）
   useEffect(() => {
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
       if (event.key !== "Escape") return;
+      const lan = useLanShareStore.getState();
+      if (lan.sendTarget || lan.incomingQueue.length > 0) return;
       onClose();
     };
     window.addEventListener("keydown", onKeyDown);

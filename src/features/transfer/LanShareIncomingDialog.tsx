@@ -1,18 +1,52 @@
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
-import { AlertTriangle, Check, Folder, Loader2, MessageSquare, Package, Radio, UserCheck, X } from "lucide-react";
+import { AlertTriangle, Brain, Check, Folder, Loader2, MessageSquare, Package, Radio, Sparkles, UserCheck, X } from "lucide-react";
 import { PluginGlyph, pluginTileStyle } from "../../lib/pluginIcons";
 import { formatShareBytes } from "../../lib/pluginShare";
 import { useLanShareStore } from "../../state/lanShareStore";
+import { refreshMemories, refreshSkills } from "../../state/panelActions";
 import { useSessionStore } from "../../state/sessionStore";
 import { pluginHotMountRef } from "../../state/sharedRefs";
 import { useViewStore } from "../../state/viewStore";
-import type { LanShareKind, SessionRecord } from "../../types";
+import type { LanIncomingOffer, LanShareKind, SessionRecord } from "../../types";
 
 function kindTitle(kind: LanShareKind): string {
   if (kind === "project") return "项目";
   if (kind === "plugin") return "插件";
+  if (kind === "skill") return "个人技能";
+  if (kind === "memory") return "记忆";
   return "任务会话";
+}
+
+function describeOfferSummary(offer: LanIncomingOffer): string {
+  if (offer.kind === "plugin") {
+    return `包名：${offer.meta?.packageName || offer.fileName}${offer.meta?.pluginVersion ? ` · v${offer.meta.pluginVersion}` : ""}`;
+  }
+  if (offer.kind === "skill") {
+    const count = Number(offer.meta?.skillCount || 1);
+    const tplCount = Number(offer.meta?.templateCount || 0);
+    const dirCount = Number(offer.meta?.directoryCount || 0);
+    const fileCount = Number(offer.meta?.fileCount || 0);
+    if (count === 1) {
+      if (dirCount === 1) {
+        return `1 个文件技能${fileCount ? `（含 ${fileCount} 个文件）` : ""}`;
+      }
+      return "1 个本地工作模板";
+    }
+    const detail = [tplCount ? `本地模板 ${tplCount}` : "", dirCount ? `文件技能 ${dirCount}` : ""].filter(Boolean).join("，");
+    const names = Array.isArray(offer.meta?.skillNames) && offer.meta.skillNames.length
+      ? ` · ${offer.meta.skillNames.slice(0, 3).join("、")}${offer.meta.skillNames.length > 3 ? " 等" : ""}`
+      : "";
+    return `共 ${count} 个个人技能${detail ? `（${detail}）` : ""}${names}`;
+  }
+  if (offer.kind === "memory") {
+    const count = Number(offer.meta?.memoryCount || 1);
+    const cats = Array.isArray(offer.meta?.categories) && offer.meta.categories.length
+      ? ` · ${offer.meta.categories.join("、")}`
+      : "";
+    return `${count} 条记忆${cats}`;
+  }
+  return `${offer.meta?.sessionCount || 1} 个任务${offer.meta?.attachmentCount ? ` · ${offer.meta.attachmentCount} 个附件` : ""}`;
 }
 
 function platformLabel(platform: string): string {
@@ -31,6 +65,7 @@ export function LanShareIncomingDialog() {
   const [busyAction, setBusyAction] = useState<"" | "accept" | "reject">("");
   const [importData, setImportData] = useState(true);
   const [overwriteData, setOverwriteData] = useState(false);
+  const [overwriteExisting, setOverwriteExisting] = useState(false);
   const [importConfig, setImportConfig] = useState(true);
   const [error, setError] = useState("");
 
@@ -41,6 +76,7 @@ export function LanShareIncomingDialog() {
     if (!current) return;
     setImportData(Boolean(current.meta?.includesData));
     setOverwriteData(false);
+    setOverwriteExisting(false);
     setImportConfig(Boolean(current.meta?.includesConfig));
     setError("");
   }, [current?.transferId]);
@@ -68,6 +104,26 @@ export function LanShareIncomingDialog() {
           void pluginHotMountRef.current.mountClientPlugin(entryId, { openSlot: true }).catch(() => null);
         }
         setNotice(`已从局域网接收并安装插件「${res.displayName || payload.offer?.title || entryId}」`);
+        return;
+      }
+
+      if (payload?.kind === "skill") {
+        void refreshSkills(false);
+        const res = payload.result || {};
+        const parts = [`已从局域网接收并导入 ${res.total ?? res.added ?? 0} 个个人技能`];
+        if (res.overwritten) parts.push(`覆盖 ${res.overwritten} 个`);
+        if (res.renamed) parts.push(`同名另存 ${res.renamed} 个`);
+        setNotice(parts.join("，"));
+        return;
+      }
+
+      if (payload?.kind === "memory") {
+        void refreshMemories();
+        const res = payload.result || {};
+        const parts = [`已从局域网接收并导入 ${res.added ?? 0} 条记忆`];
+        if (res.skipped) parts.push(`跳过 ${res.skipped} 条重复`);
+        if (res.convertedToGlobal) parts.push(`${res.convertedToGlobal} 条项目记忆转为全局`);
+        setNotice(parts.join("，"));
         return;
       }
 
@@ -110,6 +166,7 @@ export function LanShareIncomingDialog() {
         accepted,
         importData,
         overwriteData,
+        overwriteExisting,
         importConfig,
       });
       if (!accepted) {
@@ -128,10 +185,22 @@ export function LanShareIncomingDialog() {
     }
   };
 
-  const KindIcon = current.kind === "project" ? Folder : current.kind === "plugin" ? Package : MessageSquare;
+  const KindIcon = current.kind === "project"
+    ? Folder
+    : current.kind === "plugin"
+      ? Package
+      : current.kind === "skill"
+        ? Sparkles
+        : current.kind === "memory"
+          ? Brain
+          : MessageSquare;
   const senderLabel = current.sender?.displayName || current.sender?.account || current.sender?.host || "局域网用户";
   const hasPluginData = current.kind === "plugin" && Boolean(current.meta?.includesData);
   const hasPluginConfig = current.kind === "plugin" && Boolean(current.meta?.includesConfig);
+  const isSkillOffer = current.kind === "skill";
+  const isMemoryOffer = current.kind === "memory";
+  const memoryPreview = isMemoryOffer ? String(current.meta?.preview || "").trim() : "";
+  const workspaceItemCount = isMemoryOffer ? Number(current.meta?.workspaceItemCount || 0) : 0;
   const pluginIconId = current.kind === "plugin" ? String(current.meta?.icon || "").trim() : "";
   const pluginIconColor = current.kind === "plugin" ? String(current.meta?.iconColor || "").trim() : "";
   const pluginAuthor = current.kind === "plugin" ? String(current.meta?.author || "").trim() : "";
@@ -140,7 +209,7 @@ export function LanShareIncomingDialog() {
     : undefined;
 
   return createPortal(
-    <div className="dialog-overlay" role="dialog" aria-label="收到局域网分享">
+    <div className="dialog-overlay lan-share-overlay" role="dialog" aria-label="收到局域网分享">
       <div className="add-plugin-dialog lan-share-incoming-dialog">
         <header className="add-plugin-header">
           <div className="add-plugin-header-title">
@@ -199,13 +268,32 @@ export function LanShareIncomingDialog() {
               {pluginAuthor ? <span className="plugin-tag">{pluginAuthor}</span> : null}
               <span className="plugin-tag">{formatShareBytes(current.sizeBytes)}</span>
             </div>
-            <p>
-              {current.kind === "plugin"
-                ? `包名：${current.meta?.packageName || current.fileName}${current.meta?.pluginVersion ? ` · v${current.meta.pluginVersion}` : ""}`
-                : `${current.meta?.sessionCount || 1} 个任务${current.meta?.attachmentCount ? ` · ${current.meta.attachmentCount} 个附件` : ""}`}
-            </p>
+            <p>{describeOfferSummary(current)}</p>
           </div>
         </div>
+
+        {isSkillOffer ? (
+          <div className="plugin-share-data-box">
+            <label className="plugin-share-checkbox">
+              <input
+                type="checkbox"
+                checked={overwriteExisting}
+                disabled={busyAction !== ""}
+                onChange={(e) => setOverwriteExisting(e.target.checked)}
+              />
+              <span>如本机已有同名技能，允许覆盖（默认另存保留本机技能）</span>
+            </label>
+          </div>
+        ) : null}
+
+        {isMemoryOffer && (memoryPreview || workspaceItemCount > 0) ? (
+          <div className="plugin-share-data-box">
+            {memoryPreview ? <p className="dialog-note">{memoryPreview}{memoryPreview.length >= 80 ? "…" : ""}</p> : null}
+            {workspaceItemCount > 0 ? (
+              <p className="dialog-note">包含 {workspaceItemCount} 条项目记忆，若本机无对应工作目录将自动转为全局记忆导入。</p>
+            ) : null}
+          </div>
+        ) : null}
 
         {hasPluginData || hasPluginConfig ? (
           <div className="plugin-share-data-box">

@@ -408,6 +408,10 @@
 }
 
 /* ---- 局域网分享（发送 & 接收弹窗） ---- */
+.dialog-overlay.lan-share-overlay {
+  z-index: 140;
+}
+
 .lan-share-dialog,
 .lan-share-incoming-dialog {
   width: min(560px, calc(100vw - 48px));
