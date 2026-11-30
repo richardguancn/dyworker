@@ -1,7 +1,7 @@
 // 任务侧栏：从 App.tsx 抽出的 <aside className="sidebar"> 整段与其中的会话项渲染闭包。
 // 机械搬运，不改类名/文案/aria；App 内部逻辑（selectSession、createTask 等）仍留在 App.tsx，
 // 这里只通过 props 接收状态与回调。
-import { Bell, Bot, ChevronDown, ChevronRight, Folder, FolderOpen, LayoutGrid, LoaderCircle, Moon, MoreHorizontal, Package, Pin, Search, SquarePen, Upload, X } from "lucide-react";
+import { Bell, Bot, ChevronDown, ChevronRight, Download, Folder, FolderOpen, LayoutGrid, LoaderCircle, Moon, MoreHorizontal, Package, Pin, Radio, Search, SquarePen, X } from "lucide-react";
 import type { Dispatch, ReactNode, SetStateAction } from "react";
 import { AppLogo } from "../AppLogo";
 import { PluginGlyph, resolvePluginVisual } from "../lib/pluginIcons";
@@ -261,7 +261,7 @@ export function Sidebar(props: SidebarProps) {
                 title={t("sidebar.importPackageDesc", "导入任务或项目（支持 .dyworker 迁移包及 DeepSeek 导出 .zip / conversations.json）")}
                 onClick={() => void importSessionPackage()}
               >
-                <Upload size={14} />
+                <Download size={14} />
               </button>
             </div>
             {workspaceGroupOpen.__projects__ !== false && <div className="workspace-session-list">
@@ -341,11 +341,11 @@ export function Sidebar(props: SidebarProps) {
                               subtitle: `${group.sessions.length} 个任务`,
                             });
                           }}>
-                            <Upload size={15} />
+                            <Radio size={15} />
                             <span>局域网分享项目…</span>
                           </button>
                           <button role="menuitem" onClick={() => { setWorkspaceMenuPath(null); void importSessionPackage(); }}>
-                            <Upload size={15} />
+                            <Download size={15} />
                             <span>导入任务或项目…</span>
                           </button>
                         </div>
