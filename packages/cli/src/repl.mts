@@ -14,33 +14,13 @@ import type { HeadlessHost } from "./headless-host.mts";
 import { cliHistoryPath } from "./paths.mts";
 import { createColorizer } from "./renderer.mts";
 import { executeAgentTurn, resolveOrCreateSession } from "./session-runner.mts";
+import { completeSlashCommand, createSlashMenuReadline, slashHelpText } from "./slash-menu.mts";
 
 const MAX_CLI_HISTORY = 500;
 
-const SLASH_COMMANDS = [
-  "/help",
-  "/model",
-  "/mode",
-  "/effort",
-  "/goal",
-  "/edit",
-  "/image",
-  "/cost",
-  "/review",
-  "/rewind",
-  "/skills",
-  "/memory",
-  "/compact",
-  "/resume",
-  "/diff",
-  "/status",
-  "/clear",
-  "/exit",
-];
-
 export function shouldSkipHistoryEntry(line: string): boolean {
   const trimmed = String(line || "").trim();
-  if (!trimmed) return true;
+  if (!trimmed || trimmed === "/") return true;
   if (/^\/(exit|quit)\b/i.test(trimmed)) return true;
   if (/--(api-key|app-secret|token|webhook-secret)\b/i.test(trimmed)) return true;
   if (/\bBearer\s+[A-Za-z0-9._-]{8,}/i.test(trimmed)) return true;
@@ -322,6 +302,7 @@ export async function runRepl(options: ReplOptions): Promise<number> {
   const stderr = options.stderr || process.stderr;
   const c = createColorizer(options.color);
   const isTTY = Boolean((stdin as any).isTTY && (stdout as any).isTTY);
+  const supportsSlashMenu = isTTY && process.env.TERM !== "dumb";
 
   let session = options.initialSession;
   let currentModel = options.host.runtimeConfig.settings.model || "";
@@ -354,16 +335,14 @@ export async function runRepl(options: ReplOptions): Promise<number> {
     stdout.write(
       `${c.dim("模型：")}${currentModel || "未配置"}${currentEffort ? ` (${currentEffort})` : ""}  ${c.dim("审批：")}${currentMode}  ${c.dim("引擎：")}${currentRuntime}  ${c.dim("会话：")}${session.id}\n`,
     );
-    stdout.write(`${c.dim("输入任务直接对话，/help 查看命令，行尾 \\ 或 \"\"\" 支持多行，Esc 或 Ctrl+C 中断当前轮次。")}\n\n`);
+    const slashHint = supportsSlashMenu ? "输入 / 打开命令菜单（↑↓ 选择、Tab 补全）" : "输入 / 或 /help 后回车查看命令";
+    stdout.write(`${c.dim(`输入任务直接对话，${slashHint}，行尾 \\ 或 \"\"\" 支持多行，Esc 或 Ctrl+C 中断当前轮次。`)}\n\n`);
   };
 
   printBanner();
 
   const completer = (line: string): [string[], string] => {
-    if (line.startsWith("/")) {
-      const hits = SLASH_COMMANDS.filter((cmd) => cmd.startsWith(line));
-      return [hits.length ? hits : SLASH_COMMANDS, line];
-    }
+    if (line.startsWith("/")) return completeSlashCommand(line);
     const atMatch = line.match(/(?:^|\s)@([^\s]*)$/);
     if (atMatch) {
       const prefix = atMatch[1] || "";
@@ -375,6 +354,7 @@ export async function runRepl(options: ReplOptions): Promise<number> {
 
   const queuedLines: string[] = [];
   let activePromptResolver: ((line: string | null) => void) | null = null;
+  let allowSlashMenu = false;
   let rlEnded = false;
   let suppressClose = false;
   let exitRequested = false;
@@ -420,15 +400,15 @@ export async function runRepl(options: ReplOptions): Promise<number> {
 
   const createRl = () => {
     rlEnded = false;
-    const instance = readline.createInterface({
-      input: stdin,
-      output: stdout,
-      terminal: isTTY,
+    const lineOptions = {
       escapeCodeTimeout: 50,
       completer,
       history: [...historyLines].reverse(),
       historySize: MAX_CLI_HISTORY,
-    });
+    };
+    const instance = supportsSlashMenu
+      ? createSlashMenuReadline(stdin, stdout, lineOptions, () => allowSlashMenu && activePromptResolver !== null)
+      : readline.createInterface({ ...lineOptions, input: stdin, output: stdout, terminal: isTTY });
     attachRlHandlers(instance);
     return instance;
   };
@@ -445,7 +425,7 @@ export async function runRepl(options: ReplOptions): Promise<number> {
     rl.close();
   };
 
-  const askLine = (promptText: string): Promise<string | null> => {
+  const askLine = (promptText: string, slashMenu = false): Promise<string | null> => {
     if (queuedLines.length > 0) {
       return Promise.resolve(queuedLines.shift()!);
     }
@@ -453,6 +433,7 @@ export async function runRepl(options: ReplOptions): Promise<number> {
       return Promise.resolve(null);
     }
     return new Promise<string | null>((resolve) => {
+      allowSlashMenu = slashMenu;
       activePromptResolver = resolve;
       rl.setPrompt(promptText);
       rl.prompt();
@@ -483,7 +464,7 @@ export async function runRepl(options: ReplOptions): Promise<number> {
   };
 
   const readLogicalInput = async (): Promise<string | null> => {
-    const firstLine = await askLine(`${c.cyan("dyw>")} `);
+    const firstLine = await askLine(`${c.cyan("dyw>")} `, true);
     if (firstLine === null) return null;
     const trimmed = firstLine.trim();
     if (trimmed === '"""') {
@@ -603,31 +584,9 @@ export async function runRepl(options: ReplOptions): Promise<number> {
     const argRest = raw.trim().slice(parts[0].length).trim();
 
     switch (cmd) {
+      case "/":
       case "/help":
-        stdout.write(
-          [
-            "可用斜杠命令：",
-            "  /help                     显示帮助",
-            "  /model [模型名]           查看或临时切换当前会话模型",
-            "  /mode [模式]              查看或切换审批模式（interactive|reviewer|auto|full-access|deny-changes）",
-            "  /effort [low|medium|high] 查看或切换推理强度",
-            "  /goal <目标>              以持续目标循环模式自动推进与验收",
-            "  /edit [草稿]              拉起外置编辑器（$VISUAL/$EDITOR）撰写长提示词并发送",
-            "  /image <路径> [提示词]    附带本地图片提交给视觉模型分析",
-            "  /cost                     查看本会话累计 Token 消耗、上下文占比与耗时",
-            "  /review [关注点]          基于当前 Git 变更（Diff）发起代码或文档审查",
-            "  /rewind [n]               回退最近 n 轮对话（默认 1 轮）重新提问",
-            "  /skills                   列出当前工作区可用技能/工作模板",
-            "  /memory [add 文本|search 词] 查看、新增或检索长期记忆",
-            "  /compact                  调用当前模型将早期对话压缩为语义摘要",
-            "  /resume [sessionId]       列出或切换到历史会话",
-            "  /diff                     查看当前工作区 Git 变更摘要",
-            "  /status                   显示当前会话、工作区、模型与用量状态",
-            "  /clear                    开启一个新的空白会话",
-            "  /exit                     退出 dyw",
-            "",
-          ].join("\n"),
-        );
+        stdout.write(slashHelpText());
         return "continue";
 
       case "/exit":

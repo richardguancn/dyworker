@@ -394,3 +394,47 @@ test("auth login 交互输入在提示输出前先关闭回显 (setRawMode(true)
   assert.equal(errOut.includes("sk-tty-secret"), false);
   assert.ok(errOut.includes("*************"));
 });
+
+test("@dyworker/cli dependencies 满足 --legacy-peer-deps 传递必需 peerDependencies 闭包", async () => {
+  const rootDir = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..");
+  const cliPkg = JSON.parse(await fs.readFile(path.join(rootDir, "packages/cli/package.json"), "utf8"));
+  const rootNm = path.join(rootDir, "node_modules");
+
+  const installed = new Map();
+  const queue = Object.keys(cliPkg.dependencies || {});
+  while (queue.length) {
+    const pkgName = queue.shift();
+    if (installed.has(pkgName)) continue;
+    const pkgDir = path.join(rootNm, pkgName);
+    const pjPath = path.join(pkgDir, "package.json");
+    let pj;
+    try {
+      pj = JSON.parse(await fs.readFile(pjPath, "utf8"));
+    } catch {
+      continue;
+    }
+    installed.set(pkgName, { pkgDir, pj });
+    for (const depName of Object.keys(pj.dependencies || {})) {
+      if (!installed.has(depName)) queue.push(depName);
+    }
+  }
+
+  const missing = [];
+  for (const [pkgName, { pkgDir, pj }] of installed) {
+    const peers = pj.peerDependencies || {};
+    const meta = pj.peerDependenciesMeta || {};
+    for (const peerName of Object.keys(peers)) {
+      if (meta[peerName]?.optional) continue;
+      let hasNested = false;
+      try {
+        await fs.access(path.join(pkgDir, "node_modules", peerName));
+        hasNested = true;
+      } catch {}
+      if (!installed.has(peerName) && !hasNested) {
+        missing.push(`${peerName} <- ${pkgName}`);
+      }
+    }
+  }
+
+  assert.deepEqual(missing, [], `存在未闭包的必需 peerDependencies: ${missing.join(", ")}`);
+});
