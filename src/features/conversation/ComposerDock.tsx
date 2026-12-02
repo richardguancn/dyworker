@@ -19,6 +19,7 @@ import { PluginSlotView } from "../../PluginSlotView";
 import { formatWakeTime } from "../../wakeNote";
 import { clientHost } from "../../pluginRuntime/clientHostSingleton.ts";
 import { reasoningModelKey } from "../../../electron/model-reasoning.ts";
+import { findContextLimitOverride, parseModelContextOverride } from "../../../electron/model-context.ts";
 import { saveComposerReasoning } from "../../state/settingsActions";
 import { useSessionStore } from "../../state/sessionStore";
 import type { ConversationPaneProps } from "./ConversationPane";
@@ -84,6 +85,26 @@ export function ComposerDock(props: ComposerDockProps) {
     canSend, sendMessage, runningRunIdsRef,
     atBottom, viewportRef,
   } = props;
+  const profiles = settings.profiles || [];
+  const sameCredential = (profile: typeof profiles[number]) => profile.endpoint === settings.endpoint && profile.apiKey === settings.apiKey;
+  const credentials = new Set<string>();
+  const savedCredentials = modelMenuOpen ? profiles.filter((profile) => {
+    const credential = JSON.stringify([profile.endpoint, profile.apiKey]);
+    if (credentials.has(credential)) return false;
+    credentials.add(credential);
+    return true;
+  }) : [];
+  const modelChoices = new Map<string, { id: string; contextLimit?: number }>();
+  if (modelMenuOpen && hasModel) {
+    for (const item of composerModels || []) modelChoices.set(item.id, item);
+    for (const model of [settings.model, ...profiles.filter(sameCredential).map(profile => profile.model)]) {
+      const { name, contextLimit } = parseModelContextOverride(model);
+      if (!modelChoices.has(name) || model === settings.model) {
+        const override = findContextLimitOverride(settings.contextLimitOverrides, settings.endpoint, model);
+        modelChoices.set(name, { id: model, contextLimit: contextLimit || override?.contextLimit || modelChoices.get(name)?.contextLimit });
+      }
+    }
+  }
   const creationModeActive = Boolean(activeSession?.creationMode && activeSession?.runtime !== "dsh");
   const prevCreationRef = useRef<{ sessionId: string; active: boolean }>({
     sessionId: activeSession?.id || activeId || "",
@@ -627,10 +648,10 @@ export function ComposerDock(props: ComposerDockProps) {
                   </button>
                   {modelMenuOpen && (
                     <div className="model-menu" role="menu">
-                      {(settings.profiles || []).length ? (<>
-                        <div className="model-menu-title">{t("composer.savedModels", "已保存模型")}</div>
-                        {(settings.profiles || []).map((profile) => {
-                          const active = profile.endpoint === settings.endpoint && profile.model === settings.model;
+                      {savedCredentials.some(profile => !sameCredential(profile)) ? (<>
+                        <div className="model-menu-title">{t("model.savedProfiles", "常用模型")}</div>
+                        {savedCredentials.map((profile) => {
+                          const active = sameCredential(profile);
                           return (
                             <button
                               key={profile.id}
@@ -638,6 +659,7 @@ export function ComposerDock(props: ComposerDockProps) {
                               role="menuitem"
                               className={active ? "active" : ""}
                               onClick={() => void activateModelProfile(profile)}
+                              aria-current={active || undefined}
                             >
                               <span>
                                 <strong>{profile.name}</strong>
@@ -653,11 +675,9 @@ export function ComposerDock(props: ComposerDockProps) {
                           <LoaderCircle className="spin" size={12} />
                           {t("composer.fetchingModels", "正在获取可用模型…")}
                         </div>
-                      ) : composerModels?.length ? (<>
+                      ) : modelChoices.size ? (<>
                         <div className="model-menu-title">{t("composer.availableModels", "此密钥可用模型")}</div>
-                        {composerModels
-                          .filter((item) => !(settings.profiles || []).some((profile) => profile.endpoint === settings.endpoint && profile.model === item.id))
-                          .map((item) => {
+                        {[...modelChoices.values()].map((item) => {
                             const active = settings.model === item.id;
                             return (
                               <button
@@ -666,6 +686,7 @@ export function ComposerDock(props: ComposerDockProps) {
                                 role="menuitem"
                                 className={active ? "active" : ""}
                                 onClick={() => void switchComposerModel(item.id)}
+                                aria-current={active || undefined}
                               >
                                 <span>
                                   <strong>{item.id}</strong>

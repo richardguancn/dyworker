@@ -337,7 +337,8 @@ function normalizeProfiles(profiles) {
     const endpoint = String(item?.endpoint || "").trim();
     const model = String(item?.model || "").trim();
     if (!endpoint || !model) continue;
-    const identity = `${endpoint}\n${model}`;
+    const apiKey = String(item?.apiKey || "").trim();
+    const identity = JSON.stringify([endpoint, model, apiKey, !apiKey && item?.encrypted ? item.id : null]);
     if (seen.has(identity)) continue;
     seen.add(identity);
     normalized.push({
@@ -345,7 +346,7 @@ function normalizeProfiles(profiles) {
       name: String(item?.name || model).trim() || model,
       endpoint,
       model,
-      apiKey: String(item?.apiKey || "").trim(),
+      apiKey,
       // 思考强度（见 model-reasoning.ts；空串表示当前模型的默认配置）
       reasoningEffort: String(item?.reasoningEffort || "").trim(),
       transcriptionEndpoint: String(item?.transcriptionEndpoint || "").trim(),

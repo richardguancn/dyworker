@@ -7,14 +7,15 @@ import { sensitivePathGuardPlugin } from "../../../electron/host/plugins/sensiti
 import { createExternalBrowserAgent } from "../../../electron/browser-cdp-external.mts";
 import { browserToolDefinitions } from "../../../electron/browser.mts";
 import { FEISHU_DOC_TOOL_NAMES, handleFeishuDocTool } from "../../../electron/channels/feishu-docs.mts";
+import { COMPUTER_USE_SERVER_ID, isComputerUseTool } from "../../../electron/computer-use.mts";
+import { createComputerUseRuntime } from "../../../electron/desktop/computer-use-runtime.mts";
 import { resolveMcpServer } from "../../../electron/mcp-config.mts";
 import { HttpMcpClient } from "../../../electron/mcp-http.mts";
 import { McpClient } from "../../../electron/mcp.mts";
 import { handleSessionTool, SESSION_TOOL_NAMES, sessionToolDefinitions } from "../../../electron/session-tools.mts";
 import { pluginToolResult } from "../../../electron/host/services/tools.mts";
+import { discoverCliComputerUseServer, isComputerUseEnvEnabled, type ComputerUseSource } from "./computer-use.mts";
 import { resolveRuntimeConfig, writeCliConfig, type RuntimeConfigResolution } from "./credentials.mts";
-
-const COMPUTER_USE_SERVER_ID = "computer-use";
 
 async function readJsonArray(filePath: string): Promise<any[]> {
   try {
@@ -153,6 +154,9 @@ export interface HeadlessHostOptions {
     reasoningEffort?: string;
   };
   enableExternalBrowser?: boolean;
+  enableComputerUse?: boolean;
+  computerUseRuntime?: ReturnType<typeof createComputerUseRuntime>;
+  computerUseServer?: ReturnType<typeof discoverCliComputerUseServer>["server"];
   mountPlugins?: boolean;
   schedulerHooks?: any;
 }
@@ -164,6 +168,15 @@ export interface HeadlessHost {
   refreshConfig: () => Promise<RuntimeConfigResolution>;
   createExtraToolRouter: (settings: any, workspacePath: string, routerCtx?: any) => any;
   mcp: ReturnType<typeof createHeadlessMcpRuntime>;
+  computerUse: {
+    enabled: boolean;
+    available: boolean;
+    active: boolean;
+    source: ComputerUseSource;
+    command: string;
+    stopRun: (sessionId: string, runId: string) => Promise<void>;
+    stopAll: () => Promise<void>;
+  };
   backgroundTasks: ReturnType<typeof createBackgroundTasksManager>;
   dispose: () => Promise<void>;
 }
@@ -186,7 +199,24 @@ export async function createHeadlessHost(options: HeadlessHostOptions): Promise<
   let shuttingDown = false;
   let runtimeConfig = await resolveRuntimeConfig({ userDataDir, env, flags });
   const enableExternalBrowser = Boolean(options.enableExternalBrowser || runtimeConfig.cliConfig.browserCdp);
+  const enableComputerUse = Boolean(
+    options.enableComputerUse
+      || runtimeConfig.cliConfig.computerUse
+      || isComputerUseEnvEnabled(env),
+  );
   const mountPlugins = Boolean(options.mountPlugins || runtimeConfig.cliConfig.mountPlugins);
+
+  const discoveredCU = options.computerUseServer !== undefined
+    ? { server: options.computerUseServer, source: (options.computerUseServer ? "custom" : "none") as ComputerUseSource }
+    : discoverCliComputerUseServer({ env });
+  const computerUseRuntime = enableComputerUse
+    ? (options.computerUseRuntime ?? (discoveredCU.server ? createComputerUseRuntime(discoveredCU.server) : null))
+    : null;
+  if (enableComputerUse && !computerUseRuntime) {
+    console.warn(
+      "[computer-use] 已开启本机操作，但未检测到 open-computer-use 二进制；请确认已安装可选依赖 open-computer-use 或设置 DYWORKER_COMPUTER_USE_DIR。",
+    );
+  }
 
   const mcp = createHeadlessMcpRuntime(() => shuttingDown);
   const backgroundTasks = createBackgroundTasksManager();
@@ -292,6 +322,20 @@ export async function createHeadlessHost(options: HeadlessHostOptions): Promise<
       if (String(name).startsWith("browser__")) {
         return ensureBrowser().handle(name, args, { allowExternalPath: context.allowExternalPath });
       }
+      if (isComputerUseTool(name)) {
+        if (!computerUseRuntime) {
+          return {
+            ok: false,
+            result: "当前未启用或未检测到本机操作（Computer Use）组件，请添加 --computer-use 或运行 dyw config set computerUse true",
+          };
+        }
+        const toolSignal = AbortSignal.any([lifetime.signal, ...[currentRun.signal, context.signal].filter(Boolean)]);
+        return computerUseRuntime.call(name, args, {
+          sessionId: currentRun.sessionId,
+          runId: currentRun.runId,
+          signal: toolSignal,
+        });
+      }
       if (ctx.tools.owns(name)) {
         const executed = await ctx.tools.execute(name, args, {
           sessionId,
@@ -314,6 +358,7 @@ export async function createHeadlessHost(options: HeadlessHostOptions): Promise<
     route.setExecutionResult = () => {};
     route.dispose = async () => {
       lifetime.abort(new Error("任务已结束"));
+      await computerUseRuntime?.stopRun(currentRun.sessionId, currentRun.runId).catch(() => {});
       if (externalBrowser) {
         externalBrowsers.delete(externalBrowser);
         await externalBrowser.dispose?.().catch(() => {});
@@ -328,6 +373,7 @@ export async function createHeadlessHost(options: HeadlessHostOptions): Promise<
     userDataDir,
     homeDir,
     safeStorage: noopSafeStorage,
+    includeDesktopSkills: false,
     mountPlugins,
     startBackgroundTask: (p: any) => backgroundTasks.startTask(p),
     agentResolvers: {
@@ -357,7 +403,11 @@ export async function createHeadlessHost(options: HeadlessHostOptions): Promise<
       history: () => ({ search: searchHistory, readContext: readHistoryContext }),
       hasPendingWakeForSession: (sessionId: string) => ctx.scheduler.hasPendingForSession(sessionId),
       registerWake: (wake: any) => ctx.scheduler.registerWake(wake),
-      mcpExtraTools: (settings: any) => mcp.extraTools(settings),
+      mcpExtraTools: async (settings: any) => {
+        const cuDefs = computerUseRuntime ? await computerUseRuntime.definitions() : [];
+        const userMcpDefs = await mcp.extraTools(settings);
+        return [...cuDefs, ...userMcpDefs];
+      },
       agentExtraTools: (mcpTools: any[] = []) => [
         ...mcpTools,
         ...(enableExternalBrowser ? browserToolDefinitions() : []),
@@ -403,6 +453,15 @@ export async function createHeadlessHost(options: HeadlessHostOptions): Promise<
     },
     createExtraToolRouter,
     mcp,
+    computerUse: {
+      enabled: enableComputerUse,
+      available: Boolean(computerUseRuntime || discoveredCU.server),
+      active: Boolean(computerUseRuntime),
+      source: discoveredCU.source,
+      command: discoveredCU.server?.command || "",
+      stopRun: (sessionId: string, runId: string) => computerUseRuntime?.stopRun(sessionId, runId) ?? Promise.resolve(),
+      stopAll: () => computerUseRuntime?.stopAll() ?? Promise.resolve(),
+    },
     backgroundTasks,
     async dispose() {
       shuttingDown = true;
@@ -410,6 +469,7 @@ export async function createHeadlessHost(options: HeadlessHostOptions): Promise<
       backgroundTasks.cleanupAll();
       await Promise.allSettled([...externalBrowsers].map((b) => b.dispose?.()));
       externalBrowsers.clear();
+      await computerUseRuntime?.stopAll().catch(() => {});
       await mcp.closeAll().catch(() => {});
       await disposeHost(ctx);
     },

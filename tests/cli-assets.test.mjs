@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { Writable } from "node:stream";
 import test from "node:test";
+import { createHost, disposeHost } from "../electron/host/context.mts";
 import { createHeadlessHost } from "../packages/cli/src/headless-host.mts";
 import { runCli } from "../packages/cli/src/index.mts";
 
@@ -85,7 +86,8 @@ test("资产治理子命令：memory / rules / skill / sessions / mcp / audit", 
     0,
   );
   const skills = JSON.parse(skillList.text());
-  assert.ok(skills.some((s) => s.name === "公文起草"));
+  assert.ok(skills.some((s) => s.name === "技能制作"));
+  assert.ok(!skills.some((s) => s.id === "builtin-official-draft" || s.id.startsWith("builtin-plugin:")));
 
   // 4. sessions & audit
   const host = await createHeadlessHost({ userDataDir: home, env });
@@ -130,6 +132,40 @@ test("资产治理子命令：memory / rules / skill / sessions / mcp / audit", 
     0,
   );
   assert.deepEqual(JSON.parse(mcpList.text()), []);
+});
+
+test("CLI 不加载桌面办公技能，保留共享目录中的模板和自装技能", async (t) => {
+  const { home, ws } = await makeDirs(t);
+  const skillsFile = path.join(home, "skills.json");
+  const desktop = await createHost({ userDataDir: home });
+  try {
+    assert.ok((await desktop.skills.read()).some((skill) => skill.name === "公文起草"));
+    assert.ok(await desktop.skills.update({ id: "builtin-official-draft", name: "已改名的内置办公模板" }));
+    assert.equal((await desktop.skills.setCuratedEnabled("openai-templates", true)).ok, true);
+    assert.ok((await desktop.skills.read()).some((skill) => skill.pluginId === "openai-templates" && skill.enabled));
+  } finally {
+    await disposeHost(desktop);
+  }
+  const before = await fs.readFile(skillsFile, "utf8");
+  const workspaceSkill = path.join(ws, ".agents", "skills", "local-skill");
+  await fs.mkdir(workspaceSkill, { recursive: true });
+  await fs.writeFile(path.join(workspaceSkill, "SKILL.md"), "---\nname: local-skill\n---\n核对工作区日志。\n");
+
+  const cli = await createHeadlessHost({ userDataDir: home, homeDir: home, mountPlugins: true });
+  try {
+    const skills = await cli.ctx.skills.read(ws);
+    assert.ok(skills.some((skill) => skill.name === "local-skill"));
+    assert.ok(!skills.some((skill) => skill.id === "builtin-official-draft" || skill.id === "builtin-meeting-minutes"));
+    assert.deepEqual(await cli.ctx.skills.listCurated(ws), []);
+    assert.equal(await fs.readFile(skillsFile, "utf8"), before);
+
+    const custom = await cli.ctx.skills.append({ name: "公文起草", instructions: "用户自定义的工作模板。" });
+    assert.ok((await cli.ctx.skills.read(ws)).some((skill) => skill.id === custom.id && skill.name === "公文起草"));
+    const stored = JSON.parse(await fs.readFile(skillsFile, "utf8"));
+    assert.ok(stored.some((skill) => skill.id === "builtin-official-draft" && skill.name === "已改名的内置办公模板"));
+  } finally {
+    await cli.dispose();
+  }
 });
 
 test("mcp add/disable/enable/remove、sessions search/delete、memory remove/consolidate 与 skill enable/disable/remove", async (t) => {

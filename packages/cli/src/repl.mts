@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import crypto from "node:crypto";
-import { existsSync, promises as fs, readdirSync } from "node:fs";
+import { existsSync, promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
@@ -10,13 +10,16 @@ import { resolveModelContextLimit } from "../../../electron/model-context.ts";
 import { restoredConversation } from "../../../electron/session-archive.mts";
 import { normalizeApprovalMode } from "../../../electron/settings.mts";
 import { EXIT_CODES } from "./args.mts";
+import { readClipboardImage } from "./clipboard-image.mts";
 import type { HeadlessHost } from "./headless-host.mts";
+import { completeSlashCommand, createInputMenuReadline, slashHelpText } from "./input-menu.mts";
 import { cliHistoryPath } from "./paths.mts";
 import { createColorizer } from "./renderer.mts";
 import { executeAgentTurn, resolveOrCreateSession } from "./session-runner.mts";
-import { completeSlashCommand, createSlashMenuReadline, slashHelpText } from "./slash-menu.mts";
 
 const MAX_CLI_HISTORY = 500;
+
+type ReplLine = { raw: string; text: string; clipboardImages: string[] };
 
 export function shouldSkipHistoryEntry(line: string): boolean {
   const trimmed = String(line || "").trim();
@@ -193,33 +196,6 @@ export function attachEscAbortListener(
   return { pause, resume, dispose };
 }
 
-function listWorkspaceCompletableFiles(workspacePath: string, prefix: string): string[] {
-  const root = path.resolve(workspacePath);
-  const results: string[] = [];
-  const walk = (relDir: string, depth: number) => {
-    if (results.length >= 40 || depth > 3) return;
-    const dir = relDir ? path.join(root, relDir) : root;
-    let entries: any[];
-    try {
-      entries = readdirSync(dir, { withFileTypes: true });
-    } catch {
-      return;
-    }
-    for (const entry of entries) {
-      if (results.length >= 40) break;
-      if (entry.name.startsWith(".") || entry.name === "node_modules" || entry.name === "dist") continue;
-      const rel = relDir ? `${relDir}/${entry.name}` : entry.name;
-      if (entry.isDirectory()) {
-        walk(rel, depth + 1);
-      } else if (!prefix || rel.toLowerCase().startsWith(prefix.toLowerCase())) {
-        results.push(rel);
-      }
-    }
-  };
-  walk("", 0);
-  return results;
-}
-
 export async function compactSessionWithModel(options: {
   host: HeadlessHost;
   session: any;
@@ -293,6 +269,7 @@ export interface ReplOptions {
   stdout?: NodeJS.WritableStream;
   stderr?: NodeJS.WritableStream;
   fetchImpl?: typeof fetch;
+  readClipboardImage?: () => Promise<string | null>;
   openEditor?: (initialText: string) => Promise<string | null>;
 }
 
@@ -302,7 +279,7 @@ export async function runRepl(options: ReplOptions): Promise<number> {
   const stderr = options.stderr || process.stderr;
   const c = createColorizer(options.color);
   const isTTY = Boolean((stdin as any).isTTY && (stdout as any).isTTY);
-  const supportsSlashMenu = isTTY && process.env.TERM !== "dumb";
+  const supportsInputMenu = isTTY && process.env.TERM !== "dumb";
 
   let session = options.initialSession;
   let currentModel = options.host.runtimeConfig.settings.model || "";
@@ -335,25 +312,15 @@ export async function runRepl(options: ReplOptions): Promise<number> {
     stdout.write(
       `${c.dim("模型：")}${currentModel || "未配置"}${currentEffort ? ` (${currentEffort})` : ""}  ${c.dim("审批：")}${currentMode}  ${c.dim("引擎：")}${currentRuntime}  ${c.dim("会话：")}${session.id}\n`,
     );
-    const slashHint = supportsSlashMenu ? "输入 / 打开命令菜单（↑↓ 选择、Tab 补全）" : "输入 / 或 /help 后回车查看命令";
-    stdout.write(`${c.dim(`输入任务直接对话，${slashHint}，行尾 \\ 或 \"\"\" 支持多行，Esc 或 Ctrl+C 中断当前轮次。`)}\n\n`);
+    const slashHint = supportsInputMenu ? "输入 / 选命令，输入 @ 引用会话、文件或目录（↑↓ 选择、Tab 补全）" : "输入 / 或 /help 后回车查看命令";
+    const multilineHint = supportsInputMenu ? "可直接粘贴多行，Ctrl+V 或 Alt+V 粘贴图片，回车发送" : "行尾 \\ 或 \"\"\" 支持多行";
+    stdout.write(`${c.dim(`输入任务直接对话，${slashHint}，${multilineHint}，Esc 或 Ctrl+C 中断当前轮次。`)}\n\n`);
   };
 
   printBanner();
 
-  const completer = (line: string): [string[], string] => {
-    if (line.startsWith("/")) return completeSlashCommand(line);
-    const atMatch = line.match(/(?:^|\s)@([^\s]*)$/);
-    if (atMatch) {
-      const prefix = atMatch[1] || "";
-      const files = listWorkspaceCompletableFiles(options.workspacePath, prefix).map((f) => `@${f}`);
-      return [files, `@${prefix}`];
-    }
-    return [[], line];
-  };
-
-  const queuedLines: string[] = [];
-  let activePromptResolver: ((line: string | null) => void) | null = null;
+  const queuedLines: ReplLine[] = [];
+  let activePromptResolver: ((line: ReplLine | null) => void) | null = null;
   let allowSlashMenu = false;
   let rlEnded = false;
   let suppressClose = false;
@@ -376,9 +343,13 @@ export async function runRepl(options: ReplOptions): Promise<number> {
     }
   };
 
-  const attachRlHandlers = (target: readline.Interface) => {
+  const attachRlHandlers = (
+    target: readline.Interface,
+    readDraft: (raw: string) => ReplLine = (raw) => ({ raw, text: raw, clipboardImages: [] }),
+  ) => {
     target.on("SIGINT", onSigint);
-    target.on("line", (line: string) => {
+    target.on("line", (raw: string) => {
+      const line = readDraft(raw);
       if (activePromptResolver) {
         const resolve = activePromptResolver;
         activePromptResolver = null;
@@ -402,14 +373,29 @@ export async function runRepl(options: ReplOptions): Promise<number> {
     rlEnded = false;
     const lineOptions = {
       escapeCodeTimeout: 50,
-      completer,
+      completer: completeSlashCommand,
       history: [...historyLines].reverse(),
       historySize: MAX_CLI_HISTORY,
     };
-    const instance = supportsSlashMenu
-      ? createSlashMenuReadline(stdin, stdout, lineOptions, () => allowSlashMenu && activePromptResolver !== null)
-      : readline.createInterface({ ...lineOptions, input: stdin, output: stdout, terminal: isTTY });
-    attachRlHandlers(instance);
+    const inputMenu = supportsInputMenu
+      ? createInputMenuReadline(stdin, stdout, lineOptions, {
+        promptKind: () => activePromptResolver ? (allowSlashMenu ? "main" : "continuation") : null,
+        workspacePath: options.workspacePath,
+        readClipboardImage: options.readClipboardImage || readClipboardImage,
+        readSessions: async () => {
+          const root = path.resolve(options.workspacePath);
+          const sessions = await options.host.ctx.sessions.loadAll();
+          return sessions.filter((entry: any) => entry?.id && entry.messages?.length)
+            .sort((a: any, b: any) => {
+              const local = (entry: any) => entry.workspacePath && path.resolve(entry.workspacePath) === root ? 1 : 0;
+              return local(b) - local(a) || String(b.updatedAt || "").localeCompare(String(a.updatedAt || ""));
+            })
+            .map((entry: any) => ({ id: String(entry.id), title: String(entry.title || "") }));
+        },
+      })
+      : null;
+    const instance = inputMenu?.rl ?? readline.createInterface({ ...lineOptions, input: stdin, output: stdout, terminal: isTTY });
+    attachRlHandlers(instance, inputMenu?.readDraft);
     return instance;
   };
 
@@ -425,14 +411,14 @@ export async function runRepl(options: ReplOptions): Promise<number> {
     rl.close();
   };
 
-  const askLine = (promptText: string, slashMenu = false): Promise<string | null> => {
+  const askLine = (promptText: string, slashMenu = false): Promise<ReplLine | null> => {
     if (queuedLines.length > 0) {
       return Promise.resolve(queuedLines.shift()!);
     }
     if (rlEnded) {
       return Promise.resolve(null);
     }
-    return new Promise<string | null>((resolve) => {
+    return new Promise<ReplLine | null>((resolve) => {
       allowSlashMenu = slashMenu;
       activePromptResolver = resolve;
       rl.setPrompt(promptText);
@@ -463,37 +449,29 @@ export async function runRepl(options: ReplOptions): Promise<number> {
     }
   };
 
-  const readLogicalInput = async (): Promise<string | null> => {
+  const readLogicalInput = async (): Promise<ReplLine | null> => {
     const firstLine = await askLine(`${c.cyan("dyw>")} `, true);
-    if (firstLine === null) return null;
-    const trimmed = firstLine.trim();
-    if (trimmed === '"""') {
-      const buf: string[] = [];
-      while (true) {
-        const nextLine = await askLine(`${c.dim("...>")} `);
-        if (nextLine === null || nextLine.trim() === '"""') break;
-        buf.push(nextLine);
-      }
-      return buf.join("\n");
+    if (!firstLine) return null;
+    const fenced = firstLine.raw.trim() === '"""';
+    if (!fenced && !firstLine.raw.endsWith("\\")) return firstLine;
+
+    const withoutTrailingBackslash = (line: ReplLine) => ({ ...line, raw: line.raw.slice(0, -1), text: line.text.slice(0, -1) });
+    const lines = fenced ? [] : [withoutTrailingBackslash(firstLine)];
+    while (true) {
+      const line = await askLine(`${c.dim("...>")} `);
+      if (!line || (fenced && line.raw.trim() === '"""')) break;
+      const continued = !fenced && line.raw.endsWith("\\");
+      lines.push(continued ? withoutTrailingBackslash(line) : line);
+      if (!fenced && !continued) break;
     }
-    if (firstLine.endsWith("\\")) {
-      const buf = [firstLine.slice(0, -1)];
-      while (true) {
-        const nextLine = await askLine(`${c.dim("...>")} `);
-        if (nextLine === null) break;
-        if (nextLine.endsWith("\\")) {
-          buf.push(nextLine.slice(0, -1));
-        } else {
-          buf.push(nextLine);
-          break;
-        }
-      }
-      return buf.join("\n");
-    }
-    return firstLine;
+    return {
+      raw: lines.map(({ raw }) => raw).join("\n"),
+      text: lines.map(({ text }) => text).join("\n"),
+      clipboardImages: lines.flatMap(({ clipboardImages }) => clipboardImages),
+    };
   };
 
-  async function runUserPrompt(promptText: string, turnOpts: { goalMode?: boolean; images?: string[] } = {}) {
+  async function runUserPrompt(promptText: string, turnOpts: { goalMode?: boolean; images?: string[]; clipboardImages?: string[] } = {}) {
     activeTurnController = new AbortController();
     let pausedRlForApproval = false;
     let closedRlForTurn = false;
@@ -520,6 +498,7 @@ export async function runRepl(options: ReplOptions): Promise<number> {
         prompt: promptText,
         skillName: options.skillName,
         images: turnOpts.images,
+        clipboardImages: turnOpts.clipboardImages,
         approvalMode: currentMode,
         reasoningEffort: currentEffort,
         runtime: currentRuntime,
@@ -578,7 +557,7 @@ export async function runRepl(options: ReplOptions): Promise<number> {
     }
   }
 
-  async function handleSlashCommand(raw: string): Promise<"continue" | "exit"> {
+  async function handleSlashCommand(raw: string, clipboardImages: string[]): Promise<"continue" | "exit"> {
     const parts = raw.trim().split(/\s+/);
     const cmd = parts[0].toLowerCase();
     const argRest = raw.trim().slice(parts[0].length).trim();
@@ -629,7 +608,7 @@ export async function runRepl(options: ReplOptions): Promise<number> {
           stdout.write("用法：/goal <需要持续推进并验收的目标>\n");
           return "continue";
         }
-        await runUserPrompt(argRest, { goalMode: true });
+        await runUserPrompt(argRest, { goalMode: true, clipboardImages });
         return "continue";
 
       case "/edit": {
@@ -640,7 +619,7 @@ export async function runRepl(options: ReplOptions): Promise<number> {
           return "continue";
         }
         stdout.write(`${c.dim(`已从编辑器读取 ${text.length} 字符，正在发送…`)}\n`);
-        await runUserPrompt(text);
+        await runUserPrompt(text, { clipboardImages });
         return "continue";
       }
 
@@ -657,7 +636,7 @@ export async function runRepl(options: ReplOptions): Promise<number> {
           stderr.write(`${c.red("错误：")}找不到图片文件：${imagePath}\n`);
           return "continue";
         }
-        await runUserPrompt(prompt || "请分析附带的图片内容。", { images: [resolvedImg] });
+        await runUserPrompt(prompt || "请分析附带的图片内容。", { images: [resolvedImg], clipboardImages });
         return "continue";
       }
 
@@ -715,7 +694,7 @@ export async function runRepl(options: ReplOptions): Promise<number> {
           ...summaryLines,
           ...(diffSections.length ? ["", "关键 Diff：", ...diffSections] : []),
         ].join("\n");
-        await runUserPrompt(reviewPrompt);
+        await runUserPrompt(reviewPrompt, { clipboardImages });
         return "continue";
       }
 
@@ -843,7 +822,15 @@ export async function runRepl(options: ReplOptions): Promise<number> {
         return "continue";
       }
 
-      case "/status":
+      case "/status": {
+        const cu = options.host.computerUse;
+        const cuStatus = cu?.active
+          ? `已启用（已就绪，来源 ${cu.source}）`
+          : cu?.enabled
+            ? "已启用（未检测到 open-computer-use 二进制）"
+            : cu?.available
+              ? "可用未启用（可通过 --computer-use 或 config set computerUse true 开启）"
+              : "未安装";
         stdout.write(
           [
             `工作区：${path.resolve(options.workspacePath)}`,
@@ -851,10 +838,12 @@ export async function runRepl(options: ReplOptions): Promise<number> {
             `会话 ID：${session.id}（消息数：${session.messages?.length || 0}）`,
             `模型：${currentModel || "未配置"}${currentEffort ? ` (${currentEffort})` : ""}（端点：${options.host.runtimeConfig.settings.endpoint || "未配置"}）`,
             `审批模式：${currentMode} · 引擎：${currentRuntime}`,
+            `本机操作：${cuStatus}`,
             "",
           ].join("\n"),
         );
         return "continue";
+      }
 
       case "/clear": {
         const now = new Date().toISOString();
@@ -882,14 +871,17 @@ export async function runRepl(options: ReplOptions): Promise<number> {
     while (!exitRequested) {
       const input = await readLogicalInput();
       if (input === null) break;
-      const trimmed = input.trim();
+      const trimmed = input.text.trim();
       if (!trimmed) continue;
 
-      historyLines = await appendCliHistory(options.host.userDataDir, trimmed, historyLines);
+      const hasPaste = input.raw !== input.text;
+      if (!hasPaste && !input.clipboardImages.length) {
+        historyLines = await appendCliHistory(options.host.userDataDir, trimmed, historyLines);
+      }
 
-      if (trimmed.startsWith("/")) {
+      if (input.raw.trimStart().startsWith("/")) {
         try {
-          const action = await handleSlashCommand(trimmed);
+          const action = await handleSlashCommand(trimmed, input.clipboardImages);
           if (action === "exit") break;
         } catch (error: any) {
           stderr.write(`${c.red("错误：")}${error instanceof Error ? error.message : String(error)}\n`);
@@ -897,7 +889,10 @@ export async function runRepl(options: ReplOptions): Promise<number> {
         continue;
       }
 
-      await runUserPrompt(trimmed);
+      const prompt = input.clipboardImages.length && !trimmed.replace(/\[图片 #\d+\]/g, "").trim()
+        ? `请查看附带的图片。\n${trimmed}`
+        : hasPaste ? input.text : trimmed;
+      await runUserPrompt(prompt, { clipboardImages: input.clipboardImages });
     }
   } finally {
     rl.close();

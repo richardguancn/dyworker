@@ -4,7 +4,6 @@
 // getState() 解构拿到，并把跨模块共享的 ref 换成 sharedRefs 里的模块级单例；
 // 函数体、文案与行为均保持不变，供 App、ConversationPane 等任意位置 import 调用。
 import { settingsWithProfile } from "../lib/settings";
-import { matchProvider, providerPresets } from "../providers";
 import type { ApprovalMode, ModelProfile, ProviderSettings, UserIdentity } from "../types";
 import { useComposerStore } from "./composerStore";
 import { useInboxStore } from "./inboxStore";
@@ -21,8 +20,8 @@ function composerSettings() {
   return settingsForSession(useSettingsStore.getState().settings, selectActiveSession(useSessionStore.getState()));
 }
 
-function selectSessionModel(sessionId: string, settings: ProviderSettings, profileId?: string) {
-  updateSession(sessionId, session => ({ ...session, modelSelection: modelSelection(settings, profileId) }));
+function selectSessionModel(sessionId: string, settings: ProviderSettings, profileId?: string, useProfileKey = false) {
+  updateSession(sessionId, session => ({ ...session, modelSelection: modelSelection(settings, profileId, useProfileKey) }));
   useViewStore.getState().setNotice('当前会话的模型已更新，下次回复使用');
 }
 
@@ -37,7 +36,7 @@ export async function saveComposerReasoning(reasoningEffort: string, override?: 
     reasoningEffort = config.efforts.includes(reasoningEffort) ? reasoningEffort : '';
     if (!await saveProviderSettings({ ...globalSettings, reasoningOverrides }, override ? '思考档位已保存' : '已恢复自动识别思考档位')) return false;
   }
-  selectSessionModel(session.id, { ...settings, reasoningEffort }, session.modelSelection?.profileId);
+  selectSessionModel(session.id, { ...settings, reasoningEffort }, session.modelSelection?.profileId, session.modelSelection?.useProfileKey);
   return true;
 }
 
@@ -150,18 +149,26 @@ export const ensureComposerModels = () => {
   const { setComposerModels, setComposerModelsLoading } = useComposerStore.getState();
   const endpoint = settings.endpoint.trim();
   const key = `${endpoint}\n${settings.apiKey.trim()}`;
-  if (!endpoint || composerModelsKeyRef.current === key) return;
+  if (!endpoint || !window.dyworker?.listModels || composerModelsKeyRef.current === key) return;
   composerModelsKeyRef.current = key;
   setComposerModels(null);
   setComposerModelsLoading(true);
-  window.dyworker?.listModels({ endpoint, apiKey: settings.apiKey })
-    .then((result) => { if (composerModelsKeyRef.current === key) setComposerModels(result?.ok ? (result.models || []) : []); })
-    .catch(() => { if (composerModelsKeyRef.current === key) setComposerModels([]); })
+  const retryOnNextOpen = () => {
+    if (composerModelsKeyRef.current !== key) return;
+    composerModelsKeyRef.current = "";
+    setComposerModels([]);
+    setComposerModelsLoading(false);
+  };
+  window.dyworker.listModels({ endpoint, apiKey: settings.apiKey })
+    .then((result) => {
+      if (!result?.ok) return retryOnNextOpen();
+      if (composerModelsKeyRef.current === key) setComposerModels(result.models || []);
+    })
+    .catch(retryOnNextOpen)
     .finally(() => { if (composerModelsKeyRef.current === key) setComposerModelsLoading(false); });
 };
 
-// 在同一密钥下切换到另一个模型：已有对应配置就整个启用；没有就按当前密钥现做一套并保存，
-// 之后它会出现在「已保存的模型」列表里，可与其它厂商配置一样管理
+// 聊天切换只改当前会话的模型，沿用当前密钥所属的配置。
 export const switchComposerModel = async (modelId: string) => {
   const settings = composerSettings();
   const session = selectActiveSession(useSessionStore.getState());
@@ -171,38 +178,27 @@ export const switchComposerModel = async (modelId: string) => {
   const model = modelId.trim();
   if (!endpoint || !model) return;
   setModelMenuOpen(false);
-  const existing = (settings.profiles || []).find((item) => item.endpoint === endpoint && item.model === model);
-  if (existing) {
-    selectSessionModel(session.id, settingsWithProfile(settings, existing), existing.id);
+  if (model === settings.model) return;
+  const profileId = settings.profiles?.find(item => item.id === session.modelSelection?.profileId
+    && item.endpoint === endpoint && item.apiKey === settings.apiKey)?.id || modelSelection(settings)?.profileId;
+  const next = { ...settings, model, reasoningEffort: "" };
+  if (profileId) {
+    selectSessionModel(session.id, next, profileId, true);
     return;
   }
-  let shortProvider = providerPresets.find((item) => item.id === matchProvider(endpoint))?.name.replace(/（.*?）/g, "") || "";
-  if (matchProvider(endpoint) === "custom") {
-    try {
-      shortProvider = new URL(endpoint).host;
-    } catch {
-      shortProvider = "自定义";
-    }
-  }
+  // 旧设置可能只有全局密钥，先保存这份原始配置，供会话持续引用。
   const profile: ModelProfile = {
     id: crypto.randomUUID(),
-    name: `${shortProvider} · ${model}`.trim(),
+    name: settings.model,
     endpoint,
-    model,
+    model: settings.model,
     apiKey: settings.apiKey.trim(),
-    reasoningEffort: "",
+    reasoningEffort: settings.reasoningEffort,
     transcriptionEndpoint: settings.transcriptionEndpoint,
     transcriptionModel: settings.transcriptionModel,
   };
   const globalSettings = useSettingsStore.getState().settings;
-  const next = {
-    ...globalSettings,
-    profiles: [
-      ...(globalSettings.profiles || []).filter((item) => !(item.endpoint === endpoint && item.model === model)),
-      profile,
-    ],
-  };
-  if (await saveProviderSettings(next, `已保存 ${profile.name}`)) {
-    selectSessionModel(session.id, settingsWithProfile(settings, profile), profile.id);
+  if (await saveProviderSettings({ ...globalSettings, profiles: [...(globalSettings.profiles || []), profile] })) {
+    selectSessionModel(session.id, next, profile.id, true);
   }
 };

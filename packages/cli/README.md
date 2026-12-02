@@ -1,6 +1,6 @@
 # `@dyworker/cli` (`dyw`)
 
-DYWorker 无头命令行工具（`dyw`），面向本地终端、自动化脚本、CI/CD 流水线以及无图形界面的服务器常驻运行，与桌面端共享同一套任务引擎、工作模板（Skills）、长期记忆、常驻规则、定时计划、会话存档与安全审计体系。
+DYWorker 无头命令行工具（`dyw`），面向本地终端、自动化脚本、CI/CD 流水线以及无图形界面的服务器常驻运行，与桌面端共享任务引擎、长期记忆、常驻规则、定时计划、会话存档与安全审计体系。CLI 可使用自己保存或安装的技能，也会发现当前工作区的技能。公文起草、会议纪要等内置办公模板和精选插件包由桌面端提供。
 
 ## 环境要求
 
@@ -22,7 +22,7 @@ dyw models --remote
 # 3. 交互式终端会话（支持 Esc 中断、输入历史持久化、/edit、/image、/cost、/review、/rewind 等）
 dyw
 
-# 4. 非交互单次执行（支持管道、@文件引用、图片输入、Schema 校验与文件落盘）
+# 4. 非交互单次执行（支持管道、@引用、图片输入、Schema 校验与文件落盘）
 dyw -p "汇总 @report.md 的核心结论并给出建议" -o summary.md
 dyw -p "分析这张截图里的报错" -i screenshot.png
 cat notes.txt | dyw exec "提取关键字段" --output-schema schema.json --output-format json
@@ -49,12 +49,16 @@ cat notes.txt | dyw exec "提取关键字段" --output-schema schema.json --outp
 | `DYWORKER_FEISHU_APP_ID` / `DYWORKER_FEISHU_APP_SECRET` | 无头飞书机器人凭据 |
 | `DYWORKER_QQ_APP_ID` / `DYWORKER_QQ_APP_SECRET` | 无头 QQ 机器人凭据 |
 | `DYWORKER_WECHAT_TOKEN` / `DYWORKER_WECHAT_USER_ID` | 无头微信 ClawBot 凭据 |
+| `DYWORKER_COMPUTER_USE` / `DYWORKER_COMPUTER_USE_DIR` | 设为 `1` 时启用本机桌面应用操作（Computer Use），或覆盖 `open-computer-use` 二进制目录 |
 | `DYWORKER_NO_COLOR` / `NO_COLOR` | 禁用终端彩色输出 |
 
 ## 主要命令
 
 - **会话内命令**：运行 `dyw` 后，输入 `/` 即可打开菜单，继续输入可筛选。用 `↑` / `↓` 选择、`Tab` 补全、`Enter` 确认、`Esc` 收起。直接输入完整命令也可以执行。单独输入 `/` 后回车可查看完整列表。
-- **执行与会话**：`dyw`、`dyw -p "<目标>"`、`dyw exec "<目标>"`、`dyw -c`（续接上次会话）、`dyw -r [id]`（列表选择或恢复指定会话）
+- **粘贴长文本**：直接粘贴多行日志、代码或长段落，输入框会显示行数。可以在前后补写说明，按回车一起发送。把光标放在粘贴标记后按退格，可移除整段。终端不支持粘贴识别时可用 `/edit`，或用独占一行的 `"""` 开始和结束多行输入。
+- **粘贴图片**：复制截图后，在会话输入框按 `Ctrl+V`，终端拦截该按键时可试 `Alt+V`。出现 `[图片 #1]` 后可继续输入文字或粘贴更多图片。回车一起发送，标记后按退格移除该图。Linux 桌面使用 `wl-paste` 或 `xclip` 读取剪贴板。通过 SSH 连接远端时，可用 `/image <路径>` 附加远端的图片文件。
+- **引用资料**：在消息中输入 `@`，按会话标题或路径筛选，用 `↑` / `↓` 选择、`Tab` 或 `Enter` 插入。输入 `@docs/` 可以继续筛选目录下的条目。也可以在交互模式或 `-p` 中直接写 `@session:<会话ID>`、`@README.md`、`@docs/` 或 `@"带 空格的路径.txt"`。发送时会附上会话最近的消息、文本文件内容或目录的一级条目清单。
+- **执行与会话**：`dyw`、`dyw -p "<目标>"`、`dyw exec "<目标>"`、`dyw -c`（续接上次会话）、`dyw -r [id]`（列表选择或恢复指定会话）；附加 `--computer-use` 或配置 `dyw config set computerUse true` 可开启本机桌面应用操作能力
 - **凭据、模型与诊断**：`dyw auth login|status|logout|channel <qq|feishu|wechat|remove>`、`dyw config list|get|set|unset|path`、`dyw models [--remote]`、`dyw doctor [--probe]`
 - **资产与治理**：
   - `dyw sessions list|show|export|search|delete`

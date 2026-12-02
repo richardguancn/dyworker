@@ -25,6 +25,7 @@ export interface GlobalCliFlags {
   jsonFlag: boolean;
   noColor: boolean;
   browserCdp: boolean;
+  computerUse: boolean;
   printPrompt?: string;
   hasPrintFlag: boolean;
   continueSession: boolean;
@@ -152,6 +153,7 @@ export function parseCliArgs(argv: string[]): ParsedCliArgs {
     jsonFlag: false,
     noColor: false,
     browserCdp: false,
+    computerUse: false,
     hasPrintFlag: false,
     continueSession: false,
     resumeFlag: false,
@@ -193,6 +195,10 @@ export function parseCliArgs(argv: string[]): ParsedCliArgs {
     }
     if (arg === "--browser-cdp") {
       flags.browserCdp = true;
+      continue;
+    }
+    if (arg === "--computer-use") {
+      flags.computerUse = true;
       continue;
     }
     if (arg === "--goal") {
@@ -412,6 +418,7 @@ export function renderHelpText(): string {
       --output-format <fmt>           输出格式：text | json | stream-json
       --json                          等同于 --output-format json
       --browser-cdp                   启用外部 Chromium CDP 浏览器工具
+      --computer-use                  启用本机桌面应用操作（Computer Use）
       --plugins                       挂载 Cordis 扩展插件宿主
       --no-color                      禁用 ANSI 彩色输出
   -h, --help                          显示帮助
@@ -442,6 +449,7 @@ export function renderHelpText(): string {
   DYWORKER_MODEL / DYWORKER_PROFILE / DYWORKER_REASONING_EFFORT
   DYWORKER_APPROVAL_MODE / DYWORKER_RUNTIME
   DYWORKER_HOME / DYWORKER_USER_DATA_DIR / DYWORKER_SERVE_TOKEN
+  DYWORKER_COMPUTER_USE / DYWORKER_COMPUTER_USE_DIR
   DYWORKER_FEISHU_APP_ID / DYWORKER_FEISHU_APP_SECRET
   DYWORKER_QQ_APP_ID / DYWORKER_QQ_APP_SECRET
   DYWORKER_WECHAT_TOKEN / DYWORKER_WECHAT_USER_ID / DYWORKER_WECHAT_BASE_URL

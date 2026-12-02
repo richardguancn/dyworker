@@ -40,7 +40,8 @@ test("dyw mcp-serve 通过 stdio JSON-RPC 提供技能、记忆与办公检查�
 
   const skillsRes = await client.callTool("dyw_list_skills", { workspacePath: ws });
   assert.equal(skillsRes.isError, false);
-  assert.ok(skillsRes.text.includes("公文起草"));
+  assert.ok(skillsRes.text.includes("技能制作"));
+  assert.doesNotMatch(skillsRes.text, /公文起草|会议纪要|builtin-plugin:/);
 
   const addRes = await client.callTool("dyw_add_memory", {
     content: "对外导出前必须做敏感信息脱敏",

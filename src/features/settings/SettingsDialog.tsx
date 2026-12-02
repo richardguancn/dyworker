@@ -66,7 +66,7 @@ export const getSettingsNav = (): { groupId: SettingsNavGroupId; group: string; 
     { id: "appearance", label: t("nav.appearance.label", "外观显示"), icon: Palette, keywords: ["外观", "主题", "背景", "透明", "玻璃", "字体", "字号", "语言", "language", "theme", "font"], order: 30 },
     { id: "power", label: t("nav.power.label", "休眠控制"), icon: Moon, order: 40 },
     { id: "updates", label: t("nav.updates.label", "软件更新"), icon: RefreshCw, order: 50 },
-    { id: "about", label: t("nav.about.label", "关于软件"), icon: Info, keywords: ["开发者", "管灯余", "GitHub", "邮箱"], order: 60 },
+    { id: "about", label: t("nav.about.label", "关于软件"), icon: Info, keywords: ["开发者", "管灯余", "出品", "大亚湾区营促局", "GitHub", "邮箱"], order: 60 },
   ] },
   { groupId: "resources", group: t("nav.group.resources", "能力扩展"), items: [
     { id: "plugins", label: t("nav.plugins.label", "插件"), icon: PluginIcon, keywords: ["扩展", "MCP", "mcpb", "DSH", "Claude Mods"], order: 10 },
@@ -235,6 +235,7 @@ export function SettingsDialog({
       reasoningOverrides: value.reasoningOverrides,
       visionOverrides: value.visionOverrides,
       contextLimitOverrides: value.contextLimitOverrides,
+      profiles: value.profiles,
       ...(tab !== "network" ? { lanShare: value.lanShare } : {}),
     }));
   }, [value, tab]);
@@ -244,8 +245,21 @@ export function SettingsDialog({
   const [saveStatus, setSaveStatus] = useState<{ text: string; failed: boolean } | null>(null);
   const [navQuery, setNavQuery] = useState("");
   const [profileId, setProfileId] = useState(() => (
-    (value.profiles || []).find((item) => item.endpoint === value.endpoint && item.model === value.model)?.id || ""
+    (value.profiles || []).find((item) => item.endpoint === value.endpoint && item.model === value.model && item.apiKey === value.apiKey)?.id || ""
   ));
+  useEffect(() => {
+    setDraft(current => ({
+      ...current,
+      endpoint: value.endpoint,
+      model: value.model,
+      apiKey: value.apiKey,
+      reasoningEffort: value.reasoningEffort,
+      transcriptionEndpoint: value.transcriptionEndpoint,
+      transcriptionModel: value.transcriptionModel,
+    }));
+    setProviderId(matchProvider(value.endpoint));
+    setProfileId(value.profiles?.find(item => item.endpoint === value.endpoint && item.model === value.model && item.apiKey === value.apiKey)?.id || "");
+  }, [value.endpoint, value.model, value.apiKey]);
   const profiles = draft.profiles || [];
   const activeLabel = settingsNav.flatMap((group) => group.items).find((item) => item.id === tab)?.label || t("common.save", "设置");
   const preset = providerPresets.find((item) => item.id === providerId) || providerPresets[providerPresets.length - 1];
@@ -646,12 +660,11 @@ export function SettingsDialog({
   };
 
   const applyModel = (model: string) => {
-    const saved = profiles.find((item) => item.endpoint === draft.endpoint.trim() && item.model === model.trim());
-    setProfileId(saved?.id || "");
+    const saved = profiles.find((item) => item.endpoint === draft.endpoint.trim() && item.apiKey === draft.apiKey.trim()
+      && item.model === model.trim());
     setDraft((current) => ({
       ...current,
       model,
-      apiKey: saved?.apiKey ?? current.apiKey,
       reasoningEffort: saved?.reasoningEffort ?? (model.trim() === current.model.trim() ? current.reasoningEffort : ""),
       transcriptionEndpoint: saved?.transcriptionEndpoint ?? current.transcriptionEndpoint,
       transcriptionModel: saved?.transcriptionModel || current.transcriptionModel,
@@ -671,8 +684,10 @@ export function SettingsDialog({
     const model = current.model.trim();
     const apiKey = current.apiKey.trim();
     const name = `${shortProvider} · ${model}`.trim();
-    const existing = profiles.find((item) => item.id === profileId)
-      || profiles.find((item) => item.endpoint === endpoint && item.model === model);
+    const sameCredential = (item: ModelProfile) => item.endpoint === endpoint && item.apiKey === apiKey;
+    const existing = profiles.find((item) => item.id === profileId && item.endpoint === endpoint)
+      || profiles.find((item) => sameCredential(item) && item.model === model)
+      || profiles.find(sameCredential);
     const profile: ModelProfile = {
       id: existing?.id || crypto.randomUUID(),
       name,
@@ -684,7 +699,7 @@ export function SettingsDialog({
       transcriptionModel: current.transcriptionModel,
     };
     const list = profiles.filter((item) => item.id !== profile.id
-      && !(item.endpoint === endpoint && item.model === model));
+      && !(sameCredential(item) && item.model === model));
     return {
       ...current,
       endpoint,
@@ -858,6 +873,7 @@ export function SettingsDialog({
         ) : tab === "about" ? (
           <dl className="settings-about">
             <div><dt>{t("about.developer", "开发者")}</dt><dd>{t("about.authorName", "管灯余")}</dd></div>
+            <div><dt>出品方</dt><dd>大亚湾区营促局</dd></div>
             <div><dt>GitHub</dt><dd><a href="http://github.com/richardguancn/" target="_blank" rel="noreferrer"
               onClick={(event) => {
                 if (window.dyworker?.openBrowserExternal) {
@@ -957,11 +973,11 @@ export function SettingsDialog({
           <input
             type="url"
             value={draft.updateUrl}
-            placeholder={t("updates.urlPlaceholder", "https://github.com/组织名/仓库名")}
+            placeholder="https://59.33.255.205/dyworker-updates/"
             onChange={(event) => setDraft({ ...draft, updateUrl: event.target.value })}
           />
         </label>
-        <p className="dialog-note">{t("updates.note", "默认使用官方仓库，按发布版本检查自动更新。")}</p>
+        <p className="dialog-note">默认使用单位自建升级服务器（https://59.33.255.205/dyworker-updates/）。也可以改成 GitHub 仓库地址（https://github.com/组织名/仓库名）；GitHub 来源按 v + 版本号的标签检查发布版本，例如 v0.1.17。</p>
         </>)}
         {tab === "telemetry" && (
           <TelemetrySettingsSection draft={draft} setDraft={setDraft} />

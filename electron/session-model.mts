@@ -4,14 +4,18 @@ export interface SessionModelSelection {
   endpoint: string;
   model: string;
   reasoningEffort: string;
+  useProfileKey?: boolean;
 }
 
-export function modelSelection(settings: any, profileId?: string): SessionModelSelection | undefined {
+export function modelSelection(settings: any, profileId?: string, useProfileKey = false): SessionModelSelection | undefined {
   if (!settings?.endpoint || !settings?.model) return undefined;
-  const profile = settings.profiles?.find((item: any) => item.endpoint === settings.endpoint && item.model === settings.model
-    && item.apiKey === settings.apiKey);
-  return { profileId: profileId || profile?.id, endpoint: settings.endpoint, model: settings.model,
-    reasoningEffort: settings.reasoningEffort || '' };
+  const matchesCredential = (item: any) => item.endpoint === settings.endpoint && item.apiKey === settings.apiKey;
+  const profile = settings.profiles?.find((item: any) => matchesCredential(item) && item.model === settings.model)
+    || settings.profiles?.find(matchesCredential);
+  const id = profileId || profile?.id;
+  return { profileId: id, endpoint: settings.endpoint, model: settings.model,
+    reasoningEffort: settings.reasoningEffort || '',
+    ...(useProfileKey ? { useProfileKey: true } : {}) };
 }
 
 export function bindSessionModel<T extends { modelSelection?: SessionModelSelection; contextModel?: string; contextEndpoint?: string }>(session: T, settings: any): T {
@@ -32,11 +36,11 @@ export function settingsForSession<T extends { endpoint: string; model: string; 
   if (!selection) return settings;
   const profiles = (settings as any).profiles || [];
   const matches = (item: any) => item.endpoint === selection.endpoint && item.model === selection.model;
-  const profile = profiles.find((item: any) => item.id === selection.profileId && matches(item))
-    || profiles.find(matches);
+  const profile = profiles.find((item: any) => item.id === selection.profileId && item.endpoint === selection.endpoint)
+    || (!selection.useProfileKey ? profiles.find(matches) : undefined);
   // 配置被删除后仍显示原选择，但不能拿另一个模型的密钥静默改跑。
   return { ...settings, endpoint: selection.endpoint, model: selection.model,
-    apiKey: profile?.apiKey ?? (matches(settings) ? settings.apiKey : ''),
+    apiKey: profile?.apiKey ?? (!selection.useProfileKey && matches(settings) ? settings.apiKey : ''),
     ...(profile?.transcriptionEndpoint !== undefined ? { transcriptionEndpoint: profile.transcriptionEndpoint } : {}),
     ...(profile?.transcriptionModel ? { transcriptionModel: profile.transcriptionModel } : {}),
     reasoningEffort: selection.reasoningEffort };

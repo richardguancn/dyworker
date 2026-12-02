@@ -2,7 +2,6 @@ import crypto from "node:crypto";
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import readline from "node:readline/promises";
-import { findSensitiveReference } from "../../../electron/host/plugins/sensitive-path-guard.mts";
 import { readLocalImageForModel } from "../../../electron/local-image.mts";
 import { restoredConversation } from "../../../electron/session-archive.mts";
 import { bindSessionModel, settingsForSession } from "../../../electron/session-model.mts";
@@ -10,9 +9,11 @@ import { taskResultText } from "../../../electron/task-result.mts";
 import { createApprovalHandler } from "./approval.mts";
 import { EXIT_CODES, type OutputFormat } from "./args.mts";
 import type { HeadlessHost } from "./headless-host.mts";
+import { expandAtReferences } from "./references.mts";
 import { createCliRenderer } from "./renderer.mts";
 
-const MAX_AT_FILE_BYTES = 128 * 1024;
+export { expandAtReferences as expandAtFileReferences } from "./references.mts";
+
 const MAX_STDIN_BYTES = 512 * 1024;
 
 export async function readPipedStdin(
@@ -85,54 +86,6 @@ export async function readPipedStdin(
     stdin.once("error", onDone);
     (stdin as any).resume?.();
   });
-}
-
-/**
- * 展开提示词中的 `@相对路径` 文件引用（仅限工作区内常规文本文件）。
- */
-export async function expandAtFileReferences(prompt: string, workspacePath: string): Promise<string> {
-  const refs = new Set<string>();
-  const pattern = /(?:^|\s)@([^\s"'`<>]+)/g;
-  for (const match of prompt.matchAll(pattern)) {
-    const raw = match[1].replace(/[.,;:!?)]+$/, "");
-    if (raw) refs.add(raw);
-  }
-  if (!refs.size) return prompt;
-
-  const root = path.resolve(workspacePath);
-  const realRoot = await fs.realpath(root).catch(() => root);
-  const blocks: string[] = [];
-  for (const rel of refs) {
-    if (path.isAbsolute(rel)) continue;
-    const target = path.resolve(root, rel);
-    const relative = path.relative(root, target);
-    if (!relative || relative.startsWith("..") || path.isAbsolute(relative)) continue;
-    try {
-      const realTarget = await fs.realpath(target);
-      const realRel = path.relative(realRoot, realTarget);
-      if (!realRel || realRel.startsWith("..") || path.isAbsolute(realRel)) continue;
-      if (findSensitiveReference({ path: realTarget }, "read_file")) continue;
-      const stat = await fs.stat(realTarget);
-      if (!stat.isFile()) continue;
-      if (stat.size > MAX_AT_FILE_BYTES) {
-        const handle = await fs.open(realTarget, "r");
-        try {
-          const buf = Buffer.alloc(MAX_AT_FILE_BYTES);
-          const { bytesRead } = await handle.read(buf, 0, MAX_AT_FILE_BYTES, 0);
-          blocks.push(`<referenced_file path="${rel}" truncated="true">\n${buf.subarray(0, bytesRead).toString("utf8")}\n</referenced_file>`);
-        } finally {
-          await handle.close();
-        }
-      } else {
-        const text = await fs.readFile(realTarget, "utf8");
-        blocks.push(`<referenced_file path="${rel}">\n${text}\n</referenced_file>`);
-      }
-    } catch {
-      // 文件不存在或不可读时保留原始 @ 引用文本，不阻断执行
-    }
-  }
-  if (!blocks.length) return prompt;
-  return `${prompt}\n\n${blocks.join("\n\n")}`;
 }
 
 export async function matchSkillByName(ctx: any, workspacePath: string, name: string) {
@@ -399,6 +352,7 @@ export interface ExecuteTurnOptions {
   prompt: string;
   skillName?: string;
   images?: string[];
+  clipboardImages?: string[];
   outputFile?: string;
   outputSchema?: string;
   goal?: boolean;
@@ -452,7 +406,7 @@ export async function executeAgentTurn(options: ExecuteTurnOptions): Promise<Exe
     throw new Error("未配置模型地址或模型名称；请运行 `dyw auth login` 或设置 DYWORKER_BASE_URL / DYWORKER_MODEL");
   }
 
-  let composedPrompt = await expandAtFileReferences(options.prompt, options.workspacePath);
+  let composedPrompt = await expandAtReferences(options.prompt, options.workspacePath, (id) => ctx.sessions.getAsync(id));
   if (options.skillName) {
     const skill = await matchSkillByName(ctx, options.workspacePath, options.skillName);
     if (!skill) {
@@ -469,7 +423,10 @@ export async function executeAgentTurn(options: ExecuteTurnOptions): Promise<Exe
     composedPrompt = `${composedPrompt}\n\n【输出格式要求】\n最终交付正文必须严格为合法 JSON（不要附加解释文字），且符合以下 JSON Schema：\n${JSON.stringify(parsedSchema, null, 2)}`;
   }
 
-  const imageParts: any[] = [];
+  const imageParts = (options.clipboardImages || []).map((url) => ({
+    type: "image_url",
+    image_url: { url },
+  }));
   for (const imgInput of options.images || []) {
     const resolvedImg = path.isAbsolute(imgInput) ? imgInput : path.resolve(options.workspacePath, imgInput);
     const imgRes = await readLocalImageForModel(resolvedImg);
