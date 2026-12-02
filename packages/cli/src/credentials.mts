@@ -34,6 +34,7 @@ export interface CliConfigFile {
   runtime?: "native" | "dsh";
   maxTurns?: number;
   browserCdp?: boolean;
+  computerUse?: boolean;
   mountPlugins?: boolean;
   serveHost?: string;
   servePort?: number;

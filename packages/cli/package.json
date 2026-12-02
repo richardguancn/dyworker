@@ -101,6 +101,7 @@
     "zod": "^3.24.0"
   },
   "optionalDependencies": {
+    "open-computer-use": "1.1.4",
     "weixin-clawbot": "^1.0.0"
   }
 }

@@ -13,6 +13,7 @@ const CONFIG_KEYS = new Set([
   "runtime",
   "maxTurns",
   "browserCdp",
+  "computerUse",
   "mountPlugins",
   "serveHost",
   "servePort",
@@ -40,7 +41,7 @@ function coerceConfigValue(key: string, raw: string): any {
     if (!Number.isInteger(n) || n < 1 || n > 65535) throw new Error("servePort 必须为 1-65535 之间的整数");
     return n;
   }
-  if (key === "browserCdp" || key === "mountPlugins") {
+  if (key === "browserCdp" || key === "computerUse" || key === "mountPlugins") {
     if (raw === "true" || raw === "1") return true;
     if (raw === "false" || raw === "0") return false;
     throw new Error(`${key} 仅支持 true 或 false`);

@@ -22,6 +22,7 @@ import { runMcpServeCommand } from "./commands/mcp-serve.mts";
 import { runModelsCommand } from "./commands/models.mts";
 import { runServeCommand } from "./commands/serve.mts";
 import { runUpgradeCommand } from "./commands/upgrade.mts";
+import { isComputerUseEnvEnabled } from "./computer-use.mts";
 import { createHeadlessHost } from "./headless-host.mts";
 import { resolveUserDataDir } from "./paths.mts";
 import { runRepl } from "./repl.mts";
@@ -113,6 +114,7 @@ export async function runCli(argv: string[], io: RunCliIo = {}): Promise<number>
       reasoningEffort: parsed.flags.reasoningEffort,
     },
     enableExternalBrowser: parsed.flags.browserCdp,
+    enableComputerUse: parsed.flags.computerUse || isComputerUseEnvEnabled(env),
     mountPlugins: parsed.flags.mountPlugins || parsed.command === "plugin",
   });
 

@@ -101,7 +101,7 @@ test("输入历史持久化：敏感过滤、连续去重、多行归一化、50
   assert.equal(afterRepl.includes("/exit"), false);
 });
 
-test("交互终端输入 / 打开菜单，可筛选、选择、补全和收起命令", { timeout: 10000 }, async (t) => {
+test("交互终端支持 /、@ 菜单和文字、图片粘贴", { timeout: 10000 }, async (t) => {
   const term = process.env.TERM;
   process.env.TERM = "xterm-256color";
   t.after(() => {
@@ -119,6 +119,15 @@ test("交互终端输入 / 打开菜单，可筛选、选择、补全和收起�
     },
   });
   t.after(() => host.dispose());
+  await host.ctx.sessions.upsert({
+    id: "reference-session",
+    title: "之前的排查",
+    workspacePath: ws,
+    messages: [{ role: "assistant", content: "旧会话中的结论", createdAt: new Date().toISOString() }],
+  });
+  await fs.writeFile(path.join(ws, "带 空格.txt"), "文本文件里的证据");
+  await fs.mkdir(path.join(ws, "notes"));
+  await fs.writeFile(path.join(ws, "notes", "draft.md"), "文件夹中的内容不自动展开");
   const stdin = new PassThrough();
   stdin.isTTY = true;
   stdin.setRawMode = () => {};
@@ -127,6 +136,8 @@ test("交互终端输入 / 打开菜单，可筛选、选择、补全和收起�
   Object.assign(stdout.stream, { isTTY: true, columns: 80, rows: 24 });
   const stderr = createCapture();
   const promptsSeen = [];
+  const imageUrl = `data:image/png;base64,${TINY_PNG_BASE64}`;
+  let clipboardImage = imageUrl;
   const done = runRepl({
     host,
     workspacePath: ws,
@@ -135,6 +146,10 @@ test("交互终端输入 / 打开菜单，可筛选、选择、补全和收起�
     stdin,
     stdout: stdout.stream,
     stderr: stderr.stream,
+    readClipboardImage: async () => {
+      await delay(20);
+      return clipboardImage;
+    },
     fetchImpl: async (_url, options) => {
       promptsSeen.push(JSON.parse(options.body).messages.at(-1).content);
       return {
@@ -157,6 +172,7 @@ test("交互终端输入 / 打开菜单，可筛选、选择、补全和收起�
   };
 
   await waitFor(/dyw> /);
+  assert.ok(stdout.text().includes("\x1b[?2004h"));
   await waitFor(/> \/help.*显示帮助/, press("/"));
   await waitFor(/> \/model.*会话模型[\s\S]*\/mode.*审批模式/, press("mo"));
   await waitFor(/> \/mode.*审批模式/, press("\x1b[B"));
@@ -180,9 +196,69 @@ test("交互终端输入 / 打开菜单，可筛选、选择、补全和收起�
 
   await waitFor(/收到普通消息[\s\S]*dyw> /, press("普通消息\r"));
   assert.deepEqual(promptsSeen, ["普通消息"]);
+
+  await waitFor(/\[会话\] 之前的排查/, press("对照 @之前"));
+  await waitFor(/@session:reference-session /, press("\r"));
+  await waitFor(/\[文件\] 带 空格\.txt/, press("@带"));
+  await waitFor(/@"带 空格\.txt" /, press("\t"));
+  await waitFor(/\[目录\] notes\//, press("@not"));
+  await waitFor(/es\/ /, press("\r"));
+  assert.equal(promptsSeen.length, 1);
+  await waitFor(/收到普通消息[\s\S]*dyw> /, press("\r"));
+  assert.match(promptsSeen[1], /<referenced_session id="reference-session">[\s\S]*旧会话中的结论/);
+  assert.match(promptsSeen[1], /<referenced_file path="带 空格\.txt">\n文本文件里的证据/);
+  assert.match(promptsSeen[1], /<referenced_directory path="notes\/">\n\[文件\] "draft\.md"/);
+  assert.doesNotMatch(promptsSeen[1], /文件夹中的内容不自动展开/);
+
+  const paste = `/exit\r\n  中文和缩进\r\n\r\n"""\n${"日志行：系统已启动\n".repeat(1500)}  末尾空白 \n`;
+  stdin.write("\x1b[2");
+  stdin.write("00~");
+  const bytes = Buffer.from(paste);
+  stdin.write(bytes.subarray(0, 10)); // 首个汉字跨数据块
+  stdin.write(bytes.subarray(10));
+  stdin.write("\x1b[201");
+  await waitFor(/\[已粘贴 #1 · 1506 行\]/, press("~"));
+  assert.equal(promptsSeen.length, 2);
+  assert.doesNotMatch(stdout.text(), /系统已启动/);
+  await waitFor(/收到普通消息[\s\S]*dyw> /, press("\r"));
+  assert.equal(promptsSeen[2], paste.replace(/\r\n/g, "\n"));
+
+  stdin.write("前文：");
+  await waitFor(/\[已粘贴 #1 · 1 行\]/, press(`\x1b[200~${"超长单行".repeat(350)}\x1b[201~`));
+  await waitFor(/dyw> [\s\S]*前文：/, press("\x7f")); // 退格移除整段
+  await waitFor(/\[已粘贴 #2 · 2 行\]/, press("\x1b[200~  第一行\n第二行\x1b[201~"));
+  await waitFor(/收到普通消息[\s\S]*dyw> /, press("：后文\r"));
+  assert.equal(promptsSeen[3], "前文：  第一行\n第二行：后文");
+  assert.doesNotMatch((await loadCliHistory(home)).join("\n"), /已粘贴|系统已启动|前文/);
+
+  stdin.write("解释 ");
+  await waitFor(/\[图片 #1\]/, press("\x16"));
+  await waitFor(/\[图片 #2\]/, press("\x1bv"));
+  assert.equal(promptsSeen.length, 4);
+  stdin.write("\x7f");
+  await waitFor(/收到普通消息[\s\S]*dyw> /, press(" 的问题\r"));
+  assert.deepEqual(promptsSeen[4], [
+    { type: "text", text: "解释 [图片 #1] 的问题" },
+    { type: "image_url", image_url: { url: imageUrl } },
+  ]);
+
+  await waitFor(/收到普通消息[\s\S]*dyw> /, press("\x16\r"));
+  assert.deepEqual(promptsSeen[5], [
+    { type: "text", text: "请查看附带的图片。\n[图片 #1]" },
+    { type: "image_url", image_url: { url: imageUrl } },
+  ]);
+
+  clipboardImage = null;
+  await waitFor(/剪贴板里没有可用图片/, press("保留这段文字\x16\r"));
+  assert.equal(promptsSeen.length, 6);
+  await waitFor(/收到普通消息[\s\S]*dyw> /, press("\r"));
+  assert.equal(promptsSeen[6], "保留这段文字");
+  assert.doesNotMatch((await loadCliHistory(home)).join("\n"), /\[图片 #/);
+
   await waitFor(/> \/exit/, press("/ex"));
   stdin.write("it\r");
   assert.equal(await done, 0);
+  assert.ok(stdout.text().endsWith("\x1b[?2004l"));
 });
 
 test("/edit 外置编辑器解析、写入发送与取消，以及 Esc 快捷中断（不误判方向键）", async (t) => {

@@ -32,6 +32,8 @@ import path from "node:path";
 export interface HostOptions {
   /** 内置插件目录（随应用分发，可在插件页启停） */
   builtinPluginsDir?: string;
+  /** 办公模板及精选插件技能由桌面端提供。 */
+  includeDesktopSkills?: boolean;
   userDataDir: string;
   // 用户主目录（文件技能 SKILL.md 的发现范围），由壳层注入
   homeDir?: string;
@@ -129,6 +131,7 @@ export async function createHost(options: HostOptions) {
   new SkillsService(ctx, {
     dir: options.userDataDir,
     homeDir: options.homeDir || "",
+    includeDesktopSkills: options.includeDesktopSkills,
   });
   new MemoryService(ctx, {
     dir: options.userDataDir,

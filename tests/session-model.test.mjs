@@ -61,3 +61,17 @@ test('凭据更新即时采用；删除或改动配置后不会偷用其他模�
   assert.equal(edited.apiKey,'');
   assert.equal(settingsForSession({...settings,profiles:[{...one,id:'imported'}]},session).apiKey,one.apiKey);
 });
+
+test('同一密钥可以切换会话模型，重开会话后仍使用原密钥', async t => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'dyw-session-model-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const archive = createSessionArchive({ dir: path.join(dir, 'sessions') });
+  const alternateKey = { ...one, id: 'another-key', model: two.model, apiKey: two.apiKey };
+  const global = { ...settings, profiles: [one, alternateKey] };
+  await archive.saveAll([{ id: 'changed', messages: [], modelSelection: modelSelection({ ...global, model: two.model }, one.id, true) }]);
+  const reopened = await createSessionArchive({ dir: path.join(dir, 'sessions') }).get('changed');
+  assert.equal(settingsForSession(global, reopened).model, two.model);
+  assert.equal(settingsForSession(global, reopened).apiKey, one.apiKey);
+  assert.equal(settingsForSession({ ...global, profiles: [alternateKey] }, reopened).apiKey, '');
+  assert.equal(global.profiles[0].model, one.model);
+});

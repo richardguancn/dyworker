@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { discoverExternalCdpBrowsers } from "../../../../electron/browser-cdp-external.mts";
 import { listServerModels } from "../../../../electron/agent/model-discovery.mts";
 import { EXIT_CODES, type ParsedCliArgs } from "../args.mts";
+import { discoverCliComputerUseServer, isComputerUseEnvEnabled } from "../computer-use.mts";
 import { maskSecret, resolveRuntimeConfig } from "../credentials.mts";
 
 function checkPython3(): Promise<{ ok: boolean; version: string }> {
@@ -86,6 +87,13 @@ export async function runDoctorCommand(
         }))
     : [];
 
+  const cu = discoverCliComputerUseServer({ env: context.env });
+  const computerUseEnabled = Boolean(
+    parsed.flags.computerUse
+      || resolution.cliConfig.computerUse
+      || isComputerUseEnvEnabled(context.env),
+  );
+
   const ok = dirWritable && (!shouldProbeModel || Boolean(modelProbe.ok));
   const report = {
     ok,
@@ -125,6 +133,13 @@ export async function runDoctorCommand(
         targets: Array.isArray(b.targets) ? b.targets.length : 0,
       })),
     },
+    computerUse: {
+      enabled: computerUseEnabled,
+      available: Boolean(cu.server),
+      source: cu.source,
+      platform: process.platform,
+      command: cu.server?.command || "",
+    },
   };
 
   if (jsonOut) {
@@ -146,6 +161,7 @@ export async function runDoctorCommand(
         `  Office脚本: ${officeScripts.every((s) => s.exists) ? "齐全" : "部分缺失"}`,
         `  已配 MCP : ${mcpServers.length} 个`,
         `  外部 CDP : ${cdpBrowsers.length} 个运行中实例`,
+        `  本机操作: ${cu.server ? (computerUseEnabled ? "已启用（已就绪）" : "可用（未启用，可加 --computer-use 或 dyw config set computerUse true）") : "未检测到 open-computer-use 二进制"}`,
         "",
       ].join("\n"),
     );

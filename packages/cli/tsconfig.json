@@ -36,7 +36,6 @@
     "../../electron/linux-window-shadow.mts",
     "../../electron/appearance*.mts",
     "../../electron/mac-store*.mts",
-    "../../electron/computer-use.mts",
     "../../electron/clipboard-image.mts",
     "../../electron/localstorage-import.mts"
   ]

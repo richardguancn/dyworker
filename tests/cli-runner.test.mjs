@@ -71,6 +71,22 @@ const baseEnv = (home) => ({
 test("非交互 -p 支持 @文件展开、--skill 注入、stdin 管道、json/stream-json 与 -c 续接会话", async (t) => {
   const { home, ws } = await makeDirs(t);
   await fs.writeFile(path.join(ws, "notes.txt"), "合同金额：120万元", "utf8");
+  const skillDir = path.join(ws, ".agents", "skills", "verify-contract");
+  await fs.mkdir(skillDir, { recursive: true });
+  await fs.writeFile(path.join(skillDir, "SKILL.md"), "---\nname: 核对合同\n---\n逐条核对合同原文。\n");
+  await fs.mkdir(path.join(ws, "materials"));
+  await fs.writeFile(path.join(ws, "materials", "附件.txt"), "该附件的内容");
+  const history = await createHeadlessHost({ userDataDir: home, homeDir: home });
+  try {
+    await history.ctx.sessions.upsert({
+      id: "record-1",
+      title: "先前核对",
+      workspacePath: ws,
+      messages: [{ role: "assistant", content: "已在此前核对付款条件" }],
+    });
+  } finally {
+    await history.dispose();
+  }
 
   const calls = [];
   const fetchImpl = mockChatFetch(
@@ -100,7 +116,7 @@ test("非交互 -p 支持 @文件展开、--skill 注入、stdin 管道、json/s
   const err = createCapture();
   const stdinStream = Readable.from(["补充管道上下文：仅内部阅览\n"]);
   const code = await runCli(
-    ["-p", "请审阅 @notes.txt", "--skill", "公文起草", "--output-format", "json", "-C", ws],
+    ["-p", "请审阅 @notes.txt @materials/ @session:record-1", "--skill", "核对合同", "--output-format", "json", "-C", ws],
     {
       env: baseEnv(home),
       cwd: ws,
@@ -120,8 +136,11 @@ test("非交互 -p 支持 @文件展开、--skill 注入、stdin 管道、json/s
   // 验证模型请求体中包含 @notes.txt 内容、stdin 内容以及技能指令
   const sentUserMsg = calls[0].messages.find((m) => m.role === "user")?.content || "";
   assert.ok(sentUserMsg.includes("合同金额：120万元"));
+  assert.match(sentUserMsg, /<referenced_directory path="materials\/">\n\[文件\] "附件\.txt"/);
+  assert.match(sentUserMsg, /<referenced_session id="record-1">[\s\S]*已在此前核对付款条件/);
   assert.ok(sentUserMsg.includes("补充管道上下文：仅内部阅览"));
-  assert.ok(sentUserMsg.includes("公文起草"));
+  assert.ok(sentUserMsg.includes("逐条核对合同原文"));
+  assert.ok(!calls[0].messages.some((message) => String(message.content).includes("builtin-official-draft")));
 
   // 验证 stream-json 与 -c 续接同一个会话
   const streamOut = createCapture();
@@ -432,6 +451,7 @@ test("--runtime dsh 完整跑通一轮模型交互并持久化会话", async (t)
     mountPlugins: true,
   });
   t.after(() => host.dispose());
+  assert.deepEqual(await host.ctx.plugins.dshSessionPlugins(), []);
   const installRes = await host.ctx.plugins.install({ spec: "dsh-office-tools" });
   assert.equal(installRes.ok, true);
 
@@ -502,20 +522,27 @@ test("-p 无参配合 stdin 管道、以及 -p --json <提示词> 均可正常�
   assert.ok(userText.includes("详细记录"));
 });
 
-test("expandAtFileReferences 拦截软链接逃逸与工作区敏感文件，正常展开普通文件", async (t) => {
+test("@ 引用限制在工作区内，不展开敏感文件、外链和电子邮件", async (t) => {
   const { ws } = await makeDirs(t);
-  const outsideFile = path.join(os.tmpdir(), `dyw-outside-secret-${Date.now()}.txt`);
+  const outsideDir = await fs.mkdtemp(path.join(os.tmpdir(), "dyw-at-outside-"));
+  t.after(() => fs.rm(outsideDir, { recursive: true, force: true }));
+  const outsideFile = path.join(outsideDir, "outside-file.txt");
   await fs.writeFile(outsideFile, "OUTSIDE_SECRET_CONTENT", "utf8");
-  t.after(() => fs.rm(outsideFile, { force: true }).catch(() => {}));
 
   await fs.writeFile(path.join(ws, "safe.txt"), "SAFE_WORKSPACE_DATA", "utf8");
+  await fs.writeFile(path.join(ws, "example.com"), "EMAIL_SHOULD_NOT_EXPAND");
   await fs.writeFile(path.join(ws, ".env"), "SECRET_KEY=topsecret", "utf8");
   await fs.symlink(outsideFile, path.join(ws, "link-out.txt"));
+  await fs.symlink(outsideDir, path.join(ws, "link-out-dir"));
+  await fs.mkdir(path.join(ws, "docs"));
+  await fs.writeFile(path.join(ws, "docs", "one.md"), "DOCUMENT_CONTENT");
+  await fs.writeFile(path.join(ws, "docs", "id_rsa"), "PRIVATE_KEY_CONTENT");
+  await fs.symlink(outsideFile, path.join(ws, "docs", "secret-link"));
 
-  const expanded = await expandAtFileReferences("检查 @safe.txt @.env @link-out.txt", ws);
+  const expanded = await expandAtFileReferences("检查 @safe.txt、 @.env @link-out.txt @link-out-dir/ @docs/ @docs/id_rsa user@example.com", ws);
   assert.ok(expanded.includes("SAFE_WORKSPACE_DATA"));
-  assert.equal(expanded.includes("topsecret"), false);
-  assert.equal(expanded.includes("OUTSIDE_SECRET_CONTENT"), false);
+  assert.match(expanded, /<referenced_directory path="docs\/">\n\[文件\] "one\.md"\n<\/referenced_directory>/);
+  assert.doesNotMatch(expanded, /topsecret|OUTSIDE_SECRET_CONTENT|outside-file\.txt|DOCUMENT_CONTENT|PRIVATE_KEY_CONTENT|EMAIL_SHOULD_NOT_EXPAND|secret-link/);
 });
 
 test("TTY 模式带位置参数进入 REPL 时应保留首轮会话状态不丢失", async (t) => {

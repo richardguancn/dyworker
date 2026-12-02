@@ -18,7 +18,7 @@ import { fileURLToPath } from "node:url";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const outDir = path.join(root, "dist", "electron");
 const tscBin = path.join(root, "node_modules", "typescript", "bin", "tsc");
-const staticAssets = ["preload.cjs", "webview-preload.cjs", "reviewer-policy.md"];
+const staticAssets = ["preload.cjs", "webview-preload.cjs", "reviewer-policy.md", "host/office-skills.json"];
 
 rmSync(outDir, { recursive: true, force: true });
 mkdirSync(outDir, { recursive: true });
