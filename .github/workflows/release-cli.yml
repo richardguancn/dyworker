@@ -1,0 +1,219 @@
+name: 发布 CLI 工具
+
+on:
+  push:
+    tags:
+      - "cli-v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "可选发布标签（格式 cli-vX.Y.Z，留空自动读取 packages/cli/package.json 版本）"
+        required: false
+        default: ""
+        type: string
+      publish_npm:
+        description: "是否同时发布到 npm（需已配置 NPM_TOKEN Secret）"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  validate:
+    name: 校验 CLI 版本与标签
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+    steps:
+      - name: 拉取代码
+        uses: actions/checkout@v4
+      - name: 校验标签与 CLI 版本一致
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          pkg_version="$(node -p "require('./packages/cli/package.json').version")"
+          code_version="$(node -e "
+            const fs = require('fs');
+            const src = fs.readFileSync('packages/cli/src/index.mts', 'utf8');
+            const m = /CLI_VERSION\s*=\s*['\"]([^'\"]+)['\"]/.exec(src);
+            if (!m) process.exit(1);
+            process.stdout.write(m[1]);
+          ")"
+
+          if [ "$pkg_version" != "$code_version" ]; then
+            echo "packages/cli/package.json 版本 ($pkg_version) 与 CLI_VERSION ($code_version) 不一致"
+            exit 1
+          fi
+
+          if [ "${{ github.event_name }}" = "push" ]; then
+            tag="$GITHUB_REF_NAME"
+          else
+            input_tag="${{ inputs.tag }}"
+            tag="${input_tag:-cli-v$pkg_version}"
+          fi
+
+          if [[ "$tag" != cli-v* ]]; then
+            echo "发布标签必须以 cli-v 开头，当前为：$tag"
+            exit 1
+          fi
+
+          tag_version="${tag#cli-v}"
+          if [ "$tag_version" != "$pkg_version" ]; then
+            echo "标签版本 $tag_version 与 packages/cli/package.json 版本 $pkg_version 不一致"
+            exit 1
+          fi
+
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=$pkg_version" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: 构建、测试与打包 CLI
+    needs: validate
+    runs-on: ubuntu-24.04
+    steps:
+      - name: 拉取代码
+        uses: actions/checkout@v4
+      - name: 配置 Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - name: 安装固定依赖
+        run: npm ci
+      - name: 构建并运行产物自检
+        run: npm run build:cli
+      - name: 运行 CLI 自动化测试
+        run: npm run test:cli
+      - name: 打包独立 npm tarball 并做解包冒烟校验
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${{ needs.validate.outputs.version }}"
+          mkdir -p output/cli
+          npm pack ./packages/cli --pack-destination output/cli
+          tgz="output/cli/dyworker-cli-${version}.tgz"
+          if [ ! -f "$tgz" ]; then
+            echo "未生成预期打包产物：$tgz"
+            exit 1
+          fi
+
+          tmp_dir="$(mktemp -d)"
+          tmp_home="$(mktemp -d)"
+          trap 'rm -rf "$tmp_dir" "$tmp_home"' EXIT
+          tar -xzf "$tgz" -C "$tmp_dir"
+          ln -s "$(pwd)/node_modules" "$tmp_dir/package/node_modules"
+
+          actual_ver="$(node "$tmp_dir/package/bin/dyw.mjs" --version)"
+          if [ "$actual_ver" != "$version" ]; then
+            echo "解包产物 --version 输出 ($actual_ver) 与预期 ($version) 不一致"
+            exit 1
+          fi
+
+          DYWORKER_HOME="$tmp_home" node "$tmp_dir/package/bin/dyw.mjs" doctor --json | node -e "
+            const data = JSON.parse(require('fs').readFileSync(0, 'utf8'));
+            if (!data.ok) {
+              console.error('doctor --json 失败:', data);
+              process.exit(1);
+            }
+          "
+
+          (cd output/cli && sha256sum "dyworker-cli-${version}.tgz" > SHA256SUMS.txt)
+      - name: 上传 CLI 发布产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: cli-release-assets
+          path: |
+            output/cli/*.tgz
+            output/cli/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    name: 发布 CLI GitHub Release
+    needs: [validate, build]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: 拉取代码
+        uses: actions/checkout@v4
+      - name: 下载 CLI 发布产物
+        uses: actions/download-artifact@v4
+        with:
+          name: cli-release-assets
+          path: release-assets
+      - name: 生成 CLI 发布说明
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="${{ needs.validate.outputs.tag }}"
+          version="${{ needs.validate.outputs.version }}"
+          tgz_name="dyworker-cli-${version}.tgz"
+
+          {
+            echo "## @dyworker/cli v${version} (${tag})"
+            echo ""
+            echo "### 安装方式"
+            echo ""
+            echo "- 环境要求：Node.js \`>= 22.18\`"
+            echo "- 从本 Release 下载 \`${tgz_name}\` 后全局安装："
+            echo ""
+            echo "\`\`\`bash"
+            echo "# 可选：校验 SHA-256"
+            echo "sha256sum -c SHA256SUMS.txt"
+            echo ""
+            echo "# 全局安装"
+            echo "npm install -g ./${tgz_name} --legacy-peer-deps"
+            echo "\`\`\`"
+            echo ""
+            echo "详见仓库内 \`packages/cli/README.md\`。"
+          } > cli-release-notes.md
+
+          if notes="$(node electron/scripts/extract-release-notes.mjs "$version" RELEASE_NOTES.md 2>/dev/null)" && [ -n "$notes" ]; then
+            {
+              echo ""
+              echo "---"
+              echo ""
+              printf '%s\n' "$notes"
+            } >> cli-release-notes.md
+          fi
+      - name: 发布到 GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="${{ needs.validate.outputs.tag }}"
+          mapfile -d '' assets < <(find release-assets -type f -print0)
+
+          gh release delete "$tag" --yes 2>/dev/null || true
+
+          if git rev-parse -q --verify "refs/tags/$tag" >/dev/null 2>&1 || git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null 2>&1; then
+            gh release create "$tag" "${assets[@]}" \
+              --verify-tag \
+              --title "DYWorker CLI $tag" \
+              --notes-file cli-release-notes.md
+          else
+            gh release create "$tag" "${assets[@]}" \
+              --target "$GITHUB_SHA" \
+              --title "DYWorker CLI $tag" \
+              --notes-file cli-release-notes.md
+          fi
+      - name: 可选发布到 npm
+        if: ${{ github.event_name == 'push' || inputs.publish_npm }}
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "$NODE_AUTH_TOKEN" ]; then
+            echo "未配置 NPM_TOKEN Secret，跳过 npm 发布（产物已发布到 GitHub Release）。"
+            exit 0
+          fi
+          version="${{ needs.validate.outputs.version }}"
+          npmrc_tmp="$(mktemp)"
+          trap 'rm -f "$npmrc_tmp"' EXIT
+          printf '//registry.npmjs.org/:_authToken=%s\n' "$NODE_AUTH_TOKEN" > "$npmrc_tmp"
+          NPM_CONFIG_USERCONFIG="$npmrc_tmp" npm publish "release-assets/dyworker-cli-${version}.tgz" --access public

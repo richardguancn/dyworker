@@ -31,3 +31,7 @@ docs/copyright/
 __pycache__/
 *.pyc
 dyworker-cli-*.tgz
+benchmarks/.env.glm
+benchmarks/harbor/jobs/
+benchmarks/local/report.md
+benchmarks/local/report.json
