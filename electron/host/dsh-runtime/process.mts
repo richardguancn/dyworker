@@ -19,6 +19,21 @@ export function spawnPluginProcess(entry: string, { profileDir, packageDir, work
     path.join(real(profileDir), "node_modules"), path.join(real(profileDir), "package.json"),
     ...(packageDir ? [real(packageDir)] : []),
   ]);
+  // 兼容 monorepo / 全局安装下 node_modules 被提升到上层目录的情况（例如从 packages/cli/dist 启动）
+  try {
+    const resolvedDshPkg = real(unpack(fileURLToPath(import.meta.resolve("@deepseek-ai/dsh-llm/package.json"))));
+    let cursor = path.dirname(resolvedDshPkg);
+    while (cursor && path.dirname(cursor) !== cursor) {
+      if (path.basename(cursor) === "node_modules") {
+        reads.add(cursor);
+        reads.add(path.join(path.dirname(cursor), "package.json"));
+        break;
+      }
+      cursor = path.dirname(cursor);
+    }
+  } catch {
+    // 若无法解析则继续沿用既有授权目录
+  }
   if (workspacePath) reads.add(real(workspacePath));
   if (dataDir) reads.add(real(dataDir));
   const execArgv = ["--permission", ...[...reads].map(dir => `--allow-fs-read=${dir}`)];

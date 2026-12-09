@@ -67,12 +67,12 @@ export const WORKING_CONTEXT_LIMIT = 48 * 1024;
 export const WORKING_CONTEXT_ITEM_LIMIT = 12 * 1024;
 
 export const textExtensions = new Set([
-  ".adoc", ".bat", ".c", ".cc", ".cfg", ".clj", ".cljs", ".cmake", ".cmd", ".conf", ".cpp", ".css", ".csv", ".dart",
-  ".eml", ".env", ".erl", ".ex", ".exs", ".go", ".gradle", ".graphql", ".gql", ".groovy", ".h", ".hpp", ".htm", ".html",
-  ".http", ".ini", ".ipynb", ".java", ".js", ".json", ".jsonl", ".jsx", ".kt", ".less", ".log", ".lua", ".m", ".md",
-  ".markdown", ".mjs", ".mm", ".ndjson", ".org", ".php", ".pl", ".properties", ".proto", ".ps1", ".psm1", ".py", ".r",
-  ".rb", ".rs", ".rst", ".sass", ".scala", ".scss", ".sh", ".svelte", ".sql", ".svg", ".swift", ".tex", ".tf", ".toml",
-  ".ts", ".tsv", ".tsx", ".txt", ".vue", ".xml", ".yaml", ".yml", ".zig",
+  ".adoc", ".awk", ".bash", ".bat", ".c", ".cc", ".cfg", ".cjs", ".clj", ".cljs", ".cmake", ".cmd", ".cnf", ".conf", ".cpp", ".crt", ".csr", ".css", ".csv", ".cts", ".dart",
+  ".diff", ".dockerfile", ".editorconfig", ".eml", ".env", ".erl", ".ex", ".exs", ".fish", ".gitattributes", ".gitignore", ".go", ".gradle", ".graphql", ".gql", ".groovy", ".h", ".hcl", ".hpp", ".htaccess", ".htm", ".html",
+  ".http", ".ini", ".ipynb", ".j2", ".java", ".jinja", ".jinja2", ".js", ".json", ".json5", ".jsonc", ".jsonl", ".jsx", ".key", ".kt", ".less", ".lock", ".log", ".lua", ".m", ".make", ".md",
+  ".markdown", ".mjs", ".mk", ".mm", ".mts", ".ndjson", ".nginx", ".nix", ".org", ".patch", ".pem", ".php", ".pl", ".plist", ".properties", ".proto", ".ps1", ".psm1", ".pub", ".py", ".r",
+  ".rb", ".rs", ".rst", ".sass", ".scala", ".scss", ".sed", ".service", ".sh", ".socket", ".svelte", ".sql", ".svg", ".swift", ".tex", ".tf", ".timer", ".tmpl", ".toml", ".tpl",
+  ".ts", ".tsv", ".tsx", ".txt", ".vbs", ".vue", ".xml", ".yaml", ".yml", ".zig", ".zsh",
 ]);
 // .docx/.docm/.pptx/.pptm/.xlsx/.xlsm 由 scripts/extract_office.py 解析（纯标准库，
 // 其中 .xls 为 OLE2+BIFF8 二进制格式）；.pdf 用 pdftotext；.doc/.ppt/.rtf 走本机转换器

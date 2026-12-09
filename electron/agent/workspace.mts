@@ -577,6 +577,10 @@ constructor(root, options = {} as any) {
       mode: execution.mode || 'workspace-write', signal: this.cancellationSignal }); }
     catch (error: any) { return { ok: false, errorCode: error.code || 'SANDBOX_UNAVAILABLE', output: `执行保护暂时不可用，命令未执行：${error.message || error}` }; }
     if (spawnEnv) confined.env = { ...(confined.env || {}), ...spawnEnv };
+    const requestedTimeout = Number(execution?.timeoutMs);
+    const timeoutMs = Number.isFinite(requestedTimeout) && requestedTimeout >= 1000
+      ? Math.min(600_000, Math.floor(requestedTimeout))
+      : COMMAND_TIMEOUT_MS;
     return new Promise<any>((resolve) => {
       const win32 = process.platform === "win32";
       const [program, ...args] = confined.argv;
@@ -584,10 +588,14 @@ constructor(root, options = {} as any) {
       // detached：让 bash 自成进程组，终止时连子进程（如 docker、脚本）一起杀掉，
       // 否则只杀 bash 会留下孤儿进程继续占用资源
       const child = spawn(program, args, { cwd: this.root, detached: !win32,
+        stdio: ["ignore", "pipe", "pipe"],
         ...(confined.env ? { env: { ...process.env, ...confined.env } } : {}) });
       let stdout = "";
       let stderr = "";
       let settled = false;
+      let exited = false;
+      let exitCode: number | null = null;
+      let exitDrainTimer: ReturnType<typeof setTimeout> | null = null;
       const kill = () => {
         try {
           if (!win32) process.kill(-child.pid, "SIGKILL");
@@ -604,9 +612,23 @@ constructor(root, options = {} as any) {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
+        if (exitDrainTimer) {
+          clearTimeout(exitDrainTimer);
+          exitDrainTimer = null;
+        }
         if (poll) clearInterval(poll);
         this.cancellationSignal?.removeEventListener?.("abort", onAbort);
         resolve(result);
+      };
+      const complete = (code) => {
+        const resolvedCode = code ?? 0;
+        const output = [stdout, stderr].filter(Boolean).join("\n") || "（命令没有输出）";
+        const protection = diagnostics.finish(resolvedCode);
+        const notice = protection.state === 'unavailable' ? `执行保护报告故障，不能确认命令已受保护地完成：${protection.detail}\n`
+          : protection.state === 'denied' ? '执行保护拒绝了本次文件操作。\n' : '';
+        const scope = confined.enforcement === 'partial' ? '当前系统提供部分文件写入保护，存在后端已声明的范围限制。\n' : '';
+        finish({ ok: resolvedCode === 0 && protection.state === 'ready', ...(protection.errorCode ? { errorCode: protection.errorCode } : {}),
+          protection: { enforcement: confined.enforcement, ...protection }, output: `${scope}${notice}退出码 ${resolvedCode}\n${output}` });
       };
       // 停止/取消：立即杀掉命令进程组并结束本次工具调用
       const onAbort = () => {
@@ -614,9 +636,13 @@ constructor(root, options = {} as any) {
         finish({ ok: false, output: "任务已停止，命令被终止" });
       };
       const timer = setTimeout(() => {
-        kill();
-        finish({ ok: false, output: `命令运行超过 ${COMMAND_TIMEOUT_MS / 1000} 秒，已被终止` });
-      }, COMMAND_TIMEOUT_MS);
+        if (!exited) kill();
+        const partial = [stdout, stderr].filter(Boolean).join("\n");
+        finish({
+          ok: false,
+          output: `命令运行超过 ${Math.round(timeoutMs / 1000)} 秒，已被终止${partial ? `\n已捕获输出：\n${partial}` : ""}`,
+        });
+      }, timeoutMs);
       // 渠道「停止」等只翻转 isCancelled 的场景靠轮询兜底（对齐 waitModelRetry 的 100ms）
       const poll = this.isCancelled ? setInterval(() => { if (this.isCancelled()) onAbort(); }, 100) : null;
       if (this.cancellationSignal) {
@@ -631,14 +657,22 @@ constructor(root, options = {} as any) {
       child.on("error", (error) => {
         finish({ ok: false, output: `命令无法启动：${error.message}` });
       });
+      // 主进程退出但守护子进程（如 nginx）继续占用 stdio 管道时，短等冲刷后主动收口，避免卡死到超时并误杀守护进程
+      child.on("exit", (code) => {
+        exited = true;
+        exitCode = code;
+        if (settled || exitDrainTimer) return;
+        exitDrainTimer = setTimeout(() => {
+          if (settled) return;
+          try { child.stdout?.destroy(); } catch { }
+          try { child.stderr?.destroy(); } catch { }
+          try { child.unref?.(); } catch { }
+          complete(exitCode ?? 0);
+        }, 500);
+        exitDrainTimer.unref?.();
+      });
       child.on("close", (code) => {
-        const output = [stdout, stderr].filter(Boolean).join("\n") || "（命令没有输出）";
-        const protection = diagnostics.finish(code);
-        const notice = protection.state === 'unavailable' ? `执行保护报告故障，不能确认命令已受保护地完成：${protection.detail}\n`
-          : protection.state === 'denied' ? '执行保护拒绝了本次文件操作。\n' : '';
-        const scope = confined.enforcement === 'partial' ? '当前系统提供部分文件写入保护，存在后端已声明的范围限制。\n' : '';
-        finish({ ok: code === 0 && protection.state === 'ready', ...(protection.errorCode ? { errorCode: protection.errorCode } : {}),
-          protection: { enforcement: confined.enforcement, ...protection }, output: `${scope}${notice}退出码 ${code}\n${output}` });
+        complete(code);
       });
     });
   }

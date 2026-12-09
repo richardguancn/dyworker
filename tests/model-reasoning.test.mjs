@@ -52,6 +52,19 @@ test('K3 两种接入按用户要求默认 high，保留 low/high/max', async ()
   }
 });
 
+test('GLM 5.4 支持 off/low/medium/high/max 五档并默认 high', async () => {
+  for (const model of ['glm-5.4', 'glm-5.4-flash']) {
+    const config = getModelReasoningConfig({ endpoint: glm, model });
+    assert.deepEqual(config.efforts, ['off', 'low', 'medium', 'high', 'max']);
+    assert.equal(config.defaultEffort, 'high');
+    assert.equal(selectedReasoningEffort(config, ''), 'high');
+    assert.equal(selectedReasoningEffort(config, 'xhigh'), 'max');
+    assert.equal((await payload(glm, model, 'medium')).reasoning_effort, 'medium');
+    assert.equal((await payload(glm, model, '')).reasoning_effort, 'high');
+    assert.deepEqual((await payload(glm, model, 'off')).thinking, { type: 'disabled' });
+  }
+});
+
 test('GLM 5.3 展示三档中文名称、默认 max，旧关闭设置不再发出非法关闭请求', async () => {
   for (const model of ['glm-5.3', 'glm-5.3-flash']) {
     const config = getModelReasoningConfig({ endpoint: glm, model });
