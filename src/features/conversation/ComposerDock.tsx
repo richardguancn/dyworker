@@ -96,7 +96,10 @@ export function ComposerDock(props: ComposerDockProps) {
   }) : [];
   const modelChoices = new Map<string, { id: string; contextLimit?: number }>();
   if (modelMenuOpen && hasModel) {
-    for (const item of composerModels || []) modelChoices.set(item.id, item);
+    for (const item of composerModels || []) {
+      const override = findContextLimitOverride(settings.contextLimitOverrides, settings.endpoint, item.id);
+      modelChoices.set(item.id, { ...item, contextLimit: override?.contextLimit || item.contextLimit });
+    }
     for (const model of [settings.model, ...profiles.filter(sameCredential).map(profile => profile.model)]) {
       const { name, contextLimit } = parseModelContextOverride(model);
       if (!modelChoices.has(name) || model === settings.model) {
@@ -628,7 +631,7 @@ export function ComposerDock(props: ComposerDockProps) {
                 <div className="model-menu-wrap" data-menu-root>
                   <button
                     className={`composer-mode ${modelMenuOpen ? "active" : ""}`}
-                    title={hasModel ? settings.model : "配置模型"}
+                    title={hasModel ? settings.model : t("composer.demoModeHint", "当前为免密钥演示模式，可直接发送消息体验；点击配置自有 AI 模型")}
                     onClick={() => {
                       if (settings.profiles?.length || settings.endpoint) {
                         setModelMenuOpen((value) => {
@@ -643,7 +646,7 @@ export function ComposerDock(props: ComposerDockProps) {
                     }}
                     aria-expanded={modelMenuOpen}
                   >
-                    <span>{hasModel ? `${settings.model}${composerEffortLabel ? ` · ${composerEffortLabel}` : ""}` : "配置模型"}</span>
+                    <span>{hasModel ? `${settings.model}${composerEffortLabel ? ` · ${composerEffortLabel}` : ""}` : t("composer.demoMode", "演示模式")}</span>
                     {hasModel && <ChevronDown size={13} />}
                   </button>
                   {modelMenuOpen && (

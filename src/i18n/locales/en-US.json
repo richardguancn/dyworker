@@ -465,6 +465,8 @@
   "composer.contextLimitSuffix": "Context",
   "composer.sessionScopeHint": "Model and reasoning effort apply only to current chat.",
   "composer.manageModels": "Manage Models",
+  "composer.demoMode": "Demo Mode",
+  "composer.demoModeHint": "Demonstration mode active (no API key required); click to configure your own AI model",
   "composer.stopCurrentTask": "Stop Task",
   "composer.stopScheduledRunHint": "Stop scheduled run (queued items will continue)",
   "composer.stopTaskHint": "Stop current task (queued items will continue)",

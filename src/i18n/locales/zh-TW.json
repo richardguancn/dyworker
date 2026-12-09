@@ -904,5 +904,7 @@
   "plugins.shareTitle": "分享外掛",
   "plugins.shareDialogAria": "分享外掛",
   "plugins.importShare": "匯入分享包…",
-  "plugins.importShareTitle": "匯入外掛分享包"
+  "plugins.importShareTitle": "匯入外掛分享包",
+  "composer.demoMode": "演示模式",
+  "composer.demoModeHint": "目前為免金鑰演示模式，可直接傳送訊息體驗；點擊設定自有 AI 模型"
 }

@@ -904,5 +904,7 @@
   "plugins.shareTitle": "Partager le plugin",
   "plugins.shareDialogAria": "Partager le plugin",
   "plugins.importShare": "Importer un paquet…",
-  "plugins.importShareTitle": "Importer un paquet de plugin"
+  "plugins.importShareTitle": "Importer un paquet de plugin",
+  "composer.demoMode": "Mode Démo",
+  "composer.demoModeHint": "Mode démonstration actif (sans clé API) ; cliquez pour configurer votre modèle"
 }

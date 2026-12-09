@@ -1,5 +1,5 @@
 // 从桌面入口拆出的窗口创建与应用菜单。
-import { BrowserWindow,dialog,Menu,screen,shell } from "electron";
+import { app, BrowserWindow, dialog, Menu, screen, shell } from "electron";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { windowBackgroundFor } from "../appearance-platform.mts";
@@ -266,17 +266,39 @@ function createWindow() {
 }
 
 
-// 应用菜单「恢复默认外观」应急入口：设置被不合适字号挤压时仍可恢复
+function showOrCreateMainWindow() {
+  if (deps.mainWindow && !deps.mainWindow.isDestroyed()) {
+    if (deps.mainWindow.isMinimized()) deps.mainWindow.restore();
+    deps.mainWindow.show();
+    deps.mainWindow.focus();
+    return;
+  }
+  createWindow();
+}
+
+// 应用菜单「恢复默认外观」应急入口及 macOS 主窗口重开入口
 function installApplicationMenu() {
+  const isChinese = String(app?.getLocale?.() || "").toLowerCase().startsWith("zh");
+  const windowSubmenu = [
+    {
+      label: isChinese ? "主窗口" : "Show Main Window",
+      accelerator: "CmdOrCtrl+0",
+      click: showOrCreateMainWindow,
+    },
+    { type: "separator" },
+    { role: "minimize" },
+    { role: "zoom" },
+    ...(process.platform === "darwin" ? [{ type: "separator" }, { role: "front" }] : []),
+  ];
   const template = [
     ...(process.platform === "darwin" ? [{ role: "appMenu" }] : []),
     { role: "editMenu" },
     { role: "viewMenu" },
     {
-      label: "外观",
+      label: isChinese ? "外观" : "Appearance",
       submenu: [
         {
-          label: "恢复默认外观",
+          label: isChinese ? "恢复默认外观" : "Reset Default Appearance",
           accelerator: "CmdOrCtrl+Alt+R",
           click: () => {
             void performAppearanceReset().then((snapshot) => {
@@ -286,9 +308,11 @@ function installApplicationMenu() {
         },
       ],
     },
-    { role: "windowMenu" },
+    process.platform === "darwin"
+      ? { label: isChinese ? "窗口" : "Window", submenu: windowSubmenu }
+      : { role: "windowMenu" },
   ];
   Menu.setApplicationMenu(Menu.buildFromTemplate(template as any));
 }
-  return { installApplicationMenu, createWindow };
+  return { installApplicationMenu, createWindow, showOrCreateMainWindow };
 }
