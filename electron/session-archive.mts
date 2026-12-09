@@ -69,8 +69,19 @@ function serializeSession(value) {
   sessionByteSizes.set(value, serialized.length * 2);
   return serialized;
 }
-function contentFingerprint(value) {
-  return crypto.createHash("sha1").update(serializeSession(value)).digest("hex");
+function parseSession(source: string) {
+  try {
+    const session = JSON.parse(source);
+    if (!session?.id) return null;
+    sessionByteSizes.set(session, source.length * 2);
+    return session;
+  } catch {
+    return null;
+  }
+}
+
+function readSessionFile(file: string) {
+  return fs.readFile(file, "utf8").then(parseSession, () => null);
 }
 
 // 退役的会话文件不删除，移入 sessions/.removed/<时间戳>/ 保留
@@ -166,10 +177,10 @@ export function createSessionArchive({ dir, legacyFile, cacheMaxBytes = 32 * 102
     if (byId.has(key)) return byId.get(key);
     const entry = knownEntry || entries.find((item) => item.id === key);
     if (!entry) return null;
-    const session = await readJsonFile(path.join(dir, entry.file), null);
+    const session = await readSessionFile(path.join(dir, entry.file));
     if (session?.id) {
+      // 文件长度已经足够估算缓存用量；写入比对需要的指纹由 saveAll 按需读取。
       byId.set(String(session.id), session);
-      fingerprints.set(String(session.id), contentFingerprint(session));
       return session;
     }
     return null;
@@ -185,14 +196,13 @@ export function createSessionArchive({ dir, legacyFile, cacheMaxBytes = 32 * 102
     }
     const loaded = [];
     for (const name of names) {
-      const session = await readJsonFile(path.join(dir, name), null);
+      const session = await readSessionFile(path.join(dir, name));
       if (session?.id) loaded.push(session);
     }
     loaded.sort((a, b) => String(b?.updatedAt || "").localeCompare(String(a?.updatedAt || "")));
     entries = loaded.map((session) => ({ id: String(session.id), file: encodeSessionId(session.id) }));
     for (const session of loaded) {
       byId.set(String(session.id), session);
-      fingerprints.set(String(session.id), contentFingerprint(session));
     }
     await writeIndex().catch(() => {});
     return loaded.length > 0;
@@ -217,7 +227,6 @@ export function createSessionArchive({ dir, legacyFile, cacheMaxBytes = 32 * 102
       entries = sessions.map((session) => ({ id: String(session.id), file: encodeSessionId(session.id) }));
       for (const session of sessions) {
         byId.set(String(session.id), session);
-        fingerprints.set(String(session.id), contentFingerprint(session));
       }
       await writeIndex();
       await fs.rename(legacyFile, `${legacyFile}.migrated`).catch(() => {});
@@ -321,10 +330,9 @@ export function createSessionArchive({ dir, legacyFile, cacheMaxBytes = 32 * 102
       const entry = entries.find((item) => item.id === key);
       if (!entry) return undefined;
       try {
-        const session = JSON.parse(readFileSync(path.join(dir, entry.file), "utf8"));
+        const session = parseSession(readFileSync(path.join(dir, entry.file), "utf8"));
         if (session?.id) {
           byId.set(String(session.id), session);
-          fingerprints.set(String(session.id), contentFingerprint(session));
           return session;
         }
       } catch {
@@ -343,7 +351,9 @@ export function createSessionArchive({ dir, legacyFile, cacheMaxBytes = 32 * 102
           const serialized = serializeSession(session);
           const fingerprint = crypto.createHash("sha1").update(serialized).digest("hex");
           nextFingerprints.set(key, fingerprint);
-          if (fingerprints.get(key) === fingerprint) { byId.set(key, session); continue; }
+          const existing = fingerprints.get(key) ?? await fs.readFile(path.join(dir, encodeSessionId(key)))
+            .then(source => crypto.createHash("sha1").update(source).digest("hex"), () => undefined);
+          if (existing === fingerprint) { byId.set(key, session); continue; }
           await writeSessionFile(session, serialized);
           byId.set(key, session);
         }

@@ -73,7 +73,6 @@ const bridge = {
     sessions: [],
     activeSessionId: null,
     workspacePath: "/tmp/dyworker-preview",
-    workspaceEntries: [],
     pinnedWorkspacePaths: [],
     settings,
     platform,
