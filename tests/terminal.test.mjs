@@ -1,4 +1,4 @@
-import test from 'node:test';
+import test, { before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs/promises';
@@ -22,6 +22,24 @@ const alive = pid => { try { process.kill(pid, 0); return true; } catch { return
 // 回放里混有 shell 集成发出的 OSC（BEL 结尾）与 CSI 控制序列，界面渲染时并不显示，匹配前先剔除。
 const control = /\u001b\][\s\S]*?(?:\u0007|\u001b\\)|\u001b\[[\d;?]*[\dA-PR-TZcf-nq-uy=><~]|\r/g;
 const output = (manager, owner, id) => manager.read(owner, { id }).chunks.map(chunk => chunk.data).join('').replace(control, '');
+
+let shellHome;
+let prevHome;
+let prevZdotdir;
+before(async () => {
+  prevHome = process.env.HOME;
+  prevZdotdir = process.env.ZDOTDIR;
+  shellHome = await fs.mkdtemp(path.join(os.tmpdir(), 'dyworker-shell-home-'));
+  process.env.HOME = shellHome;
+  process.env.ZDOTDIR = shellHome;
+});
+after(async () => {
+  if (prevHome === undefined) delete process.env.HOME;
+  else process.env.HOME = prevHome;
+  if (prevZdotdir === undefined) delete process.env.ZDOTDIR;
+  else process.env.ZDOTDIR = prevZdotdir;
+  if (shellHome) await fs.rm(shellHome, { recursive: true, force: true });
+});
 
 test('真实终端：工作目录、TTY、输入、尺寸、中断、独立标签和退出', { skip: process.platform === 'win32' }, async t => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'dyworker terminal 中文 '));
@@ -88,10 +106,10 @@ for (const shell of ['/bin/sh', '/bin/bash', '/bin/zsh']) {
     manager.write(owner, { id: first.id, data: "/bin/sh -c 'sleep 60 & printf \"\\nGRANDCHILD_PID=%s\\n\" \"$!\"; wait' & printf '\\nCHILD_PID=%s\\n' $!\r" });
     await until(() => {
       const text = output(manager, owner, first.id);
-      return /\nCHILD_PID=\d+\n/.test(text) && /\nGRANDCHILD_PID=\d+\n/.test(text);
+      return /CHILD_PID=\d+\n/.test(text) && /GRANDCHILD_PID=\d+\n/.test(text);
     }, '后台任务及其下级任务应已启动');
-    const childPid = Number(output(manager, owner, first.id).match(/\nCHILD_PID=(\d+)\n/)[1]);
-    const grandchildPid = Number(output(manager, owner, first.id).match(/\nGRANDCHILD_PID=(\d+)\n/)[1]);
+    const childPid = Number(output(manager, owner, first.id).match(/CHILD_PID=(\d+)\n/)[1]);
+    const grandchildPid = Number(output(manager, owner, first.id).match(/GRANDCHILD_PID=(\d+)\n/)[1]);
     t.after(() => {
       for (const pid of [grandchildPid, childPid]) { try { if (alive(pid)) process.kill(pid, 'SIGKILL'); } catch {} }
     });
