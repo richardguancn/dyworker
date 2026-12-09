@@ -782,7 +782,7 @@ export function useStartupRuntime(deps: StartupRuntimeDeps) {
 
   useEffect(() => {
     const updater = window.dyworker;
-    if (!updater?.onAppUpdateStatus) return;
+    if (updater?.mas || !updater?.onAppUpdateStatus) return;
     const offUpdate = updater.onAppUpdateStatus((status) => {
       setAppUpdate((previous) => {
         // 自动检查在后台静默进行：发现新版本只点亮侧栏下载按钮，不主动弹窗；

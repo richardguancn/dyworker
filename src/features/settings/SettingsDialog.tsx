@@ -196,7 +196,11 @@ export function SettingsDialog({
   }, [host, pluginRevision]);
 
   const settingsNav = useMemo(() => {
-    const base = getSettingsNav().map((group) => ({ ...group, items: [...group.items] }));
+    const isMacStore = Boolean(window.dyworker?.mas);
+    const base = getSettingsNav().map((group) => ({
+      ...group,
+      items: isMacStore ? group.items.filter((item) => item.id !== "updates") : [...group.items],
+    }));
     for (const section of dynamicSections) {
       const targetGroup = base.find((group) => group.groupId === section.groupId) || base[2];
       if (!targetGroup.items.some((item) => item.id === section.id)) {
@@ -894,7 +898,7 @@ export function SettingsDialog({
           />
         ) : tab === "plugins" ? (
           <PluginsPage onCreate={onCreatePlugin} sessionId={sessionId} onSkillsChanged={onRefreshSkills} mcpPanel={<McpSettingsPanel value={value} onSave={onSave} />} />
-        ) : ["model", "voice", "search", "network", "power", "updates", "telemetry"].includes(tab) ? (
+        ) : ["model", "voice", "search", "network", "power", ...(window.dyworker?.mas ? [] : ["updates"]), "telemetry"].includes(tab) ? (
           <form onSubmit={submit}>
         {tab === "model" && (
           <ModelSettingsPanel
@@ -943,7 +947,7 @@ export function SettingsDialog({
         </label>
         <p className="dialog-note">{t("power.note", "保持电脑清醒，长任务不中断；锁屏照常生效。")}</p>
         </>)}
-        {tab === "updates" && (<>
+        {tab === "updates" && !window.dyworker?.mas && (<>
         <div className="dialog-section-title">{t("updates.title", "软件更新")}</div>
         <div className="settings-update-row">
           <span className="settings-update-status">

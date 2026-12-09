@@ -74,6 +74,7 @@ export const saveProviderSettings = async (nextSettings: ProviderSettings, succe
 };
 
 export const checkAppUpdate = async () => {
+  if (window.dyworker?.mas) return;
   const { setAppUpdateDialogOpen } = useLayoutStore.getState();
   const { setNotice } = useViewStore.getState();
   setAppUpdateDialogOpen(true);
@@ -86,6 +87,7 @@ export const checkAppUpdate = async () => {
 };
 
 export const openAppUpdateDialog = () => {
+  if (window.dyworker?.mas) return;
   const { appUpdate } = useSettingsStore.getState();
   const { setAppUpdateDialogOpen } = useLayoutStore.getState();
   setAppUpdateDialogOpen(true);
