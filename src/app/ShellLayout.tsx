@@ -487,8 +487,10 @@ export function ShellChrome(props: ShellChromeProps) {
           </div>}
         </div>
         <div className="rail-footer">
-          <AppUpdateAction status={appUpdate} onOpen={() => setAppUpdateDialogOpen(true)}
-            onDownload={downloadAppUpdate} onInstall={() => setAppUpdateDialogOpen(true)} />
+          {!window.dyworker?.mas && (
+            <AppUpdateAction status={appUpdate} onOpen={() => setAppUpdateDialogOpen(true)}
+              onDownload={downloadAppUpdate} onInstall={() => setAppUpdateDialogOpen(true)} />
+          )}
           {hasRailFooterAction ? (
             <PluginSlotView slot="rail.footer.action" hideEmpty />
           ) : (

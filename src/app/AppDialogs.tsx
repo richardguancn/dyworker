@@ -238,7 +238,7 @@ export function AppDialogs({ browserActiveDownloadCount, activeToolPanelTab, com
           appUpdate={appUpdate}
           onCheckUpdate={openAppUpdateDialog}
         />
-      )}{appUpdateDialogOpen && (
+      )}{appUpdateDialogOpen && !window.dyworker?.mas && (
         <AppUpdateDialog
           status={appUpdate}
           onClose={() => setAppUpdateDialogOpen(false)}
