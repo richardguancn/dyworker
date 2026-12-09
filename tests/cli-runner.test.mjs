@@ -622,3 +622,269 @@ test("cli-config.json 的 maxTurns 生效且可被命令行 --max-turns 覆盖",
   assert.equal(res2.status, "done");
   assert.ok(res2.finalText.includes("已完成读取"));
 });
+
+test("多轮调用应累计 token 用量与缓存/推理明细，并在 json 与 stream-json 中输出", async (t) => {
+  const { home, ws } = await makeDirs(t);
+  await fs.writeFile(path.join(ws, "alpha.txt"), "alpha content", "utf8");
+
+  const usages = [
+    {
+      prompt_tokens: 100,
+      completion_tokens: 20,
+      total_tokens: 120,
+      prompt_tokens_details: { cached_tokens: 60 },
+      completion_tokens_details: { reasoning_tokens: 10 },
+    },
+    {
+      prompt_tokens: 300,
+      completion_tokens: 40,
+      total_tokens: 340,
+      prompt_tokens_details: { cached_tokens: 240 },
+      completion_tokens_details: { reasoning_tokens: 15 },
+    },
+  ];
+  const makeFetch = () => {
+    let callIdx = 0;
+    const replies = [
+      {
+        role: "assistant",
+        content: "",
+        tool_calls: [
+          {
+            id: "tc_alpha",
+            type: "function",
+            function: { name: "read_file", arguments: JSON.stringify({ path: "alpha.txt" }) },
+          },
+        ],
+      },
+      { role: "assistant", content: "多轮统计已完成。" },
+    ];
+    return async () => {
+      const idx = Math.min(callIdx, replies.length - 1);
+      const usage = usages[Math.min(callIdx, usages.length - 1)];
+      callIdx += 1;
+      return {
+        ok: true,
+        headers: new Headers({ "content-type": "application/json" }),
+        json: async () => ({
+          choices: [{ message: replies[idx] }],
+          usage,
+        }),
+      };
+    };
+  };
+
+  const outJson = createCapture();
+  const codeJson = await runCli(["exec", "读取 alpha.txt", "-a", "full-access", "--json", "-C", ws], {
+    env: baseEnv(home),
+    cwd: ws,
+    stdin: Readable.from([]),
+    stdout: outJson.stream,
+    stderr: createCapture().stream,
+    fetchImpl: makeFetch(),
+  });
+  assert.equal(codeJson, EXIT_CODES.OK);
+  const jsonPayload = JSON.parse(outJson.text());
+  assert.equal(jsonPayload.usage.prompt, 400);
+  assert.equal(jsonPayload.usage.completion, 60);
+  assert.equal(jsonPayload.usage.total, 460);
+  assert.equal(jsonPayload.usage.cacheRead, 300);
+  assert.equal(jsonPayload.usage.reasoning, 25);
+  assert.equal(jsonPayload.usage.cacheHitRate, 0.75);
+  assert.equal(jsonPayload.usage.apiCalls, 2);
+  assert.equal(jsonPayload.usage.lastContext.used, 300);
+
+  const outStream = createCapture();
+  const codeStream = await runCli(
+    ["exec", "读取 alpha.txt", "-a", "full-access", "--output-format", "stream-json", "-C", ws],
+    {
+      env: baseEnv(home),
+      cwd: ws,
+      stdin: Readable.from([]),
+      stdout: outStream.stream,
+      stderr: createCapture().stream,
+      fetchImpl: makeFetch(),
+    },
+  );
+  assert.equal(codeStream, EXIT_CODES.OK);
+  const events = outStream.text().trim().split("\n").map((line) => JSON.parse(line));
+  const usageEvents = events.filter((e) => e.type === "usage");
+  assert.equal(usageEvents.length, 2);
+  assert.equal(usageEvents[0].cacheRead, 60);
+  assert.equal(usageEvents[1].cacheRead, 240);
+  const resultEvent = events.find((e) => e.type === "result");
+  assert.equal(resultEvent.usage.prompt, 400);
+  assert.equal(resultEvent.usage.cacheRead, 300);
+});
+
+test("--atif-out 在 Native 与 DSH 运行时下均导出合法 ATIF trajectory.json 且不重复累加用量", async (t) => {
+  const { home, ws } = await makeDirs(t);
+  await fs.writeFile(path.join(ws, "hello.txt"), "world", "utf8");
+
+  const makeMultiRoundFetch = (toolCall) => {
+    let idx = 0;
+    const steps = [
+      {
+        message: {
+          role: "assistant",
+          content: "先调用工具",
+          tool_calls: [toolCall],
+        },
+        usage: {
+          prompt_tokens: 80,
+          completion_tokens: 15,
+          total_tokens: 95,
+          prompt_tokens_details: { cached_tokens: 40 },
+        },
+      },
+      {
+        message: { role: "assistant", content: "已完成步骤。" },
+        usage: {
+          prompt_tokens: 120,
+          completion_tokens: 10,
+          total_tokens: 130,
+          prompt_tokens_details: { cached_tokens: 80 },
+        },
+      },
+    ];
+    return async () => {
+      const item = steps[Math.min(idx, steps.length - 1)];
+      idx += 1;
+      return {
+        ok: true,
+        headers: new Headers({ "content-type": "application/json" }),
+        json: async () => ({
+          choices: [{ message: item.message }],
+          usage: item.usage,
+        }),
+      };
+    };
+  };
+
+  const cases = [
+    {
+      runtime: "native",
+      toolCall: {
+        id: "call_read_hello",
+        type: "function",
+        function: { name: "read_file", arguments: JSON.stringify({ path: "hello.txt" }) },
+      },
+      expectedTool: "read_file",
+      expectedResultSubstr: "world",
+    },
+    {
+      runtime: "dsh",
+      toolCall: {
+        id: "call_save_mem",
+        type: "function",
+        function: {
+          name: "save_memory",
+          arguments: JSON.stringify({ content: "DSH 轨迹测试规则", kind: "rule", scope: "workspace" }),
+        },
+      },
+      expectedTool: "save_memory",
+      expectedResultSubstr: "记忆已保存",
+    },
+  ];
+
+  for (const c of cases) {
+    const outPath = path.join(ws, `traj-${c.runtime}.json`);
+    const out = createCapture();
+    const code = await runCli(
+      ["exec", "执行任务", "-a", "full-access", "--runtime", c.runtime, "--atif-out", outPath, "--json", "-C", ws],
+      {
+        env: baseEnv(home),
+        cwd: ws,
+        stdin: Readable.from([]),
+        stdout: out.stream,
+        stderr: createCapture().stream,
+        fetchImpl: makeMultiRoundFetch(c.toolCall),
+      },
+    );
+    assert.equal(code, EXIT_CODES.OK, `${c.runtime} 运行应成功`);
+    const traj = JSON.parse(await fs.readFile(outPath, "utf8"));
+    assert.equal(traj.schema_version, "ATIF-v1.6");
+    assert.equal(traj.agent.name, "dyworker");
+    assert.equal(traj.agent.extra.runtime, c.runtime);
+    assert.equal(traj.steps[0].source, "user");
+    const agentSteps = traj.steps.filter((s) => s.source === "agent");
+    assert.ok(agentSteps.length >= 2, `${c.runtime} 应至少记录 2 个 agent step`);
+    const toolStep = agentSteps.find((s) => Array.isArray(s.tool_calls) && s.tool_calls.length > 0);
+    assert.ok(toolStep, `${c.runtime} 应记录 tool_calls`);
+    assert.equal(toolStep.tool_calls[0].function_name, c.expectedTool);
+    assert.ok(
+      toolStep.observation?.results?.some((r) => String(r.content || "").includes(c.expectedResultSubstr)),
+      `${c.runtime} 应把工具返回挂到 observation.results`,
+    );
+    assert.equal(traj.final_metrics.total_prompt_tokens, 200);
+    assert.equal(traj.final_metrics.total_completion_tokens, 25);
+    assert.equal(traj.final_metrics.total_cached_tokens, 120);
+    assert.equal(traj.final_metrics.extra.api_calls, 2);
+  }
+});
+
+test("--no-sensitive-path-guard 仅在 full-access 模式下生效，不绕过默认或 interactive 安全守卫", async (t) => {
+  const { home, ws } = await makeDirs(t);
+  await fs.writeFile(path.join(ws, ".env"), "TEST_TOKEN=ok\n", "utf8");
+
+  const makeReadEnvFetch = () =>
+    mockChatFetch([
+      {
+        role: "assistant",
+        content: "",
+        tool_calls: [
+          {
+            id: "tc-env",
+            type: "function",
+            function: { name: "read_file", arguments: JSON.stringify({ path: ".env" }) },
+          },
+        ],
+      },
+      { role: "assistant", content: "已读取 .env。" },
+    ]);
+
+  // 1. 默认 -a full-access 仍被敏感路径守卫拦下（退出码 3）
+  const outDefault = createCapture();
+  const codeDefault = await runCli(["exec", "读取 .env", "-a", "full-access", "--json", "-C", ws], {
+    env: baseEnv(home),
+    cwd: ws,
+    stdin: Readable.from([]),
+    stdout: outDefault.stream,
+    stderr: createCapture().stream,
+    fetchImpl: makeReadEnvFetch(),
+  });
+  assert.equal(codeDefault, EXIT_CODES.APPROVAL_DENIED);
+  assert.equal(JSON.parse(outDefault.text()).approvalDenied, true);
+
+  // 2. -a interactive --no-sensitive-path-guard 仍不能放行敏感路径
+  const outInteractive = createCapture();
+  const codeInteractive = await runCli(
+    ["exec", "读取 .env", "-a", "interactive", "--no-sensitive-path-guard", "--json", "-C", ws],
+    {
+      env: baseEnv(home),
+      cwd: ws,
+      stdin: Readable.from([]),
+      stdout: outInteractive.stream,
+      stderr: createCapture().stream,
+      fetchImpl: makeReadEnvFetch(),
+    },
+  );
+  assert.equal(codeInteractive, EXIT_CODES.APPROVAL_DENIED);
+  assert.equal(JSON.parse(outInteractive.text()).approvalDenied, true);
+
+  // 3. 仅 -a full-access 配合 --no-sensitive-path-guard 时才允许容器评测放行
+  const outSandbox = createCapture();
+  const codeSandbox = await runCli(
+    ["exec", "读取 .env", "-a", "full-access", "--no-sensitive-path-guard", "--json", "-C", ws],
+    {
+      env: baseEnv(home),
+      cwd: ws,
+      stdin: Readable.from([]),
+      stdout: outSandbox.stream,
+      stderr: createCapture().stream,
+      fetchImpl: makeReadEnvFetch(),
+    },
+  );
+  assert.equal(codeSandbox, EXIT_CODES.OK);
+  assert.equal(JSON.parse(outSandbox.text()).status, "done");
+});

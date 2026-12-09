@@ -9,17 +9,31 @@ export interface CliRendererOptions {
   sessionId?: string;
 }
 
+export interface RunUsageSummary {
+  prompt: number;
+  completion: number;
+  total: number;
+  cacheRead?: number;
+  cacheWrite?: number;
+  reasoning?: number;
+  cacheHitRate?: number;
+  apiCalls?: number;
+  estimatedCalls?: number;
+  lastContext?: {
+    used: number;
+    completion: number;
+    total: number;
+    estimated?: boolean;
+  };
+}
+
 export interface RunSummaryPayload {
   ok: boolean;
   status: string;
   sessionId: string;
   finalText: string;
   changes: any[];
-  usage: {
-    prompt: number;
-    completion: number;
-    total: number;
-  };
+  usage: RunUsageSummary;
   error?: string;
   approvalDenied?: boolean;
   durationMs: number;
@@ -35,6 +49,13 @@ export function createColorizer(enabled: boolean) {
     yellow: (t: string) => wrap("33", t),
     red: (t: string) => wrap("31", t),
   };
+}
+
+function readOptionalMetric(value: unknown): number | undefined {
+  if (value === null || value === undefined) return undefined;
+  const num = Number(value);
+  if (!Number.isFinite(num) || num < 0) return undefined;
+  return num;
 }
 
 export function formatUnifiedDiff(diff: string, colorEnabled: boolean): string {
@@ -82,7 +103,23 @@ export function createCliRenderer(options: CliRendererOptions) {
   let startedNewLineForText = false;
   let lastReasoningPrinted = false;
   let lastChanges: any[] = [];
-  let lastUsage = { prompt: 0, completion: 0, total: 0 };
+  let cumulativeUsage: {
+    prompt: number;
+    completion: number;
+    total: number;
+    cacheRead?: number;
+    cacheWrite?: number;
+    reasoning?: number;
+    apiCalls: number;
+    estimatedCalls: number;
+  } = {
+    prompt: 0,
+    completion: 0,
+    total: 0,
+    apiCalls: 0,
+    estimatedCalls: 0,
+  };
+  let lastContext: RunUsageSummary["lastContext"];
   const activityTitles = new Map<string, string>();
 
   const spinnerFrames = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
@@ -129,14 +166,50 @@ export function createCliRenderer(options: CliRendererOptions) {
   function handleEvent(event: any) {
     if (!event || typeof event !== "object") return;
 
-    if (event.type === "token-usage" || event.type === "context-usage") {
-      const prompt = Number(event.prompt ?? event.used) || 0;
-      const completion = Number(event.completion) || 0;
-      const total = Number(event.total) || prompt + completion;
-      lastUsage = { prompt, completion, total };
-      if (options.format === "stream-json" && event.type === "token-usage") {
-        writeStreamJson({ type: "usage", ...lastUsage, model: event.model || "" });
+    if (event.type === "token-usage") {
+      const prompt = Math.max(0, Number(event.prompt) || 0);
+      const completion = Math.max(0, Number(event.completion) || 0);
+      const total = Math.max(0, Number(event.total) || prompt + completion);
+      const cacheRead = readOptionalMetric(event.cacheRead);
+      const cacheWrite = readOptionalMetric(event.cacheWrite);
+      const reasoning = readOptionalMetric(event.reasoning);
+      const estimated = Boolean(event.estimated);
+
+      cumulativeUsage.prompt += prompt;
+      cumulativeUsage.completion += completion;
+      cumulativeUsage.total += total;
+      cumulativeUsage.apiCalls += 1;
+      if (estimated) cumulativeUsage.estimatedCalls += 1;
+      if (cacheRead !== undefined) cumulativeUsage.cacheRead = (cumulativeUsage.cacheRead ?? 0) + cacheRead;
+      if (cacheWrite !== undefined) cumulativeUsage.cacheWrite = (cumulativeUsage.cacheWrite ?? 0) + cacheWrite;
+      if (reasoning !== undefined) cumulativeUsage.reasoning = (cumulativeUsage.reasoning ?? 0) + reasoning;
+
+      if (options.format === "stream-json") {
+        writeStreamJson({
+          type: "usage",
+          prompt,
+          completion,
+          total,
+          ...(cacheRead !== undefined ? { cacheRead } : {}),
+          ...(cacheWrite !== undefined ? { cacheWrite } : {}),
+          ...(reasoning !== undefined ? { reasoning } : {}),
+          ...(estimated ? { estimated: true } : {}),
+          model: event.model || "",
+        });
       }
+      return;
+    }
+
+    if (event.type === "context-usage") {
+      const used = Math.max(0, Number(event.used ?? event.prompt) || 0);
+      const completion = Math.max(0, Number(event.completion) || 0);
+      const total = Math.max(0, Number(event.total) || used + completion);
+      lastContext = {
+        used,
+        completion,
+        total,
+        ...(event.estimated !== undefined ? { estimated: Boolean(event.estimated) } : {}),
+      };
       return;
     }
 
@@ -232,10 +305,41 @@ export function createCliRenderer(options: CliRendererOptions) {
     }
   }
 
+  function getLastUsage(): RunUsageSummary {
+    if (cumulativeUsage.apiCalls > 0) {
+      const cacheHitRate =
+        cumulativeUsage.cacheRead !== undefined && cumulativeUsage.prompt > 0
+          ? Number((cumulativeUsage.cacheRead / cumulativeUsage.prompt).toFixed(4))
+          : undefined;
+      return {
+        prompt: cumulativeUsage.prompt,
+        completion: cumulativeUsage.completion,
+        total: cumulativeUsage.total,
+        ...(cumulativeUsage.cacheRead !== undefined ? { cacheRead: cumulativeUsage.cacheRead } : {}),
+        ...(cumulativeUsage.cacheWrite !== undefined ? { cacheWrite: cumulativeUsage.cacheWrite } : {}),
+        ...(cumulativeUsage.reasoning !== undefined ? { reasoning: cumulativeUsage.reasoning } : {}),
+        ...(cacheHitRate !== undefined ? { cacheHitRate } : {}),
+        apiCalls: cumulativeUsage.apiCalls,
+        estimatedCalls: cumulativeUsage.estimatedCalls,
+        ...(lastContext ? { lastContext: { ...lastContext } } : {}),
+      };
+    }
+    if (lastContext) {
+      return {
+        prompt: lastContext.used,
+        completion: lastContext.completion,
+        total: lastContext.total,
+        lastContext: { ...lastContext },
+      };
+    }
+    return { prompt: 0, completion: 0, total: 0 };
+  }
+
   function finish(summary: RunSummaryPayload) {
     stopSpinner();
     const mergedChanges = summary.changes?.length ? summary.changes : lastChanges;
-    const mergedUsage = summary.usage?.total ? summary.usage : lastUsage;
+    const currentUsage = getLastUsage();
+    const mergedUsage = summary.usage?.total || summary.usage?.apiCalls ? summary.usage : currentUsage;
 
     if (options.format === "json") {
       stdout.write(
@@ -277,7 +381,9 @@ export function createCliRenderer(options: CliRendererOptions) {
       }
     }
     const sec = (summary.durationMs / 1000).toFixed(1);
-    const tokenInfo = mergedUsage.total > 0 ? ` · tokens ${mergedUsage.total}` : "";
+    const cacheInfo =
+      mergedUsage.cacheHitRate !== undefined ? ` (cache ${(mergedUsage.cacheHitRate * 100).toFixed(1)}%)` : "";
+    const tokenInfo = mergedUsage.total > 0 ? ` · tokens ${mergedUsage.total}${cacheInfo}` : "";
     stderr.write(`${c.dim(`[${summary.status}] ${sec}s${tokenInfo} · 会话 ${summary.sessionId}`)}\n`);
   }
 
@@ -286,7 +392,7 @@ export function createCliRenderer(options: CliRendererOptions) {
     finish,
     stopSpinner,
     resetTurnStreamState,
-    getLastUsage: () => ({ ...lastUsage }),
+    getLastUsage,
     getLastChanges: () => [...lastChanges],
   };
 }

@@ -7,6 +7,7 @@ import path from "node:path";
 import { PassThrough, Readable, Writable } from "node:stream";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { createHeadlessHost } from "../packages/cli/src/headless-host.mts";
 import { runCli } from "../packages/cli/src/index.mts";
@@ -544,7 +545,7 @@ test("真实跨进程 execFile 不关闭 stdin：多轮 -c 续接持久化与无
   t.after(() => new Promise((resolve) => server.close(resolve)));
 
   const port = server.address().port;
-  const bin = path.resolve("packages/cli/bin/dyw.mjs");
+  const bin = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../packages/cli/bin/dyw.mjs");
   const env = {
     ...process.env,
     DYWORKER_HOME: home,

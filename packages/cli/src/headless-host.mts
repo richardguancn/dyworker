@@ -158,6 +158,7 @@ export interface HeadlessHostOptions {
   computerUseRuntime?: ReturnType<typeof createComputerUseRuntime>;
   computerUseServer?: ReturnType<typeof discoverCliComputerUseServer>["server"];
   mountPlugins?: boolean;
+  disableSensitivePathGuard?: boolean;
   schedulerHooks?: any;
 }
 
@@ -438,7 +439,9 @@ export async function createHeadlessHost(options: HeadlessHostOptions): Promise<
     return String(next?.updateUrl || "");
   };
 
-  ctx.plugin(sensitivePathGuardPlugin());
+  if (!options.disableSensitivePathGuard) {
+    ctx.plugin(sensitivePathGuardPlugin());
+  }
   await ctx.fiber.await();
 
   return {
