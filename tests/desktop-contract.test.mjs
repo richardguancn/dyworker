@@ -49,6 +49,7 @@ const browserControlIpcSource = readSource(new URL("../electron/host/plugins/bro
 const browserImportIpcSource = readSource(new URL("../electron/host/plugins/browser-import-ipc.mts", import.meta.url));
 const agentIpcSource = readSource(new URL("../electron/host/plugins/agent-ipc.mts", import.meta.url));
 const skillsServiceSource = readSource(new URL("../electron/host/services/skills.mts", import.meta.url));
+const officeSkillsSource = readSource(new URL("../electron/host/office-skills.json", import.meta.url));
 const agent = readModuleSource(new URL("../electron/agent.mts", import.meta.url));
 const browserSource = readSource(new URL("../electron/browser.mts", import.meta.url));
 const browserImport = readSource(new URL("../electron/browser-import.mts", import.meta.url));
@@ -1296,10 +1297,11 @@ test("codex alignment surfaces are wired end to end", () => {
   assert.match(agent, /scanSensitiveInfo/);
   assert.match(agent, /checkOfficialDocument/);
   assert.match(agent, /GB\/T 9704/);
-  // 内置政务模板与「删除过的内置模板不复活」名单随技能域上收到 ctx.skills
-  assert.match(skillsServiceSource, /收发文登记/);
-  assert.match(skillsServiceSource, /信息简报/);
-  assert.match(skillsServiceSource, /领导摘要/);
+  // 内置政务模板拆至 office-skills.json 由 ctx.skills 加载，「删除过的内置模板不复活」名单也在 ctx.skills
+  assert.match(skillsServiceSource, /\.\.\/office-skills\.json/);
+  assert.match(officeSkillsSource, /收发文登记/);
+  assert.match(officeSkillsSource, /信息简报/);
+  assert.match(officeSkillsSource, /领导摘要/);
   assert.match(skillsServiceSource, /skills-dismissed\.json/);
   // 时限计算、Word 导出、浏览器协作
   assert.match(agent, /calculateWorkdays/);
@@ -1331,8 +1333,8 @@ test("codex alignment surfaces are wired end to end", () => {
   assert.match(agent, /摘要：\$\{snippet\}/);
   assert.match(settingsStorage, /bochaApiKey/);
   assert.match(app, /bochaApiKey/);
-  // 内置「深度调研」模板随技能域上收到 ctx.skills
-  assert.match(skillsServiceSource, /深度调研/);
+  // 内置「深度调研」模板随办公模板拆至 office-skills.json，由 ctx.skills 加载
+  assert.match(officeSkillsSource, /深度调研/);
   // 子代理派发：dispatch_agent 工具、深度限制防递归、审批串行化、渲染端活动类型
   assert.match(agent, /case "dispatch_agent"/);
   assert.match(agent, /子代理不能再派发子代理/);
@@ -1454,8 +1456,8 @@ test("codex alignment surfaces are wired end to end", () => {
   assert.match(hostSettingsService, /needsSecretMigration/);
   assert.match(settingsStorage, /profiles: normalized\.profiles\.map/);
   assert.match(settingsStorage, /encryptSecret\(profile\.apiKey/);
-  // 长期记忆：普通任务和定时任务都复盘（每轮任务结束前，服务内统一判定）
-  assert.match(hostAgentService, /memoryReviewDue: true/);
+  // 长期记忆：交互任务与定时任务默认复盘，非交互模式默认关闭（每轮任务结束前，服务内统一判定）
+  assert.match(hostAgentService, /memoryReviewDue: options\.memoryReviewDue \?\? !options\.nonInteractive/);
   // 会话记忆：普通任务按会话 id 读取记忆页（session 作用域记忆随会话注入）
   assert.match(hostAgentService, /memoryPages: await this\.resolvers\.readMemoryPages\(sessionId\)/);
   assert.match(hostAgentService, /history: this\.resolvers\.history\(\)/);

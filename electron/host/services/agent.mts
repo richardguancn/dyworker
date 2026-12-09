@@ -116,7 +116,7 @@ export class AgentService extends Service {
           ...(options.goal !== undefined ? { goal: options.goal } : {}),
           conversation: iterationMessages,
           memoryPages: await this.resolvers.readMemoryPages(sessionId),
-          memoryReviewDue: true,
+          memoryReviewDue: options.memoryReviewDue ?? !options.nonInteractive,
           skills: await this.resolvers.readSkills(workspacePath),
           skillStore: {
             read: () => this.resolvers.readSkills(resolveWorkspacePath()),
@@ -152,6 +152,8 @@ export class AgentService extends Service {
           trustedWriteRoots: Array.isArray(options.trustedWriteRoots) ? options.trustedWriteRoots : [],
           managedPluginsRoot: String(options.managedPluginsRoot || ""),
           isChannel: Boolean(options.isChannel),
+          headless: Boolean(options.headless),
+          nonInteractive: Boolean(options.nonInteractive),
           extraBeforeToolExecute: options.extraBeforeToolExecute || null,
           startBackgroundTask: (p) => this.startBackgroundTask({ ...p, sessionId: p.sessionId || sessionId }),
           // 插件命令环境变量注入：优先经 Cordis command/resolve-env waterfall 事件由插件提供，

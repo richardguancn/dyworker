@@ -122,6 +122,11 @@ function getBuiltinReasoningConfig({ endpoint = '', provider, model = '' }: {
       }
       return config('kimi', [], '', '该模型不提供已确认可调的思考强度档位。');
     case 'glm':
+      if (/^glm-5\.4(?:[-_]|$)/.test(name)) {
+        return config('glm', ['off', 'low', 'medium', 'high', 'max'], 'high',
+          '默认使用增强思考（high），支持关闭、低、中、高、最高五档。',
+          { none: 'off', minimal: 'low', xhigh: 'max', ultra: 'max' });
+      }
       if (!name || /^glm-5\.3(?:[-_]|$)/.test(name)) {
         return config('glm', ['low', 'high', 'max'], 'max', '默认使用深度思考（max）；该模型不能关闭思考。', {},
           { low: '轻量思考', high: '增强思考', max: '深度思考' });

@@ -1,5 +1,5 @@
 // 交付内容选择与真实执行结果核验。
-import { existsSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import path from "node:path";
 
 
@@ -333,6 +333,7 @@ export function verifyTaskEvidence({
   planSteps = null,
   isExplicitFinish = false,
   workspacePath = "",
+  runStartedAtMs = 0,
 }) {
   const text = String(finalText || "").trim();
 
@@ -527,8 +528,16 @@ export function verifyTaskEvidence({
 
   // 4. 检查写入文件证据
   if (claimsFileWrite) {
+    const resolvedRoot = workspacePath ? path.resolve(workspacePath) : "";
     const normalizeRelPath = (p) => {
-      return String(p || "")
+      let raw = String(p || "").trim();
+      if (resolvedRoot && raw && path.isAbsolute(raw)) {
+        const rel = path.relative(resolvedRoot, path.resolve(raw));
+        if (rel && rel !== ".." && !rel.startsWith(`..${path.sep}`) && !rel.startsWith("../") && !path.isAbsolute(rel)) {
+          raw = rel;
+        }
+      }
+      return raw
         .replace(/\\/g, "/")
         .replace(/^\.\//, "")
         .replace(/^\/+/, "")
@@ -552,6 +561,18 @@ export function verifyTaskEvidence({
       try {
         const fullPath = path.resolve(workspacePath, fileName);
         return existsSync(fullPath);
+      } catch {
+        return false;
+      }
+    };
+
+    // 物理修改时间检查：脚本/编译命令在本次运行期间真实创建或修改的文件视为有效证据
+    const checkModifiedDuringRun = (fileName) => {
+      if (!workspacePath || !Number.isFinite(runStartedAtMs) || runStartedAtMs <= 0) return false;
+      try {
+        const fullPath = path.resolve(workspacePath, fileName);
+        const st = statSync(fullPath);
+        return st.isFile() && st.mtimeMs >= runStartedAtMs - 1000;
       } catch {
         return false;
       }
@@ -617,9 +638,10 @@ export function verifyTaskEvidence({
         const inRecorded = recordedPaths.has(normClaimed);
         const physicallyExists = checkPhysicalFile(claimed);
         const commandWrote = checkCommandWroteFile(claimed);
+        const modifiedDuringRun = hasCommandSuccess && checkModifiedDuringRun(claimed);
 
-        // 如果文件既没有被写入工具记录，也不是（物理存在且被本次命令明确写入）
-        if (!inRecorded && !(physicallyExists && commandWrote)) {
+        // 如果文件既没有被写入工具记录，也不是（物理存在且被本次命令明确写入/本次运行期间真实修改）
+        if (!inRecorded && !(physicallyExists && commandWrote) && !modifiedDuringRun) {
           return {
             verified: false,
             verdict: "unverified",

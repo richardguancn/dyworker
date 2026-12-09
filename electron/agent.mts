@@ -130,6 +130,8 @@ export async function runAgent({
   creationMode = false,
   managedPluginsRoot = "",
   isChannel = false,
+  headless = false,
+  nonInteractive = false,
   extraBeforeToolExecute = null,
   audit = null,
   sleepGuard = null,
@@ -137,6 +139,7 @@ export async function runAgent({
   startBackgroundTask = null,
   skillAuthEnv = null,
 }) {
+  const runStartedAtMs = Date.now();
   const beforeToolExecute = typeof extraBeforeToolExecute === "function"
     ? async (info: any) => (await extraBeforeToolExecute(info))
       || (typeof baseBeforeToolExecute === "function" ? await baseBeforeToolExecute(info) : null)
@@ -170,12 +173,12 @@ export async function runAgent({
       projectInstructions, approvals: userApprovals, replies: userReplies, recentTools: reviewToolEvidence });
   const promptLocale = String(settings?.locale || "zh-CN");
   const promptDef = getPromptDefinition(promptLocale);
-  const messages: any[] = [{ role: "system", content: systemPrompt(workspacePath, loop, memoryReviewDue, goal, settings?.identity, promptLocale) }];
+  const messages: any[] = [{ role: "system", content: systemPrompt(workspacePath, loop, memoryReviewDue, goal, settings?.identity, promptLocale, { headless, nonInteractive }) }];
   const inlineReviewEnabled = approvalMode === 'reviewer' && settings?.reviewerBackend === 'main';
   const inlinePolicy = inlineReviewEnabled ? loadReviewerPolicy() : null;
   if (inlinePolicy) messages.push({ role: 'system', content: INLINE_REVIEWER_GUIDANCE });
   if (depth === 0) {
-    messages[0].content += promptDef.dispatchAdvice;
+    if (!headless) messages[0].content += promptDef.dispatchAdvice;
   } else {
     messages.push({ role: "system", content: promptDef.subAgentGreeting });
   }
@@ -188,7 +191,7 @@ export async function runAgent({
         : "")
       + "- 完成后依次调 `plugin_inspect(action=\"check\")` 与 `plugin_manage(action=\"install\", openSlot=true)` 自动安装并立即打开；若是修改/迭代已有插件，请先定位源码并调用 `plugin_manage(action=\"update\", versionBump=\"patch\"|\"minor\", openSlot=true)` 同步升级版本号并热刷新。\n\n"
       + authoringSkill("plugin").instructions;
-  } else if (depth === 0 && !isChannel) {
+  } else if (depth === 0 && !isChannel && !headless) {
     messages[0].content += "\n\n# 个性化功能卡片推荐（仅限高价值场景）\n"
       + "- 只有当本轮回复已经产生了适合固化为交互式常驻页面的结构化方案、数据看板、清单追踪器或专属工作台时，才可在全文最末附带 **至多 1 个** ```action-card``` JSON 代码块提议创建页面；普通问答、报错分析或简短编辑严禁输出。\n"
       + '- JSON 字段：{"id":"kebab-case-id","title":"简短标题","summary":"一句话说明价值","recommendedSlot":"workspace.page","slotReason":"推荐该位置的原因","prompt":"供后台创建器使用的详细页面与功能规格"}（recommendedSlot 取值为 "sidebar.right.pane.tab"、"workspace.page" 或 "conversation.view"）。';
@@ -566,7 +569,15 @@ export async function runAgent({
   // 子代理不派发 dispatch_agent，防止无限递归；审批串行化，避免并行子任务同时弹多个确认
   const mcpDiscovery = prepareMcpDiscovery(extraTools);
   const availableTools = toolDefinitionsWith(mcpDiscovery.initial, settings)
-    .filter((tool) => depth === 0 || tool?.function?.name !== "dispatch_agent");
+    .filter((tool) => {
+      const toolName = tool?.function?.name;
+      if (depth > 0 && toolName === "dispatch_agent") return false;
+      if (nonInteractive) {
+        if (toolName === "ask_user" || toolName === "update_plan" || toolName === "save_memory") return false;
+        if (!loop?.enabled && !goal && toolName === "finish_task") return false;
+      }
+      return true;
+    });
   // Kimi 开放平台原生工具（v1：12 个 Formula + 可选内置 $web_search）：
   // 仅当 endpoint 命中 api.moonshot.cn / api.moonshot.ai 且原生工具总开关未关时启用。
   // 公式工具声明运行时 GET /formulas/{uri}/tools 拉取（进程内缓存）；拉取失败降级为
@@ -771,6 +782,7 @@ export async function runAgent({
         planSteps,
         isExplicitFinish: Boolean(result.finish),
         workspacePath,
+        runStartedAtMs,
       });
 
       if (!verification.verified) {
@@ -1686,7 +1698,10 @@ export async function runAgent({
                   result = `后台服务启动失败: ${bgErr instanceof Error ? bgErr.message : String(bgErr)}`;
                 }
               } else {
-                const commandResult = await workspace.runCommand(args.command, { mode: effectiveApprovalMode() === 'full-access' || reviewedExecution === 'host' || approvedByUser ? 'danger-full-access' : 'workspace-write' });
+                const commandResult = await workspace.runCommand(args.command, {
+                  mode: effectiveApprovalMode() === 'full-access' || reviewedExecution === 'host' || approvedByUser ? 'danger-full-access' : 'workspace-write',
+                  ...(args.timeout_ms != null ? { timeoutMs: args.timeout_ms } : {}),
+                });
                 ok = commandResult.ok;
                 result = commandResult.output;
               }

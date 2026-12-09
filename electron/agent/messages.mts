@@ -80,14 +80,16 @@ export function adaptMessagesForModel(messages, settings) {
   // 识别已知明确支持或要求 reasoning_content 的场景：
   // 1) Kimi 全系（K3 / Kimi Coding / Moonshot）
   // 2) DeepSeek 全系（R1 等思考模型）
-  // 3) 模型名称明确包含思考特征（k3, r1, reasoning, think, qwq）
-  // 4) 本地/自建端点（detectProvider 返回 null）
+  // 3) GLM 智谱思考模型（A/B 实测表明保留 reasoning_content 可维持高缓存命中率与多轮连贯性）
+  // 4) 模型名称明确包含思考特征（k3, r1, reasoning, think, qwq 等）
+  // 5) 本地/自建端点（detectProvider 返回 null）
   const isThinkingModelOrEndpoint =
     providerId === "kimi" ||
     providerId === "kimi-open" ||
     providerId === "deepseek" ||
+    providerId === "glm" ||
     providerId === null ||
-    /k3|r1|reasoner|reasoning|thinking|qwq/i.test(modelName);
+    /k3|r1|reasoner|reasoning|thinking|qwq|glm-5|glm-4\.[567]|glm-z1/i.test(modelName);
 
   if (isThinkingModelOrEndpoint) {
     return sanitized;

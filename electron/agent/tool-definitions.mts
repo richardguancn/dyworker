@@ -96,6 +96,7 @@ export function toolDefinitions(settings = null) {
       {
         command: stringProperty("完整命令"),
         background: { type: "boolean", description: "后台运行长驻服务" },
+        timeout_ms: integerProperty("可选超时毫秒数（默认 120000，上限 600000）", 1000, 600000),
       },
       ["command"]),
     functionTool("save_memory", "保存长期稳定偏好、规则、禁忌或事实（勿存密钥/临时状态）。",
