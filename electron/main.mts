@@ -99,7 +99,6 @@ import { createTelemetryController } from "./telemetry.mts";
 import { createDockIconController,createWindowIconController } from "./theme-icons.mts";
 import { createTraceWriter } from "./trace-writer.mts";
 import { findWorkspaceBlockers } from "./workspace-busy.mts";
-import { listWorkspace } from "./workspace.mts";
 
 // Older UKUI Wayland compositors do not expose the surface and text-input
 // protocols required by current Electron releases, so the window never maps.
@@ -1810,7 +1809,6 @@ const shellDeps = {
   appVersion: () => app.getVersion(),
   readAllSessions,
   readSettings,
-  listWorkspace,
   syncChannelSessionWorkspaces,
   channelMetaOf,
   platform: process.platform,

@@ -16,7 +16,7 @@ import { makeSession, refreshPendingWakes } from "./sessionActions";
 import { bindSessionModel } from "../../electron/session-model.mts";
 import { closeImagePreview, navigateImagePreview } from "./messageActions";
 import { refreshGitInfo } from "./gitActions";
-import { syncAtBottom } from "./panelActions";
+import { refreshWorkspace, syncAtBottom } from "./panelActions";
 import type { ApprovalMode, SessionRecord } from "../types";
 import {
   buildPluginBundleVisualMap,
@@ -565,7 +565,6 @@ export function useStartupRuntime(deps: StartupRuntimeDeps) {
         setActiveId(restoredActiveId || initialDraft!.id);
         // 全局工作目录可能被上次的无目录会话清空，优先用当前会话保存的目录
         setWorkspacePath(loaded.find(session => session.id === restoredActiveId)?.workspacePath || state.workspacePath);
-        setWorkspaceEntries(state.workspaceEntries);
         setPinnedWorkspacePaths(state.pinnedWorkspacePaths || []);
         setPlatform(state.platform || "");
         setWindowMaximized(Boolean(state.windowMaximized));
@@ -579,6 +578,11 @@ export function useStartupRuntime(deps: StartupRuntimeDeps) {
     void load();
     return () => { cancelled = true; };
   }, []);
+
+  useEffect(() => {
+    if (!ready || !window.dyworker || bootstrapFailedRef.current) return;
+    void refreshWorkspace().catch(() => setWorkspaceEntries([]));
+  }, [ready]);
 
   useEffect(() => {
     if (!window.dyworker) return;

@@ -1077,7 +1077,6 @@ export interface DyworkerBridge {
     // 渲染端上次选中的会话 id（可能已不存在，调用方需校验后回退）
     activeSessionId?: string;
     workspacePath: string;
-    workspaceEntries: WorkspaceEntry[];
     settings: ProviderSettings;
     pinnedWorkspacePaths: string[];
     platform: string;

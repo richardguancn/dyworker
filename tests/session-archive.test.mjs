@@ -86,6 +86,13 @@ test("索引和完整会话均未变化时不重复写盘，即使会话已从�
   await archive.saveAll(rows);
   const after = await Promise.all(names.map(async name => (await fs.stat(path.join(dir, name))).mtimeMs));
   assert.deepEqual(after, before);
+
+  const restarted = createSessionArchive({ dir, legacyFile: path.join(dir, "legacy.json"), cacheMaxEntries: 0 });
+  assert.deepEqual(await restarted.loadAll(), rows);
+  await restarted.saveAll(rows);
+  for (const [index, name] of names.entries()) {
+    if (name !== "index.json") assert.equal((await fs.stat(path.join(dir, name))).mtimeMs, before[index]);
+  }
 });
 
 test("saveAll 按会话拆分落盘，loadAll 按顺序完整读回", async () => {

@@ -18,20 +18,21 @@ async function readStartupState(sessions, activeSessionId = null) {
     readSettings: async () => ({ identity: "general" }),
     getMainWindow: () => null,
   }).apply({ sessions: { getActiveId: async () => activeSessionId } });
-  return { state: await handler(), workspaceReads };
+  const state = await handler();
+  assert.deepEqual(workspaceReads, [], "文件树读取不应阻塞应用启动");
+  return state;
 }
 
 test("全新安装返回空记录，不创建欢迎对话或虚构项目", async () => {
-  const { state, workspaceReads } = await readStartupState([]);
+  const state = await readStartupState([]);
   assert.deepEqual(state.sessions, []);
   assert.equal(state.activeSessionId, null);
   assert.equal(state.workspacePath, "");
-  assert.deepEqual(workspaceReads, [""]);
 });
 
 test("启动读取保留已有记录及上次选中的对话", async () => {
   const saved = [{ id: "real-task", workspacePath: "/real/project", messages: [{role: "user", content: "已保存的任务"}] }];
-  const { state } = await readStartupState(saved, "real-task");
+  const state = await readStartupState(saved, "real-task");
   assert.deepEqual(state.sessions, saved);
   assert.equal(state.activeSessionId, "real-task");
   assert.equal(state.workspacePath, "/real/project");
