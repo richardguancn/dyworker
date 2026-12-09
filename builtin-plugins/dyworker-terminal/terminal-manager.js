@@ -11,6 +11,7 @@ function terminate(terminal, inspectProcesses) {
   const stopShell = () => {
     try { if (process.platform !== 'win32') process.kill(-terminal.pid, 'SIGHUP'); } catch {}
     try { terminal.kill(); } catch {}
+    try { terminal.destroy?.(); } catch {}
   };
   if (process.platform === 'win32') { stopShell(); return; }
   // Interactive shells put jobs in separate process groups. Find descendants
@@ -18,11 +19,13 @@ function terminate(terminal, inspectProcesses) {
   const stopDescendants = (error, stdout) => {
     if (!error) {
       const children = new Map();
+      const pgids = new Map();
       for (const line of stdout.trim().split('\n')) {
-        const [pid, parent] = line.trim().split(/\s+/).map(Number);
+        const [pid, parent, pgid] = line.trim().split(/\s+/).map(Number);
         if (!Number.isInteger(pid) || pid <= 0 || !Number.isInteger(parent)) continue;
         if (!children.has(parent)) children.set(parent, []);
         children.get(parent).push(pid);
+        if (Number.isInteger(pgid) && pgid > 0) pgids.set(pid, pgid);
       }
       const descendants = [terminal.pid];
       const seen = new Set(descendants);
@@ -31,6 +34,14 @@ function terminate(terminal, inspectProcesses) {
           if (!seen.has(pid)) { seen.add(pid); descendants.push(pid); }
         }
       }
+      const groups = new Set();
+      for (const pid of descendants.slice(1)) {
+        const pgid = pgids.get(pid);
+        if (pgid && pgid !== terminal.pid && seen.has(pgid)) groups.add(pgid);
+      }
+      for (const pgid of groups) {
+        try { process.kill(-pgid, 'SIGHUP'); } catch {}
+      }
       for (const pid of descendants.slice(1).reverse()) {
         try { process.kill(pid, 'SIGHUP'); } catch {}
       }
@@ -38,7 +49,7 @@ function terminate(terminal, inspectProcesses) {
     stopShell();
   };
   try {
-    inspectProcesses('/bin/ps', ['-axo', 'pid=,ppid='], { timeout: 1000, maxBuffer: 4 * 1024 * 1024 }, stopDescendants);
+    inspectProcesses('/bin/ps', ['-axo', 'pid=,ppid=,pgid='], { timeout: 5000, maxBuffer: 4 * 1024 * 1024 }, stopDescendants);
   } catch { stopShell(); }
 }
 
