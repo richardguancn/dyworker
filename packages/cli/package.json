@@ -98,7 +98,7 @@
     "qrcode": "^1.5.4",
     "semver": "^7.7.3",
     "typescript": "^5.7.2",
-    "zod": "^3.24.0"
+    "zod": "^4.6.5"
   },
   "optionalDependencies": {
     "open-computer-use": "1.1.4",

@@ -8,9 +8,10 @@ import { bindSessionModel, settingsForSession } from "../../../electron/session-
 import { taskResultText } from "../../../electron/task-result.mts";
 import { createApprovalHandler } from "./approval.mts";
 import { EXIT_CODES, type OutputFormat } from "./args.mts";
+import { createAtifCollector } from "./atif.mts";
 import type { HeadlessHost } from "./headless-host.mts";
 import { expandAtReferences } from "./references.mts";
-import { createCliRenderer } from "./renderer.mts";
+import { createCliRenderer, type RunUsageSummary } from "./renderer.mts";
 
 export { expandAtReferences as expandAtFileReferences } from "./references.mts";
 
@@ -355,6 +356,7 @@ export interface ExecuteTurnOptions {
   clipboardImages?: string[];
   outputFile?: string;
   outputSchema?: string;
+  atifOut?: string;
   goal?: boolean;
   reasoningEffort?: string;
   addDirs?: string[];
@@ -384,7 +386,7 @@ export interface ExecuteTurnResult {
   session: any;
   finalText: string;
   changes: any[];
-  usage: { prompt: number; completion: number; total: number };
+  usage: RunUsageSummary;
   approvalDenied: boolean;
   error?: string;
 }
@@ -452,6 +454,16 @@ export async function executeAgentTurn(options: ExecuteTurnOptions): Promise<Exe
     stderr: options.stderr,
     sessionId: options.session.id,
   });
+
+  const atifCollector = options.atifOut
+    ? createAtifCollector({
+        sessionId: options.session.id,
+        agentVersion: "0.4.1",
+        modelName: effectiveSettings.model,
+        runtime: effectiveRuntime,
+        prompt: composedPrompt,
+      })
+    : null;
 
   if (options.outputFormat === "stream-json") {
     (options.stdout || process.stdout).write(
@@ -529,6 +541,8 @@ export async function executeAgentTurn(options: ExecuteTurnOptions): Promise<Exe
       sessionId: options.session.id,
       runtime: effectiveRuntime === "dsh" ? "dsh" : "dyworker",
       approvalMode: effectiveMode,
+      headless: true,
+      nonInteractive: Boolean(options.nonInteractive),
       prompt: composedPrompt,
       workingContext: options.session.workingContext || "",
       conversation,
@@ -549,6 +563,7 @@ export async function executeAgentTurn(options: ExecuteTurnOptions): Promise<Exe
           }
         }
         renderer.handleEvent(event);
+        atifCollector?.handleEvent(event);
         options.onEvent?.(event);
       },
     });
@@ -630,6 +645,22 @@ export async function executeAgentTurn(options: ExecuteTurnOptions): Promise<Exe
     || (maxTurnsExceeded ? `达到最大轮数上限（${effectiveMaxTurns}）` : "")
     || caughtError
     || result?.reason;
+  const durationMs = Date.now() - startedAt;
+
+  if (atifCollector && options.atifOut) {
+    const atifPath = path.isAbsolute(options.atifOut)
+      ? options.atifOut
+      : path.resolve(options.workspacePath, options.atifOut);
+    const trajectory = atifCollector.build({
+      status,
+      finalText,
+      durationMs,
+      ...(effectiveError ? { error: effectiveError } : {}),
+    });
+    await fs.mkdir(path.dirname(atifPath), { recursive: true });
+    await fs.writeFile(atifPath, `${JSON.stringify(trajectory, null, 2)}\n`, "utf8");
+  }
+
   const exitCode =
     schemaError
       ? EXIT_CODES.ERROR
@@ -650,7 +681,7 @@ export async function executeAgentTurn(options: ExecuteTurnOptions): Promise<Exe
     usage,
     ...(effectiveError ? { error: effectiveError } : {}),
     ...(approvalDenied ? { approvalDenied: true } : {}),
-    durationMs: Date.now() - startedAt,
+    durationMs,
   });
 
   return {

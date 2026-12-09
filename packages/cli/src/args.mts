@@ -34,12 +34,14 @@ export interface GlobalCliFlags {
   images: string[];
   outputFile?: string;
   outputSchema?: string;
+  atifOut?: string;
   goal: boolean;
   reasoningEffort?: "low" | "medium" | "high";
   addDirs: string[];
   allowedTools?: string[];
   disallowedTools?: string[];
   mountPlugins: boolean;
+  noSensitivePathGuard: boolean;
 }
 
 export interface ParsedCliArgs {
@@ -93,6 +95,7 @@ const VALUE_FLAGS = new Set([
   "-o",
   "--output-file",
   "--output-schema",
+  "--atif-out",
   "--reasoning-effort",
   "--add-dir",
   "--allowed-tools",
@@ -161,6 +164,7 @@ export function parseCliArgs(argv: string[]): ParsedCliArgs {
     goal: false,
     addDirs: [],
     mountPlugins: false,
+    noSensitivePathGuard: false,
   };
   const commandFlags: Record<string, string | boolean> = {};
   const positionals: string[] = [];
@@ -207,6 +211,10 @@ export function parseCliArgs(argv: string[]): ParsedCliArgs {
     }
     if (arg === "--plugins") {
       flags.mountPlugins = true;
+      continue;
+    }
+    if (arg === "--no-sensitive-path-guard") {
+      flags.noSensitivePathGuard = true;
       continue;
     }
     if (arg === "-c" || arg === "--continue") {
@@ -325,6 +333,9 @@ export function parseCliArgs(argv: string[]): ParsedCliArgs {
         case "--output-schema":
           flags.outputSchema = val;
           break;
+        case "--atif-out":
+          flags.atifOut = val;
+          break;
         case "--reasoning-effort": {
           const norm = val.trim().toLowerCase();
           if (norm !== "low" && norm !== "medium" && norm !== "high") {
@@ -415,11 +426,13 @@ export function renderHelpText(): string {
       --max-turns <n>                 限制最大模型思考轮数
   -o, --output-file <path>            将最终交付正文写入指定文件
       --output-schema <file>          按 JSON Schema 文件校验模型最终输出
+      --atif-out <file>               将运行轨迹按 ATIF 格式写入指定 JSON 文件
       --output-format <fmt>           输出格式：text | json | stream-json
       --json                          等同于 --output-format json
       --browser-cdp                   启用外部 Chromium CDP 浏览器工具
       --computer-use                  启用本机桌面应用操作（Computer Use）
       --plugins                       挂载 Cordis 扩展插件宿主
+      --no-sensitive-path-guard       关闭敏感路径守卫（仅限配合 -a full-access 在隔离容器评测中使用）
       --no-color                      禁用 ANSI 彩色输出
   -h, --help                          显示帮助
   -v, --version                       显示版本号
@@ -449,6 +462,7 @@ export function renderHelpText(): string {
   DYWORKER_MODEL / DYWORKER_PROFILE / DYWORKER_REASONING_EFFORT
   DYWORKER_APPROVAL_MODE / DYWORKER_RUNTIME
   DYWORKER_HOME / DYWORKER_USER_DATA_DIR / DYWORKER_SERVE_TOKEN
+  DYWORKER_ATIF_OUT / DYWORKER_BENCHMARK_SANDBOX
   DYWORKER_COMPUTER_USE / DYWORKER_COMPUTER_USE_DIR
   DYWORKER_FEISHU_APP_ID / DYWORKER_FEISHU_APP_SECRET
   DYWORKER_QQ_APP_ID / DYWORKER_QQ_APP_SECRET

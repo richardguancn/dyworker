@@ -101,6 +101,13 @@ export async function runCli(argv: string[], io: RunCliIo = {}): Promise<number>
     });
   }
 
+  const effectiveApprovalForHost = parsed.flags.approval || env.DYWORKER_APPROVAL_MODE || "";
+  const disableSensitivePathGuard =
+    (parsed.flags.noSensitivePathGuard || env.DYWORKER_BENCHMARK_SANDBOX === "1")
+    && effectiveApprovalForHost === "full-access";
+  const wantDshRuntime =
+    (parsed.flags.runtime || env.DYWORKER_RUNTIME || "").trim().toLowerCase() === "dsh";
+
   const host = await createHeadlessHost({
     userDataDir,
     env,
@@ -115,7 +122,8 @@ export async function runCli(argv: string[], io: RunCliIo = {}): Promise<number>
     },
     enableExternalBrowser: parsed.flags.browserCdp,
     enableComputerUse: parsed.flags.computerUse || isComputerUseEnvEnabled(env),
-    mountPlugins: parsed.flags.mountPlugins || parsed.command === "plugin",
+    mountPlugins: parsed.flags.mountPlugins || parsed.command === "plugin" || wantDshRuntime,
+    disableSensitivePathGuard,
   });
 
   try {
@@ -199,6 +207,7 @@ export async function runCli(argv: string[], io: RunCliIo = {}): Promise<number>
           images: parsed.flags.images,
           outputFile: parsed.flags.outputFile,
           outputSchema: parsed.flags.outputSchema,
+          atifOut: parsed.flags.atifOut || env.DYWORKER_ATIF_OUT,
           goal: parsed.flags.goal,
           reasoningEffort: parsed.flags.reasoningEffort,
           addDirs: parsed.flags.addDirs,

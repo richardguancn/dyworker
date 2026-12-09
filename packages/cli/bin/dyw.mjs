@@ -24,6 +24,7 @@ if (!existsSync(entry)) {
 
 const { runCli } = await import(pathToFileURL(entry).href);
 const code = await runCli(process.argv.slice(2));
-if (typeof code === "number" && Number.isInteger(code)) {
-  process.exitCode = code;
-}
+const exitCode = typeof code === "number" && Number.isInteger(code) ? code : 0;
+process.exitCode = exitCode;
+// 兜底防止已脱离的守护进程或遗留句柄阻止 CLI 进程退出
+setTimeout(() => process.exit(exitCode), 50).unref();
