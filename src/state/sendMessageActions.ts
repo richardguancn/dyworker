@@ -7,6 +7,7 @@
 // 函数体、文案与行为均保持不变。
 import { formatAnnotationsForPrompt } from "../annotations";
 import { bindSessionModel, settingsForSession } from "../../electron/session-model.mts";
+import { hasConfiguredModel } from "../../electron/host/dsh-runtime/model-settings.mts";
 import { getLocale } from "../i18n";
 import { patchDshAssistant, reconcileDshTurns } from "../dshTurns";
 import { activeGoal, changeGoalStatus, settleGoal, startGoal } from "../goal";
@@ -350,6 +351,7 @@ async function dispatchDesktopTask({
         const response = await window.dyworker.sendTask({
           settings,
           runtime: updatedSession.runtime,
+          demoMode: !hasConfiguredModel(settings),
           workspacePath,
           sessionId: updatedSession.id,
           contextLimit: modelContextLimit(settings.model, settings.endpoint, settings.contextLimitOverrides),

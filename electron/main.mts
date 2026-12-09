@@ -38,6 +38,7 @@ import { snapshotCriticalFiles } from "./host/boot-backup.mts";
 import { createHost,disposeHost } from "./host/context.mts";
 import { createChildEntry } from './host/dsh-runtime/child-entry.mts';
 import { assertDshModelSettings,hasConfiguredModel } from "./host/dsh-runtime/model-settings.mts";
+import { runDemonstrationTurn } from "./demo-assistant.mts";
 import { agentIpcPlugin } from "./host/plugins/agent-ipc.mts";
 import { appIpcPlugin } from "./host/plugins/app-ipc.mts";
 import { appUpdateIpcPlugin } from "./host/plugins/app-update-ipc.mts";
@@ -739,7 +740,7 @@ const windowRuntime = createWindowRuntime({
     if (process.platform !== 'darwin' && !mcpShutdownStarted && onlyBackgroundWindowsRemain(BrowserWindow.getAllWindows())) app.quit();
   },
 });
-const { installApplicationMenu, createWindow } = windowRuntime;
+const { installApplicationMenu, createWindow, showOrCreateMainWindow } = windowRuntime;
 
 
 // 右侧浏览器标签页使用 webview 内嵌网页；远程页面始终关闭 Node 能力。
@@ -1513,7 +1514,7 @@ async function executeAgentRun({ payload: initialPayload, sender }) {
     // 渲染端据此切换“排队中→执行中”并记录可停止的 runId
     emit({ type: "queue-start", count: sessionQueue.count(sessionId) });
     const settings = payload?.settings || {};
-    assertDshModelSettings(payload?.runtime ?? ctx.sessions.get(sessionId)?.runtime, settings);
+    assertDshModelSettings(payload?.runtime ?? ctx.sessions.get(sessionId)?.runtime, settings, { demoMode: Boolean(payload?.demoMode) });
     const workspacePath = String(payload?.workspacePath || "").trim();
     agentState.workspacePath = workspacePath;
     const conversation = Array.isArray(payload?.messages) ? payload.messages : [];
@@ -1528,21 +1529,13 @@ async function executeAgentRun({ payload: initialPayload, sender }) {
     if (agentState.cancelled) return cancelledResponse();
 
     if (!hasConfiguredModel(settings)) {
-      let filesNote = "";
-      try {
-        const entries = workspacePath ? await fs.readdir(workspacePath) : [];
-        filesNote = workspacePath ? `文件列表读取正常（${entries.length} 项）。` : "当前还没有选择工作文件夹，选择后助手才能读取工作区资料。";
-      } catch {
-        filesNote = "工作文件夹暂时无法访问。";
-      }
-      if (agentState.cancelled) return cancelledResponse();
-      const demoResult = {
-        status: "done",
-        demo: true,
-        finalText: `这是演示模式。我已经收到你的任务。${filesNote}\n\n要让助手真正读取资料并完成任务，请在左下角“设置”中填写模型服务信息。`,
-      };
-      emit({ type: "agent-finished", result: demoResult });
-      return { ok: true, result: demoResult };
+      return await runDemonstrationTurn({
+        emit,
+        workspacePath,
+        latestUserText,
+        locale: settings.locale || app?.getLocale?.() || "",
+        signal: abortController.signal,
+      });
     }
 
     // 首条用户消息：并发让模型生成更友好的会话标题，就绪后经 session-title 事件回传；
@@ -2523,6 +2516,7 @@ app.whenReady().then(async () => {
   void reconcileChannels().catch(() => { });
   app.on("activate", () => {
     if (needsMainWindow(mainWindow)) createWindow();
+    else showOrCreateMainWindow();
   });
 });
 

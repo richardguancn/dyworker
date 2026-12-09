@@ -1070,6 +1070,8 @@ export interface DyworkerBridge {
   onTerminalEvent(callback: (event: { id: string; seq?: number; data?: string; exited?: boolean; exitCode?: number }) => void): () => void;
   /** 同步平台标识（preload 直接读 process.platform）：首帧渲染即用，不经过 IPC */
   readonly platform: string;
+  /** 是否 Mac App Store 商店分发版（用于屏蔽外链更新入口等商店合规控制） */
+  readonly mas?: boolean;
   getInitialState(): Promise<{
     sessions: SessionRecord[];
     // 渲染端上次选中的会话 id（可能已不存在，调用方需校验后回退）
@@ -1302,6 +1304,7 @@ export interface DyworkerBridge {
   sendTask(payload: {
     settings: ProviderSettings;
     runtime?: 'dyworker' | 'dsh';
+    demoMode?: boolean;
     workspacePath: string;
     contextLimit?: number;
     goal?: string;

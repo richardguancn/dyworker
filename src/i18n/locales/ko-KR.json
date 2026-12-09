@@ -890,5 +890,7 @@
   "plugins.shareTitle": "플러그인 공유",
   "plugins.shareDialogAria": "플러그인 공유",
   "plugins.importShare": "공유 패키지 가져오기…",
-  "plugins.importShareTitle": "플러그인 공유 패키지 가져오기"
+  "plugins.importShareTitle": "플러그인 공유 패키지 가져오기",
+  "composer.demoMode": "데모 모드",
+  "composer.demoModeHint": "API 키 없이 체험 가능한 데모 모드입니다. 클릭하여 AI 모델을 설정하세요"
 }

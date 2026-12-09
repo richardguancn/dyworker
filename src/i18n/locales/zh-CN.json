@@ -465,6 +465,8 @@
   "composer.contextLimitSuffix": "上下文",
   "composer.sessionScopeHint": "模型和思考强度仅用于当前会话，其他会话保持各自的选择。",
   "composer.manageModels": "管理模型配置",
+  "composer.demoMode": "演示模式",
+  "composer.demoModeHint": "当前为免密钥演示模式，可直接发送消息体验；点击配置自有 AI 模型",
   "composer.stopCurrentTask": "停止当前任务",
   "composer.stopScheduledRunHint": "停止当前计划任务（排队中的消息仍会继续执行）",
   "composer.stopTaskHint": "停止当前任务（排队中的消息仍会继续执行）",
