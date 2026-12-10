@@ -1,4 +1,5 @@
 import type { OutputFormat } from "./args.mts";
+import { stripTaskFailureNote } from "../../../electron/task-result.mts";
 
 export interface CliRendererOptions {
   format: OutputFormat;
@@ -376,10 +377,10 @@ export function createCliRenderer(options: CliRendererOptions) {
     if (startedNewLineForText) {
       stdout.write("\n");
       startedNewLineForText = false;
+    } else if (printedAssistantLength === 0 && summary.error && !stripTaskFailureNote(summary.finalText)) {
+      stderr.write(`${c.red("错误：")}${summary.error}\n`);
     } else if (summary.finalText && printedAssistantLength === 0) {
       stdout.write(`${formatMarkdownTerminal(summary.finalText, colorEnabled)}\n`);
-    } else if (printedAssistantLength === 0 && summary.error) {
-      stderr.write(`${c.red("错误：")}${summary.error}\n`);
     } else if (printedAssistantLength === 0 && summary.status === "done") {
       stderr.write(`${c.yellow("（模型未返回可见回复内容）")}\n`);
     }

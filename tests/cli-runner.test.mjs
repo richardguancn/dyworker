@@ -1019,5 +1019,6 @@ test("executeAgentTurn 对空回复自动重试成功，持续空回复返回非
   });
   assert.equal(res2.exitCode, EXIT_CODES.ERROR);
   assert.equal(res2.status, "error");
+  assert.equal(out2.text(), "");
   assert.match(err2.text(), /错误：.*空回复/);
 });
