@@ -663,6 +663,75 @@ test("接收方导入失败时保留入站请求可重试，不会误报已过�
   assert.equal(attempt, 2);
 });
 
+test("会话下载断连时自动重试，连续断连后仍可重新接收且只导入一次", async (t) => {
+  const pkg = buildTransferPackage({ kind: "session", sessions: [{
+    id: "interrupted-session", title: "断连恢复测试", workspacePath: "/tmp/project",
+    messages: [{ role: "user", content: "a".repeat(411_000) }],
+  }] });
+  const payload = Buffer.from(JSON.stringify(pkg));
+  let downloads = 0;
+  let imported = 0;
+  let completed = 0;
+  const sender = http.createServer((req, res) => {
+    if (req.url.startsWith("/lan-share/download?")) {
+      downloads += 1;
+      if (downloads === 1 || downloads === 3) {
+        req.socket.destroy();
+        return;
+      }
+      res.writeHead(200, { "Content-Length": payload.length });
+      if (downloads === 2) {
+        res.write(payload.subarray(0, 1024), () => req.socket.destroy());
+        return;
+      }
+      res.end(payload);
+      return;
+    }
+    if (req.url === "/lan-share/complete") completed += 1;
+    req.resume();
+    res.end("{}");
+  });
+  await new Promise((resolve) => sender.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise((resolve) => sender.close(resolve)));
+
+  const receiver = new LanShareService({
+    discoveryPort: 0, bindHost: "127.0.0.1", broadcastTargets: [],
+    onImportPayload: async (_offer, buffer) => {
+      const parsed = parseTransferPackage(buffer.toString("utf8"));
+      assert.equal(parsed.package?.sessions[0].id, "interrupted-session");
+      imported += 1;
+      return { ok: true };
+    },
+  });
+  t.after(() => receiver.stop());
+  await receiver.start();
+  const transferId = "interrupted-transfer";
+  const offer = await fetch(`http://127.0.0.1:${receiver.getListeningHttpPort()}/lan-share/offer`, {
+    method: "POST",
+    body: JSON.stringify({
+      transferId, kind: "session", title: "断连恢复测试", fileName: "test.dyworker",
+      sizeBytes: payload.length, sha256: createHash("sha256").update(payload).digest("hex"),
+      downloadToken: "test-token", sender: { deviceId: "sender", httpPort: sender.address().port },
+    }),
+  });
+  assert.equal(offer.status, 200);
+  await offer.text();
+
+  const failed = await receiver.respondIncoming(transferId, { accepted: true });
+  assert.equal(failed.ok, false);
+  assert.match(failed.error, /连接中断.*重新接收/);
+  assert.equal(downloads, 2);
+  assert.equal(imported, 0);
+  assert.equal(receiver.getIncomingOffers().length, 1);
+
+  const recovered = await receiver.respondIncoming(transferId, { accepted: true });
+  assert.equal(recovered.ok, true, recovered.error);
+  assert.equal(downloads, 4);
+  assert.equal(imported, 1);
+  assert.equal(completed, 1);
+  assert.equal(receiver.getIncomingOffers().length, 0);
+});
+
 test("真实宿主挂载 lanShareIpcPlugin 接收并安装插件不报 loader 未注入错误", async (t) => {
   const receiverDataDir = await mkSandbox(t, "dyw-lan-ipc-host-");
   const handlers = new Map();

@@ -40,8 +40,16 @@ export async function prepareCommandExecution(command: string, { workspacePath, 
   const nativeWindows = windows && confined.argv?.[0] === process.execPath
     && path.normalize(confined.argv?.[1] || '') === path.normalize(expectedRunner);
   requireCommandProtection(confined, mode, nativeWindows ? 'windows-acl' : undefined);
-  // 独立 Node 程序使用物理目录；Koffi 也必须从该目录发现原生文件。
-  // 先核对官方 runner 身份，再只改已识别入口的存储位置，权限参数保持原样。
-  const confinedArgv = nativeWindows ? [confined.argv[0], unpackedCommandPath(expectedRunner), ...confined.argv.slice(2)] : confined.argv;
-  return { ...confined, argv: confinedArgv, env, runnerFailureRules: [...confined.runnerFailureRules, ...(windows ? [bridgeFailure] : [])] };
+  const runnerFailureRules = [...confined.runnerFailureRules, ...(windows ? [bridgeFailure] : [])];
+  if (!nativeWindows) return { ...confined, env, runnerFailureRules };
+
+  // 独立 Node 程序和 Koffi 从物理目录加载。可写模式额外启用已固定版本的启动兼容修正。
+  const runner = unpackedCommandPath(expectedRunner);
+  const runnerArgs = [runner, ...confined.argv.slice(2)];
+  if (mode === 'workspace-write') {
+    const startupFix = unpackedCommandPath(fileURLToPath(new URL('./scripts/windows_acl_startup.cjs', import.meta.url)));
+    runnerArgs.unshift('--require', startupFix);
+    runnerFailureRules.push({ allowedExitCodes: [127], fatalSignatures: ['dyworker-windows-acl-startup: '] });
+  }
+  return { ...confined, argv: [process.execPath, ...runnerArgs], env, runnerFailureRules };
 }

@@ -100,6 +100,7 @@ export function createCliRenderer(options: CliRendererOptions) {
       && colorEnabled,
   );
   let printedAssistantLength = 0;
+  let lastStreamedText = "";
   let startedNewLineForText = false;
   let lastReasoningPrinted = false;
   let lastChanges: any[] = [];
@@ -159,6 +160,7 @@ export function createCliRenderer(options: CliRendererOptions) {
 
   function resetTurnStreamState() {
     printedAssistantLength = 0;
+    lastStreamedText = "";
     startedNewLineForText = false;
     lastReasoningPrinted = false;
   }
@@ -227,7 +229,7 @@ export function createCliRenderer(options: CliRendererOptions) {
         if (text) writeStreamJson({ type: "reasoning", text });
         return;
       }
-      if (options.format === "text" && text && !lastReasoningPrinted) {
+      if (options.format === "text" && text && !lastReasoningPrinted && !startedNewLineForText) {
         lastReasoningPrinted = true;
         if (enableSpinner) startSpinner("正在思考…");
         else stderr.write(`${c.dim("… 正在思考")}\n`);
@@ -238,10 +240,15 @@ export function createCliRenderer(options: CliRendererOptions) {
     if (event.type === "assistant-text") {
       const full = String(event.text || "");
       if (full.length < printedAssistantLength) {
+        if (full.trim() && lastStreamedText.trim() === full.trim()) {
+          lastStreamedText = full;
+          return;
+        }
         printedAssistantLength = 0;
       }
       const delta = full.slice(printedAssistantLength);
       printedAssistantLength = full.length;
+      lastStreamedText = full;
       if (!delta) return;
 
       if (options.format === "stream-json") {
@@ -371,6 +378,10 @@ export function createCliRenderer(options: CliRendererOptions) {
       startedNewLineForText = false;
     } else if (summary.finalText && printedAssistantLength === 0) {
       stdout.write(`${formatMarkdownTerminal(summary.finalText, colorEnabled)}\n`);
+    } else if (printedAssistantLength === 0 && summary.error) {
+      stderr.write(`${c.red("错误：")}${summary.error}\n`);
+    } else if (printedAssistantLength === 0 && summary.status === "done") {
+      stderr.write(`${c.yellow("（模型未返回可见回复内容）")}\n`);
     }
 
     if (mergedChanges.length) {

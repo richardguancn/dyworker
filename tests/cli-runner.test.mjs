@@ -8,6 +8,7 @@ import { createRequire } from "node:module";
 import { EXIT_CODES } from "../packages/cli/src/args.mts";
 import { createHeadlessHost } from "../packages/cli/src/headless-host.mts";
 import { runCli } from "../packages/cli/src/index.mts";
+import { createCliRenderer } from "../packages/cli/src/renderer.mts";
 import {
   executeAgentTurn,
   expandAtFileReferences,
@@ -887,4 +888,136 @@ test("--no-sensitive-path-guard 仅在 full-access 模式下生效，不绕过�
   );
   assert.equal(codeSandbox, EXIT_CODES.OK);
   assert.equal(JSON.parse(outSandbox.text()).status, "done");
+});
+
+test("createCliRenderer 正确处理流式末尾 trim、正文后思考事件与空回复错误兜底", () => {
+  // 1) 流式正文末尾带换行，随后收到 trim() 后的终态事件，不应重复打印
+  const out1 = createCapture();
+  const err1 = createCapture();
+  const r1 = createCliRenderer({ format: "text", color: false, isTTY: false, stdout: out1.stream, stderr: err1.stream, sessionId: "s1" });
+  r1.handleEvent({ type: "assistant-text", text: "你好，我是助手。\n" });
+  r1.handleEvent({ type: "assistant-text", text: "你好，我是助手。" });
+  r1.handleEvent({ type: "assistant-reasoning", text: "思考补充" });
+  r1.finish({
+    ok: true,
+    status: "done",
+    sessionId: "s1",
+    finalText: "你好，我是助手。",
+    changes: [],
+    usage: { prompt: 10, completion: 5, total: 15 },
+    durationMs: 200,
+  });
+  assert.equal(out1.text(), "你好，我是助手。\n\n");
+  assert.doesNotMatch(err1.text(), /正在思考/);
+
+  // 2) 未输出正文且存在 error 时，stderr 必须打印错误信息而非静默只输出 [error]
+  const out2 = createCapture();
+  const err2 = createCapture();
+  const r2 = createCliRenderer({ format: "text", color: false, isTTY: false, stdout: out2.stream, stderr: err2.stream, sessionId: "s2" });
+  r2.finish({
+    ok: false,
+    status: "error",
+    sessionId: "s2",
+    finalText: "",
+    changes: [],
+    usage: { prompt: 10, completion: 0, total: 10 },
+    error: "模型仅输出了思考过程但未返回可见回复内容",
+    durationMs: 300,
+  });
+  assert.equal(out2.text(), "");
+  assert.match(err2.text(), /错误：模型仅输出了思考过程但未返回可见回复内容/);
+  assert.match(err2.text(), /\[error\]/);
+
+  // 3) 极端情况下 status === "done" 但无正文，stderr 给出明确提示
+  const out3 = createCapture();
+  const err3 = createCapture();
+  const r3 = createCliRenderer({ format: "text", color: false, isTTY: false, stdout: out3.stream, stderr: err3.stream, sessionId: "s3" });
+  r3.finish({
+    ok: true,
+    status: "done",
+    sessionId: "s3",
+    finalText: "",
+    changes: [],
+    usage: { prompt: 10, completion: 0, total: 10 },
+    durationMs: 100,
+  });
+  assert.match(err3.text(), /模型未返回可见回复内容/);
+});
+
+test("executeAgentTurn 对空回复自动重试成功，持续空回复返回非 0 退出码并输出错误", async (t) => {
+  const { home, ws } = await makeDirs(t);
+  const host = await createHeadlessHost({
+    userDataDir: home,
+    env: {
+      DYWORKER_HOME: home,
+      DYWORKER_API_KEY: "sk-empty",
+      DYWORKER_BASE_URL: "https://open.bigmodel.cn/api/v1/responses",
+      DYWORKER_MODEL: "glm-5.4",
+    },
+  });
+  t.after(() => host.dispose());
+
+  // 1) 首轮空响应，重试后返回正常正文
+  let attempt1 = 0;
+  const out1 = createCapture();
+  const err1 = createCapture();
+  const { session: s1 } = await resolveOrCreateSession(host.ctx, ws, { settings: host.runtimeConfig.settings });
+  const res1 = await executeAgentTurn({
+    host,
+    workspacePath: ws,
+    session: s1,
+    prompt: "hi",
+    outputFormat: "text",
+    color: false,
+    nonInteractive: false,
+    isTTY: false,
+    stdout: out1.stream,
+    stderr: err1.stream,
+    fetchImpl: async () => {
+      attempt1 += 1;
+      if (attempt1 === 1) {
+        return {
+          ok: true,
+          headers: new Headers({ "content-type": "application/json" }),
+          json: async () => ({ status: "completed", output: [] }),
+        };
+      }
+      return {
+        ok: true,
+        headers: new Headers({ "content-type": "application/json" }),
+        json: async () => ({
+          status: "completed",
+          output: [{ type: "message", content: [{ type: "output_text", text: "你好，有什么可以帮你？" }] }],
+        }),
+      };
+    },
+  });
+  assert.equal(res1.exitCode, EXIT_CODES.OK);
+  assert.equal(res1.status, "done");
+  assert.match(out1.text(), /你好，有什么可以帮你？/);
+
+  // 2) 持续空响应返回 EXIT_CODES.ERROR 并把错误打印到 stderr
+  const out2 = createCapture();
+  const err2 = createCapture();
+  const { session: s2 } = await resolveOrCreateSession(host.ctx, ws, { settings: host.runtimeConfig.settings });
+  const res2 = await executeAgentTurn({
+    host,
+    workspacePath: ws,
+    session: s2,
+    prompt: "hi",
+    outputFormat: "text",
+    color: false,
+    nonInteractive: false,
+    isTTY: false,
+    stdout: out2.stream,
+    stderr: err2.stream,
+    fetchImpl: async () => ({
+      ok: true,
+      headers: new Headers({ "content-type": "application/json" }),
+      json: async () => ({ status: "completed", output: [] }),
+    }),
+  });
+  assert.equal(res2.exitCode, EXIT_CODES.ERROR);
+  assert.equal(res2.status, "error");
+  assert.match(err2.text(), /错误：.*空回复/);
 });

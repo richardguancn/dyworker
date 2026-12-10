@@ -6,6 +6,17 @@ const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { execFileSync } = require('node:child_process');
 
+function isServiceSession() {
+  try {
+    const sessionId = execFileSync('powershell.exe', [
+      '-NoProfile', '-NonInteractive', '-Command', `(Get-Process -Id ${process.pid} -ErrorAction Stop).SessionId`,
+    ], { encoding: 'utf8', timeout: 5000, windowsHide: true });
+    return sessionId.trim() === '0';
+  } catch {
+    return false;
+  }
+}
+
 async function main() {
   assert.equal(process.platform, 'win32');
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'dyworker-package-'));
@@ -26,11 +37,9 @@ async function main() {
     await fs.writeFile(script, `require('node:fs').writeFileSync(process.argv[2], '你好'); process.stdout.write('PACKAGE_COMMAND_OK');`);
     const command = target => `"${process.execPath}" "${script}" "${target}"`;
     const success = await workspace.runCommand(command('结果.txt'));
-    if (!success.ok && success.output.includes('3221225794')) {
-      // 会话 0（CI 服务、无人值守构建）里受限令牌子进程无法完成 DLL 初始化
-      //（STATUS_DLL_INIT_FAILED）；桌面会话已验证此路径。精确匹配退出码，
-      // 不吞掉其他真实故障。
-      console.log('Windows package command protection skipped: restricted-token child fails DLL init in session 0 (STATUS_DLL_INIT_FAILED); validated on interactive desktop builds');
+    if (!success.ok && /^退出码 (?:3221225794|-1073741502)\r?$/m.test(success.output) && isServiceSession()) {
+      // 同一退出码也会出现在桌面环境。只有确认本进程位于服务会话 0 才保留跳过。
+      console.log('Windows package command protection skipped in session 0 (STATUS_DLL_INIT_FAILED)');
       return;
     }
     assert.equal(success.ok, true, JSON.stringify(success));

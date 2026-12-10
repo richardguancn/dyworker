@@ -5130,6 +5130,27 @@ test("search_in_files 返回 文件:行号 匹配行", async () => {
   assert.match(await workspace.searchInFiles("不存在的词"), /没有找到/);
 });
 
+test("全文检索在目录读取卡住时结束，并保留已找到的配置文件匹配", async (t) => {
+  const root = await fs.realpath(await makeWorkspace({ ".npmrc": "mirror=example\n", "slow/file.txt": "" }));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const readdir = fs.readdir;
+  const { promise: slowReadStarted, resolve: markSlowRead } = Promise.withResolvers();
+  const { promise: slowRead, resolve: releaseSlowRead } = Promise.withResolvers();
+  t.after(() => releaseSlowRead([]));
+  t.mock.method(fs, "readdir", async (dir, options) => {
+    if (dir !== path.join(root, "slow")) return readdir(dir, options);
+    markSlowRead();
+    return slowRead;
+  });
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const searching = new Workspace(root).searchInFiles("MIRROR=EXAMPLE");
+  await slowReadStarted;
+  t.mock.timers.tick(10_000);
+  const result = await searching;
+  assert.match(result, /\.npmrc:1: mirror=example/);
+  assert.match(result, /搜索超过 10 秒/);
+});
+
 test("append_file 追加登记内容并记录变更行数", async () => {
   const root = await makeWorkspace({ "登记簿.txt": "2026-07-01 收文 1 件" });
   const calls = [];
@@ -6781,4 +6802,158 @@ test('大型 MCP 工具集按需发现，原工具调用仍经过审批', async 
   assert.equal(requests[1].tools.filter(item => item.function.name.startsWith('mcp__demo__')).length, 1);
   assert.deepEqual(executions, [{name:'mcp__demo__tool_17', args:{value:'实际输入'}}]);
   assert.equal(approvals.length, 1);
+});
+
+test("Responses API 兼容变体：done 事件、output_item.done、字符串 content、顶层 output_text 与流式 tool_calls 回填", async () => {
+  const responsesSettings = { endpoint: "https://mock.invalid/v1/responses", model: "glm-5.4", apiKey: "k" };
+
+  // 1) response.output_text.done 与 response.output_item.done(reasoning) + 终态 output 为空时回填流式 tool_calls
+  const streamedTexts = [];
+  const streamedReasonings = [];
+  const msg1 = await requestModel({
+    settings: responsesSettings,
+    messages: [{ role: "user", content: "hi" }],
+    onText: (t) => streamedTexts.push(t),
+    onReasoning: (r) => streamedReasonings.push(r),
+    fetchImpl: async () => sseResponse([
+      { type: "response.output_item.done", item: { type: "reasoning", summary: [{ type: "summary_text", text: "先判断意图" }] } },
+      { type: "response.output_text.done", text: "你好，请问有什么可以帮您？" },
+      { type: "response.output_item.added", output_index: 1, item: { type: "function_call", id: "fc_1", call_id: "call_1", name: "list_files", arguments: "" } },
+      { type: "response.function_call_arguments.delta", output_index: 1, delta: '{"path":""}' },
+      { type: "response.completed", response: { status: "completed", output: [], usage: { input_tokens: 10, output_tokens: 8 } } },
+    ]),
+  });
+  assert.equal(msg1.content, "你好，请问有什么可以帮您？");
+  assert.equal(msg1.reasoning_content, "先判断意图");
+  assert.equal(msg1.tool_calls?.[0]?.function?.name, "list_files");
+  assert.equal(msg1.tool_calls?.[0]?.function?.arguments, '{"path":""}');
+  assert.equal(streamedTexts.at(-1), "你好，请问有什么可以帮您？");
+  assert.equal(streamedReasonings.at(-1), "先判断意图");
+
+  // 2) 非流式 JSON：字符串 item.content 与顶层 output_text 兜底
+  const msg2 = await requestModel({
+    settings: responsesSettings,
+    messages: [{ role: "user", content: "hi" }],
+    fetchImpl: async () => ({
+      ok: true,
+      headers: new Headers({ "content-type": "application/json" }),
+      json: async () => ({
+        status: "completed",
+        output: [
+          { type: "reasoning", text: "推理摘要" },
+          { type: "message", content: "直接字符串消息" },
+        ],
+      }),
+    }),
+  });
+  assert.equal(msg2.content, "直接字符串消息");
+  assert.equal(msg2.reasoning_content, "推理摘要");
+
+  const msg3 = await requestModel({
+    settings: responsesSettings,
+    messages: [{ role: "user", content: "hi" }],
+    fetchImpl: async () => ({
+      ok: true,
+      headers: new Headers({ "content-type": "application/json" }),
+      json: async () => ({
+        status: "completed",
+        output: [],
+        output_text: "顶层 output_text 兜底",
+      }),
+    }),
+  });
+  assert.equal(msg3.content, "顶层 output_text 兜底");
+});
+
+test("Chat Completions SSE 兼容变体：数组 content、choice.message、流内 error 与 Responses 风格代理 SSE", async () => {
+  // 1) delta.content 为数组片段 + choice.message 兼容
+  const msg1 = await requestModel({
+    settings,
+    messages: [{ role: "user", content: "hi" }],
+    fetchImpl: async () => sseResponse([
+      { choices: [{ delta: { content: [{ type: "text", text: "第一段" }, { type: "output_text", text: "第二段" }] } }] },
+      { choices: [{ message: { refusal: "" }, finish_reason: "stop" }] },
+    ]),
+  });
+  assert.equal(msg1.content, "第一段第二段");
+
+  // 2) SSE 数据块包含 error 后跟 [DONE] 应抛出明确错误，不静默成功
+  await assert.rejects(
+    () => requestModel({
+      settings,
+      messages: [{ role: "user", content: "hi" }],
+      fetchImpl: async () => sseResponse([
+        { error: { message: "upstream timeout" } },
+      ]),
+    }),
+    /模型服务返回错误：upstream timeout/,
+  );
+
+  // 3) 非 /responses 结尾的代理返回 Responses SSE 事件也能正确提取正文
+  const msg3 = await requestModel({
+    settings,
+    messages: [{ role: "user", content: "hi" }],
+    fetchImpl: async () => sseResponse([
+      { type: "response.output_text.delta", delta: "来自代理 " },
+      { type: "response.output_text.delta", delta: "Responses SSE" },
+      { type: "response.completed", response: { status: "completed", output: [] } },
+    ]),
+  });
+  assert.equal(msg3.content, "来自代理 Responses SSE");
+});
+
+test("runAgent 空回复自动重试 1 次；持续空回复返回 error 而非静默 done", async () => {
+  const root = await makeWorkspace();
+
+  // 1) 首轮仅输出 reasoning_content（无正文、无工具）→ 自动重试 1 次后成功
+  let calls1 = 0;
+  const res1 = await runAgent({
+    settings: { endpoint: "https://open.bigmodel.cn/api/v1/responses", model: "glm-5.4", apiKey: "k" },
+    workspacePath: root,
+    conversation: [{ role: "user", content: "hi" }],
+    fetchImpl: async () => {
+      calls1 += 1;
+      if (calls1 === 1) {
+        return {
+          ok: true,
+          headers: new Headers({ "content-type": "application/json" }),
+          json: async () => ({
+            status: "completed",
+            output: [{ type: "reasoning", summary: [{ type: "summary_text", text: "用户打了招呼" }] }],
+          }),
+        };
+      }
+      return {
+        ok: true,
+        headers: new Headers({ "content-type": "application/json" }),
+        json: async () => ({
+          status: "completed",
+          output: [{ type: "message", content: [{ type: "output_text", text: "你好！有什么可以帮您？" }] }],
+        }),
+      };
+    },
+  });
+  assert.equal(calls1, 2);
+  assert.equal(res1.status, "done");
+  assert.equal(res1.finalText, "你好！有什么可以帮您？");
+
+  // 2) 连续两轮均空回复 → 返回 error 且带清晰提示，绝不静默 done
+  let calls2 = 0;
+  const res2 = await runAgent({
+    settings,
+    workspacePath: root,
+    conversation: [{ role: "user", content: "hi" }],
+    fetchImpl: async () => {
+      calls2 += 1;
+      return {
+        ok: true,
+        headers: new Headers({ "content-type": "application/json" }),
+        json: async () => ({ choices: [{ message: { role: "assistant", content: null, reasoning_content: "仅思考未输出" } }] }),
+      };
+    },
+  });
+  assert.equal(calls2, 2);
+  assert.equal(res2.status, "error");
+  assert.equal(res2.finalText, "");
+  assert.match(res2.reason || "", /仅输出了思考过程|未返回可见回复/);
 });

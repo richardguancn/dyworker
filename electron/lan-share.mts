@@ -26,6 +26,9 @@ export const MAX_PLUGIN_TRANSFER_BYTES = 50 * 1024 * 1024;
 export const MAX_SKILL_TRANSFER_BYTES = 20 * 1024 * 1024;
 export const MAX_MEMORY_TRANSFER_BYTES = 10 * 1024 * 1024;
 
+// 局域网直传使用独立连接，避免继承全局 HTTP 代理或重用已被对端关闭的连接。
+const lanHttpAgent = new http.Agent({ keepAlive: false });
+
 export type LanShareKind = "session" | "project" | "plugin" | "skill" | "memory";
 
 export function parseLanShareKind(value: unknown): LanShareKind | "" {
@@ -334,6 +337,7 @@ function postJson(
     const parsed = new URL(urlStr);
     const raw = JSON.stringify(body);
     const req = http.request({
+      agent: lanHttpAgent,
       hostname: parsed.hostname,
       port: Number(parsed.port),
       path: `${parsed.pathname}${parsed.search}`,
@@ -344,6 +348,7 @@ function postJson(
       },
       timeout: timeoutMs,
     }, (res) => {
+      res.on("error", reject);
       const chunks: Buffer[] = [];
       let total = 0;
       res.on("data", (chunk: Buffer) => {
@@ -373,11 +378,13 @@ function getJson(urlStr: string, timeoutMs = 3000): Promise<{ status: number; da
   return new Promise((resolve, reject) => {
     const parsed = new URL(urlStr);
     const req = http.get({
+      agent: lanHttpAgent,
       hostname: parsed.hostname,
       port: Number(parsed.port),
       path: `${parsed.pathname}${parsed.search}`,
       timeout: timeoutMs,
     }, (res) => {
+      res.on("error", reject);
       const chunks: Buffer[] = [];
       let total = 0;
       res.on("data", (chunk: Buffer) => {
@@ -399,7 +406,20 @@ function getJson(urlStr: string, timeoutMs = 3000): Promise<{ status: number; da
   });
 }
 
-function downloadBinary(
+function isInterruptedDownload(error: NodeJS.ErrnoException): boolean {
+  return error?.code === "ECONNRESET" || error?.code === "EPIPE";
+}
+
+async function downloadBinary(urlStr: string, maxBytes: number): Promise<Buffer> {
+  try {
+    return await downloadBinaryOnce(urlStr, maxBytes);
+  } catch (error: any) {
+    if (!isInterruptedDownload(error)) throw error;
+    return downloadBinaryOnce(urlStr, maxBytes);
+  }
+}
+
+function downloadBinaryOnce(
   urlStr: string,
   maxBytes: number,
   timeoutMs = 120_000,
@@ -407,15 +427,19 @@ function downloadBinary(
   return new Promise((resolve, reject) => {
     const parsed = new URL(urlStr);
     const req = http.get({
+      agent: lanHttpAgent,
       hostname: parsed.hostname,
       port: Number(parsed.port),
       path: `${parsed.pathname}${parsed.search}`,
       timeout: timeoutMs,
     }, (res) => {
+      res.on("error", reject);
       if ((res.statusCode || 500) !== 200) {
         const errChunks: Buffer[] = [];
+        let total = 0;
         res.on("data", (chunk: Buffer) => {
-          if (errChunks.length < 16) errChunks.push(chunk);
+          total += chunk.length;
+          if (total <= MAX_CONTROL_JSON_BYTES) errChunks.push(chunk);
         });
         res.on("end", () => {
           let message = `下载失败（HTTP ${res.statusCode}）`;
@@ -423,7 +447,7 @@ function downloadBinary(
             const parsedErr = JSON.parse(Buffer.concat(errChunks).toString("utf8"));
             if (parsedErr?.error) message = String(parsedErr.error);
           } catch {}
-          reject(new Error(message));
+          reject(Object.assign(new Error(message), { status: res.statusCode }));
         });
         return;
       }
@@ -447,7 +471,6 @@ function downloadBinary(
         chunks.push(chunk);
       });
       res.on("end", () => resolve(Buffer.concat(chunks)));
-      res.on("error", reject);
     });
     req.on("timeout", () => req.destroy(new Error("局域网传输超时")));
     req.on("error", reject);
@@ -1359,13 +1382,18 @@ export class LanShareService {
       downloaded = await downloadBinary(dlUrl, maxBytes);
     } catch (error: any) {
       const msg = String(error?.message || error);
-      // 发送方载荷已失效/令牌无效（HTTP 404/403）说明发送方已超时销毁或取消，清理本端并给出明确引导
-      if (/\bHTTP\s*(?:403|404)\b/.test(msg)) {
+      if (error?.status === 404 || (error?.status === 403 && msg.includes("令牌"))) {
         this.incoming.delete(transferId);
         this.onIncomingCancelled?.(transferId);
         return { ok: false, accepted: true, error: "发送方已取消或该分享已失效，请让对方重新发送" };
       }
       restoreIncomingForRetry();
+      if (isInterruptedDownload(error)) {
+        return { ok: false, accepted: true, error: "与发送方的连接中断。请确认对方的 DYWorker 仍在线，然后重新接收。" };
+      }
+      if (["ECONNREFUSED", "ETIMEDOUT", "EHOSTUNREACH", "ENETUNREACH"].includes(error?.code)) {
+        return { ok: false, accepted: true, error: "无法连接发送方。请确认两台设备仍在同一局域网，且对方的 DYWorker 仍在线，然后重新接收。" };
+      }
       return { ok: false, accepted: true, error: msg };
     }
 

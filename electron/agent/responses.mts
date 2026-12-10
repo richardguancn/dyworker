@@ -114,6 +114,46 @@ export function normalizedUsage(usage, responsesApi) {
   };
 }
 
+function extractResponseItemText(item) {
+  if (!item || typeof item !== "object") return "";
+  if ((item.type === "output_text" || item.type === "text") && typeof item.text === "string") {
+    return item.text;
+  }
+  if (item.type === "refusal" && typeof item.refusal === "string") {
+    return item.refusal;
+  }
+  if (item.type === "message") {
+    if (typeof item.content === "string") return item.content;
+    if (Array.isArray(item.content)) {
+      let text = "";
+      let refusal = "";
+      for (const part of item.content) {
+        if ((part?.type === "output_text" || part?.type === "text") && typeof part.text === "string") {
+          text += part.text;
+        } else if (part?.type === "refusal" && typeof part.refusal === "string") {
+          refusal += part.refusal;
+        }
+      }
+      return text || refusal;
+    }
+  }
+  return "";
+}
+
+function extractResponseReasoningText(item) {
+  if (!item || typeof item !== "object" || item.type !== "reasoning") return "";
+  const parts: string[] = [];
+  if (typeof item.text === "string" && item.text) parts.push(item.text);
+  for (const list of [item.summary, item.content]) {
+    if (!Array.isArray(list)) continue;
+    for (const part of list) {
+      if (typeof part === "string" && part) parts.push(part);
+      else if (typeof part?.text === "string" && part.text) parts.push(part.text);
+    }
+  }
+  return parts.join("\n");
+}
+
 export function messageFromResponses(result) {
   if (result?.error) {
     throw new Error(`模型服务返回错误：${result.error.message || JSON.stringify(result.error)}`);
@@ -127,12 +167,17 @@ export function messageFromResponses(result) {
     }
   }
   let content = "";
+  let reasoning = "";
   const toolCalls = [];
   for (const item of Array.isArray(result?.output) ? result.output : []) {
-    if (item?.type === "message") {
-      for (const part of Array.isArray(item.content) ? item.content : []) {
-        if ((part?.type === "output_text" || part?.type === "text") && typeof part.text === "string") content += part.text;
-      }
+    const itemText = extractResponseItemText(item);
+    if (itemText) {
+      content += itemText;
+      continue;
+    }
+    const itemReasoning = extractResponseReasoningText(item);
+    if (itemReasoning) {
+      reasoning = reasoning ? `${reasoning}\n${itemReasoning}` : itemReasoning;
       continue;
     }
     if (item?.type === "function_call" && item.name) {
@@ -143,7 +188,11 @@ export function messageFromResponses(result) {
       });
     }
   }
+  if (!content && typeof result?.output_text === "string" && result.output_text) {
+    content = result.output_text;
+  }
   const message: any = { role: "assistant", content: content || null };
+  if (reasoning) message.reasoning_content = reasoning;
   if (toolCalls.length) message.tool_calls = toolCalls;
   if (result?.status === "incomplete" && result?.incomplete_details?.reason === "max_output_tokens") {
     message.truncated = true;
@@ -166,18 +215,27 @@ export async function readResponsesStream(response, { onText, onUsage, idleTimeo
   const idleWatch = watchStreamIdle(reader, idleTimeoutMs, signal);
   const decoder = new TextDecoder();
   let content = "";
+  let refusal = "";
   let reasoning = "";
   let terminalResponse = null;
   let failure = null;
   const toolCalls = new Map();
+  const outputIndexToToolKey = new Map<string, string>();
 
-  const toolKey = (event, item) => String(
-    item?.id || event?.item_id || item?.call_id
-      || (event?.output_index !== undefined ? event.output_index : toolCalls.size),
-  );
+  const toolKey = (event, item) => {
+    const explicit = item?.id || event?.item_id || item?.call_id;
+    if (explicit) return String(explicit);
+    if (event?.output_index !== undefined) {
+      return outputIndexToToolKey.get(String(event.output_index)) || String(event.output_index);
+    }
+    return String(toolCalls.size);
+  };
   const storeTool = (event, item, replaceArguments = false) => {
     if (item?.type !== "function_call" && !event?.type?.startsWith("response.function_call_arguments.")) return;
     const key = toolKey(event, item);
+    if (event?.output_index !== undefined) {
+      outputIndexToToolKey.set(String(event.output_index), key);
+    }
     const current = toolCalls.get(key) || {
       id: String(item?.call_id || item?.id || ""),
       type: "function",
@@ -193,18 +251,53 @@ export async function readResponsesStream(response, { onText, onUsage, idleTimeo
 
   const applyEvent = (event) => {
     if (!event || typeof event !== "object") return;
-    if (event.type === "response.output_text.delta" && typeof event.delta === "string") {
-      content += event.delta;
+    if (event.type === "response.output_text.delta") {
+      const piece = typeof event.delta === "string"
+        ? event.delta
+        : (typeof event.delta?.text === "string" ? event.delta.text : "");
+      if (piece) {
+        content += piece;
+        onText?.(content);
+      }
+    } else if (event.type === "response.output_text.done" && typeof event.text === "string" && event.text && !content) {
+      content = event.text;
       onText?.(content);
+    } else if (event.type === "response.refusal.delta" && typeof event.delta === "string") {
+      refusal += event.delta;
+    } else if (event.type === "response.refusal.done" && typeof event.refusal === "string" && event.refusal && !refusal) {
+      refusal = event.refusal;
+    } else if (event.type === "response.content_part.done" && event.part) {
+      if (!content && (event.part.type === "output_text" || event.part.type === "text") && typeof event.part.text === "string" && event.part.text) {
+        content = event.part.text;
+        onText?.(content);
+      } else if (!refusal && event.part.type === "refusal" && typeof event.part.refusal === "string" && event.part.refusal) {
+        refusal = event.part.refusal;
+      }
     } else if (/reasoning(_summary)?(_text)?\.delta$/.test(String(event.type || "")) && typeof event.delta === "string") {
       // 推理模型的思考增量（response.reasoning_text.delta / reasoning_summary_text.delta）：
       // 不进正文，单独透出做进度展示
       reasoning += event.delta;
       onReasoning?.(reasoning);
+    } else if ((event.type === "response.reasoning_text.done" || event.type === "response.reasoning_summary_text.done") && typeof event.text === "string" && event.text && !reasoning) {
+      reasoning = event.text;
+      onReasoning?.(reasoning);
     } else if (event.type === "response.output_item.added") {
       storeTool(event, event.item);
     } else if (event.type === "response.output_item.done") {
       storeTool(event, event.item, true);
+      if (event.item?.type === "message" && !content) {
+        const itemText = extractResponseItemText(event.item);
+        if (itemText) {
+          content = itemText;
+          onText?.(content);
+        }
+      } else if (event.item?.type === "reasoning" && !reasoning) {
+        const itemReasoning = extractResponseReasoningText(event.item);
+        if (itemReasoning) {
+          reasoning = itemReasoning;
+          onReasoning?.(reasoning);
+        }
+      }
     } else if (event.type === "response.function_call_arguments.delta") {
       storeTool(event, { type: "function_call", arguments: event.delta });
     } else if (event.type === "response.function_call_arguments.done") {
@@ -247,8 +340,13 @@ export async function readResponsesStream(response, { onText, onUsage, idleTimeo
   if (terminalResponse) {
     if (terminalResponse.usage) onUsage?.(normalizedUsage(terminalResponse.usage, true));
     const message = messageFromResponses(terminalResponse);
-    // 个别实现终态 response 不含输出文本时，用流式增量兜底，避免已收到的内容丢失
-    if (!message.content && content) message.content = content;
+    // 个别实现终态 response 不含输出文本、思考或工具调用时，用流式增量兜底，避免已收到的内容丢失
+    if (!message.content && (content || refusal)) message.content = content || refusal;
+    if (!message.reasoning_content && reasoning) message.reasoning_content = reasoning;
+    if (!message.tool_calls?.length) {
+      const calls = [...toolCalls.values()].filter((call) => call.function.name);
+      if (calls.length) message.tool_calls = calls;
+    }
     return message;
   }
   throw modelTransportError("模型流式响应意外中断，未收到终止事件", "MODEL_STREAM_INTERRUPTED");

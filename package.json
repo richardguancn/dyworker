@@ -200,6 +200,7 @@
     "asarUnpack": [
       "dist/electron/host/**/*",
       "dist/electron/scripts/linux_window_shadow.py",
+      "dist/electron/scripts/windows_acl_startup.cjs",
       "dist/electron/scripts/windows_command_runner.cjs",
       "dist/electron/scripts/windows_package_probe.cjs",
       "dist/electron/scripts/decision_server.py",

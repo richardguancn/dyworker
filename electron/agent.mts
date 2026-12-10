@@ -816,6 +816,7 @@ export async function runAgent({
       ...(planSteps?.length ? { plan: planSteps.map((step) => ({ ...step })) } : {}),
     };
   };
+  let emptyResponseRetries = 0;
   for (let round = 1; ; round++) {
       if (isCancelled() || cancellationSignal?.aborted) return withChanges({ status: "cancelled", finalText });
       // 先保存上一轮原始结果，再允许缩短本次请求携带的旧内容。
@@ -1078,6 +1079,25 @@ export async function runAgent({
       finishActivity(thinkingId, "success", roundReasoning, { durationMs: thinkingDuration, commentary });
       completedThinkingIds.push(thinkingId);
       debugLog("model-response", `模型响应（${transport === "sse" ? "SSE 流式" : "普通 JSON"}）`, modelMessage);
+
+      if (!toolCalls.length && !text && !String(finalText || "").trim()) {
+        finalText = "";
+        if (!modelMessage.truncated && emptyResponseRetries < 1) {
+          emptyResponseRetries += 1;
+          debugLog(
+            "tool-result",
+            "模型返回了空回复，正在自动重试",
+            roundReasoning ? "模型仅输出了思考过程，未返回可见正文" : "模型未返回可见正文且未调用工具",
+          );
+          continue;
+        }
+        const reason = roundReasoning && modelMessage.truncated
+          ? "模型仅生成了思考过程且达到输出长度上限，未输出可见回复；请重试或降低推理强度（如 /effort low 或 /effort off）。"
+          : roundReasoning
+            ? "模型仅输出了思考过程但未返回可见回复内容，请重试或调整推理强度（如 /effort low 或 /effort off）。"
+            : "模型服务返回了空回复（无可见正文且未调用工具），请检查模型端点格式（/responses 与 /chat/completions）、模型状态或稍后重试。";
+        return withChanges({ status: "error", finalText: "", reason });
+      }
 
       if (text) {
         finalText = text;
