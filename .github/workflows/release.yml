@@ -33,9 +33,12 @@ jobs:
               echo "$tag 必须已有可追加附件的正式 Release"
               exit 1
             fi
-          elif [ "$GITHUB_REF_NAME" != "$tag" ]; then
-            echo "标签 $GITHUB_REF_NAME 与应用版本 $package_version 不一致"
-            exit 1
+          else
+            tag_version="${GITHUB_REF_NAME#v}"
+            if [ "$tag_version" != "$package_version" ]; then
+              echo "标签版本 $tag_version 与 package.json 版本 $package_version 不一致"
+              exit 1
+            fi
           fi
           printf 'tag=%s\nversion=%s\n' "$tag" "$package_version" >> "$GITHUB_OUTPUT"
 
