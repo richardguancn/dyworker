@@ -4,6 +4,7 @@ on:
   push:
     tags:
       - "v*"
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -12,18 +13,31 @@ jobs:
   validate-tag:
     name: 校验版本标签
     runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      version: ${{ steps.version.outputs.version }}
     steps:
       - name: 拉取代码
         uses: actions/checkout@v7
       - name: 校验标签和应用版本一致
+        id: version
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          tag_version="${GITHUB_REF_NAME#v}"
+          set -euo pipefail
           package_version="$(node -p "require('./package.json').version")"
-          if [ "$tag_version" != "$package_version" ]; then
-            echo "标签版本 $tag_version 与 package.json 版本 $package_version 不一致"
+          tag="v$package_version"
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            if [ "$(gh release view "$tag" --json isDraft,isImmutable --jq '.isDraft or .isImmutable')" != false ]; then
+              echo "$tag 必须已有可追加附件的正式 Release"
+              exit 1
+            fi
+          elif [ "$GITHUB_REF_NAME" != "$tag" ]; then
+            echo "标签 $GITHUB_REF_NAME 与应用版本 $package_version 不一致"
             exit 1
           fi
+          printf 'tag=%s\nversion=%s\n' "$tag" "$package_version" >> "$GITHUB_OUTPUT"
 
   build:
     name: 构建 ${{ matrix.name }}
@@ -93,10 +107,33 @@ jobs:
             output/electron/latest*.yml
           if-no-files-found: error
           compression-level: 0
+      - name: 向现有 Release 补发同版本安装包
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.validate-tag.outputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          mkdir rebuilt-installers
+          for asset_file in output/electron/*.{exe,dmg,zip,deb,AppImage}; do
+            name="${asset_file##*/}"
+            mv "$asset_file" "rebuilt-installers/${name%.*}-fix-${GITHUB_SHA:0:8}.${name##*.}"
+          done
+          assets=(rebuilt-installers/*)
+          expected=2
+          if [ "$RUNNER_OS" = Windows ]; then expected=1; fi
+          if [ "${#assets[@]}" -ne "$expected" ]; then
+            echo "预期找到 $expected 个安装包，实际找到 ${#assets[@]} 个"
+            exit 1
+          fi
+          gh release upload "$RELEASE_TAG" "${assets[@]}"
 
   publish:
     name: 发布 GitHub Release
-    needs: build
+    if: github.event_name == 'push'
+    needs: [validate-tag, build]
     runs-on: ubuntu-latest
     steps:
       - name: 拉取代码
@@ -107,7 +144,9 @@ jobs:
           path: release-assets
       - name: 提取当前版本的更新说明
         shell: bash
-        run: node electron/scripts/extract-release-notes.mjs "${GITHUB_REF_NAME#v}" RELEASE_NOTES.md > release-notes-current.md
+        env:
+          RELEASE_VERSION: ${{ needs.validate-tag.outputs.version }}
+        run: node electron/scripts/extract-release-notes.mjs "$RELEASE_VERSION" RELEASE_NOTES.md > release-notes-current.md
       - name: 合并 macOS 双架构更新清单
         shell: bash
         run: node electron/scripts/merge-mac-latest.mjs release-assets
