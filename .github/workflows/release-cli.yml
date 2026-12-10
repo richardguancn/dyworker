@@ -29,7 +29,7 @@ jobs:
       version: ${{ steps.meta.outputs.version }}
     steps:
       - name: 拉取代码
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
       - name: 校验标签与 CLI 版本一致
         id: meta
         shell: bash
@@ -76,11 +76,11 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - name: 拉取代码
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
       - name: 配置 Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
-          node-version: 24
+          node-version: 26
           cache: npm
       - name: 安装固定依赖
         run: npm ci
@@ -123,7 +123,7 @@ jobs:
 
           (cd output/cli && sha256sum "dyworker-cli-${version}.tgz" > SHA256SUMS.txt)
       - name: 上传 CLI 发布产物
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: cli-release-assets
           path: |
@@ -138,9 +138,9 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - name: 拉取代码
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
       - name: 下载 CLI 发布产物
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: cli-release-assets
           path: release-assets

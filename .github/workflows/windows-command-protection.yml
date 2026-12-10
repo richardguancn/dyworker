@@ -21,11 +21,11 @@ jobs:
     timeout-minutes: 20
     steps:
       - name: 拉取当前诊断分支
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
       - name: 配置 Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
-          node-version: 24
+          node-version: 26
           cache: npm
       - name: 安装固定依赖
         run: npm ci
@@ -52,7 +52,7 @@ jobs:
         run: node --test tests/dsh-connection.test.mjs > output/windows-command-protection/windows-connection-recheck.log
       - name: 保存诊断结果（失败时仍保存）
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: windows-command-protection-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
