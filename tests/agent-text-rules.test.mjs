@@ -80,8 +80,13 @@ test("插件存储：相对路径不能逃出插件数据目录", async (t) => {
   // 注意：....//x 不是穿越——它是一个名为 .... 的目录，仍在插件目录内，应当放行。
   // 把这类写进拒绝名单会得到“测试失败但代码没错”的假警报。
   assert.equal(service.resolve("....//x"), path.join(pluginRoot, "....", "x"));
-  // Windows 风格分隔符在 POSIX 上不是分隔符：会落成一个文件名，仍在目录内，不构成越界
-  assert.equal(service.resolve("..\\..\\x"), path.join(pluginRoot, "..\\..\\x"));
+  // Windows 风格分隔符在 POSIX 上不是分隔符：会落成一个文件名，仍在目录内，不构成越界；
+  // 在 Windows 上则是真正的分隔符，必须按越界拒绝。
+  if (process.platform === "win32") {
+    assert.throws(() => service.resolve("..\\..\\x"), /越界/);
+  } else {
+    assert.equal(service.resolve("..\\..\\x"), path.join(pluginRoot, "..\\..\\x"));
+  }
   // 绝对路径：只允许 userData 内
   assert.equal(service.resolve(path.join(userData, "settings.json")), path.join(userData, "settings.json"));
   assert.throws(() => service.resolve(path.join(os.tmpdir(), "elsewhere.json")), /越界/);

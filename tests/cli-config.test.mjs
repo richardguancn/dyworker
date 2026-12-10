@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { PassThrough, Writable } from "node:stream";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import { findSensitiveReference } from "../electron/host/plugins/sensitive-path-guard.mts";
 import { resolveRuntimeConfig } from "../packages/cli/src/credentials.mts";
 import { runCli } from "../packages/cli/src/index.mts";
@@ -256,8 +257,10 @@ test("dyw auth channel 管理 QQ / 飞书 / 微信 凭据并保持桌面 setting
   assert.equal(statusJson.channels.wechat.enabled, true);
   assert.ok(!statusJson.channels.wechat.tokenMasked.includes("wx_tok_123456"));
 
-  const stat = await fs.stat(path.join(home, "cli-credentials.json"));
-  assert.equal(stat.mode & 0o777, 0o600);
+  if (process.platform !== "win32") {
+    const stat = await fs.stat(path.join(home, "cli-credentials.json"));
+    assert.equal(stat.mode & 0o777, 0o600);
+  }
 
   assert.equal(
     await runCli(["auth", "channel", "remove", "feishu", "--json"], {
@@ -396,7 +399,7 @@ test("auth login 交互输入在提示输出前先关闭回显 (setRawMode(true)
 });
 
 test("@dyworker/cli dependencies 满足 --legacy-peer-deps 传递必需 peerDependencies 闭包", async () => {
-  const rootDir = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..");
+  const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
   const cliPkg = JSON.parse(await fs.readFile(path.join(rootDir, "packages/cli/package.json"), "utf8"));
   const rootNm = path.join(rootDir, "node_modules");
 

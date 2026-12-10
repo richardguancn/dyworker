@@ -73,8 +73,11 @@ test("输入历史持久化：敏感过滤、连续去重、多行归一化、50
 
   const loaded = await loadCliHistory(home, 3);
   assert.deepEqual(loaded, ["第二条指令", "第三条指令", "第四条指令"]);
-  const stat = await fs.stat(cliHistoryPath(home));
-  assert.equal(stat.mode & 0o777, 0o600);
+  // Windows 上 chmod 不映射为 POSIX 权限位，无法断言 0600
+  if (process.platform !== "win32") {
+    const stat = await fs.stat(cliHistoryPath(home));
+    assert.equal(stat.mode & 0o777, 0o600);
+  }
 
   // runRepl 写入历史（跳过 /exit）
   const host = await createHeadlessHost({
