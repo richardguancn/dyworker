@@ -11,6 +11,20 @@ import { MODEL_IDLE_TIMEOUT_MS,MODEL_NETWORK_RETRY_BASE_DELAY_MS,MODEL_NETWORK_R
 import { toolDefinitionsWith } from "./tool-definitions.mts";
 import { isDeepSeekNativeVisionModel,rewriteImagesForTextModel,validateImagesForNativeVisionModel } from "./vision.mts";
 
+function extractTextPiece(value: unknown): string {
+  if (typeof value === "string") return value;
+  if (!Array.isArray(value)) return "";
+  let out = "";
+  for (const part of value) {
+    if (typeof part === "string") {
+      out += part;
+    } else if ((part?.type === "text" || part?.type === "output_text" || !part?.type) && typeof part?.text === "string") {
+      out += part.text;
+    }
+  }
+  return out;
+}
+
 // 优先流式（SSE），端点不支持时回退普通响应；onText 回调收到逐步累积的正文
 // tools 可整体覆盖工具列表（子代理需要裁掉 dispatch_agent，防止无限递归派发）
 // onTransport(mode) 回报实际使用的传输方式："sse"（流式）或 "json"（端点不支持流式时的回退）
@@ -99,6 +113,12 @@ export async function requestModel({ settings, messages, fetchImpl, signal = nul
     }
     const message = result?.choices?.[0]?.message;
     if (!message || typeof message !== "object") throw new Error("模型服务没有返回结果");
+    if (!message.content && typeof message.refusal === "string" && message.refusal) {
+      message.content = message.refusal;
+    }
+    if (!message.reasoning_content && typeof message.reasoning === "string" && message.reasoning) {
+      message.reasoning_content = message.reasoning;
+    }
     if (result?.usage) onUsage?.(result.usage);
     if (result?.choices?.[0]?.finish_reason === "length") message.truncated = true;
     return message;
@@ -110,10 +130,12 @@ export async function requestModel({ settings, messages, fetchImpl, signal = nul
   const idleWatch = watchStreamIdle(reader, idleTimeoutMs, signal);
   const decoder = new TextDecoder();
   let content = "";
+  let refusal = "";
   let reasoning = "";
   let usage = null;
   let finishReason = null;
   let completed = false;
+  let streamError: string | null = null;
   const toolCalls = new Map();
 
   const applyDelta = (delta) => {
@@ -127,9 +149,13 @@ export async function requestModel({ settings, messages, fetchImpl, signal = nul
       reasoning += reasoningPiece;
       onReasoning?.(reasoning);
     }
-    if (typeof delta.content === "string" && delta.content) {
-      content += delta.content;
+    const textPiece = extractTextPiece(delta.content);
+    if (textPiece) {
+      content += textPiece;
       onText?.(content);
+    }
+    if (typeof delta.refusal === "string" && delta.refusal) {
+      refusal += delta.refusal;
     }
     for (const part of Array.isArray(delta.tool_calls) ? delta.tool_calls : []) {
       const index = part.index ?? 0;
@@ -141,6 +167,55 @@ export async function requestModel({ settings, messages, fetchImpl, signal = nul
     }
   };
 
+  const applyResponsesEvent = (event) => {
+    if (event.type === "response.output_text.delta") {
+      const piece = typeof event.delta === "string"
+        ? event.delta
+        : (typeof event.delta?.text === "string" ? event.delta.text : "");
+      if (piece) {
+        content += piece;
+        onText?.(content);
+      }
+      return;
+    }
+    if (event.type === "response.output_text.done" && typeof event.text === "string" && event.text && !content) {
+      content = event.text;
+      onText?.(content);
+      return;
+    }
+    if (/reasoning(_summary)?(_text)?\.delta$/.test(String(event.type || "")) && typeof event.delta === "string") {
+      reasoning += event.delta;
+      onReasoning?.(reasoning);
+      return;
+    }
+    if (event.type === "response.failed") {
+      const err = event.response?.error || event.error || { message: "模型生成失败" };
+      streamError = err.message || JSON.stringify(err);
+      completed = true;
+      return;
+    }
+    if (event.type === "response.completed" || event.type === "response.incomplete") {
+      completed = true;
+      if (event.response?.usage) usage = normalizedUsage(event.response.usage, true);
+      if (event.response) {
+        const respMsg = messageFromResponses(event.response);
+        if (!content && typeof respMsg.content === "string" && respMsg.content) {
+          content = respMsg.content;
+          onText?.(content);
+        }
+        if (!reasoning && respMsg.reasoning_content) {
+          reasoning = respMsg.reasoning_content;
+          onReasoning?.(reasoning);
+        }
+        if (respMsg.tool_calls?.length && toolCalls.size === 0) {
+          respMsg.tool_calls.forEach((call, idx) => toolCalls.set(idx, call));
+        }
+        if (respMsg.truncated) finishReason = "length";
+        else if (!finishReason) finishReason = "stop";
+      }
+    }
+  };
+
   const consumeBlock = (block) => {
     for (const line of block.split(/\r?\n/)) {
       if (!line.startsWith("data:")) continue;
@@ -149,10 +224,18 @@ export async function requestModel({ settings, messages, fetchImpl, signal = nul
       if (data === "[DONE]") { completed = true; continue; }
       let chunk;
       try { chunk = JSON.parse(data); } catch { continue; }
+      if (chunk?.error) {
+        streamError = chunk.error.message || JSON.stringify(chunk.error);
+        continue;
+      }
+      if (typeof chunk?.type === "string" && chunk.type.startsWith("response.")) {
+        applyResponsesEvent(chunk);
+        continue;
+      }
       if (chunk?.usage) usage = chunk.usage;
       const choice = chunk?.choices?.[0];
       if (choice?.finish_reason) finishReason = choice.finish_reason;
-      applyDelta(choice?.delta);
+      applyDelta(choice?.delta || choice?.message);
     }
   };
 
@@ -169,6 +252,9 @@ export async function requestModel({ settings, messages, fetchImpl, signal = nul
   }
   idleWatch.throwIfTripped();
   parser.finish(decoder.decode());
+  if (streamError) {
+    throw new Error(`模型服务返回错误：${streamError}`);
+  }
   // 接收完终止标记才允许执行工具，避免断流时执行半截参数或把半句正文当作完成。
   // 兼容只发 finish_reason 后关闭连接、没有 [DONE] 的服务。
   if (!completed && !finishReason) {
@@ -176,7 +262,7 @@ export async function requestModel({ settings, messages, fetchImpl, signal = nul
   }
 
   if (usage) onUsage?.(usage);
-  const message: any = { role: "assistant", content: content || null };
+  const message: any = { role: "assistant", content: content || refusal || null };
   if (reasoning) message.reasoning_content = reasoning;
   const calls = [...toolCalls.values()].filter((call) => call.function.name);
   if (calls.length) message.tool_calls = calls;

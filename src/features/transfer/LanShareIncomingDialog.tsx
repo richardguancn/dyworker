@@ -174,7 +174,12 @@ export function LanShareIncomingDialog() {
         return;
       }
       if (!res?.ok) {
-        setError(res?.error || "接收并导入失败");
+        const message = res?.error || "接收并导入失败";
+        if (useLanShareStore.getState().incomingQueue.some((offer) => offer.transferId === current.transferId)) {
+          setError(message);
+        } else {
+          useViewStore.getState().setError(message);
+        }
         return;
       }
       removeIncomingOffer(current.transferId);

@@ -26,6 +26,7 @@ const requiredScripts = [
   "make_docx.py",
   "make_xlsx.py",
   "extract_office.py",
+  "windows_acl_startup.cjs",
   "windows_command_runner.cjs",
   "windows_package_probe.cjs",
   "decision_server.py",
@@ -63,6 +64,8 @@ const requiredBuilt = [
   "electron/scripts/make_docx.py",
   "electron/scripts/make_xlsx.py",
   "electron/scripts/extract_office.py",
+  "electron/scripts/windows_acl_startup.cjs",
+  "electron/scripts/windows_command_runner.cjs",
   "electron/host/dsh-runtime/vendor/session-history.mjs",
 ];
 const missing = requiredBuilt.filter((rel) => !existsSync(path.join(distDir, rel)));

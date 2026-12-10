@@ -528,32 +528,85 @@ constructor(root, options = {} as any) {
     const needle = String(query || "");
     if (!needle.trim()) throw new Error("请提供要搜索的内容");
     const base = this.resolve(directory, { forWrite: false });
-    const matches = [];
+    if (this.cancellationSignal?.aborted || this.isCancelled?.()) return "任务已停止，全文检索已取消";
+
+    const timeoutMs = 10_000;
+    const maxMatches = 50;
+    const batchSize = 16;
+    const matches: string[] = [];
     const lower = needle.toLowerCase();
-    const walk = async (dir) => {
-      if (matches.length >= 50) return;
-      const entries = await fs.readdir(dir, { withFileTypes: true }).catch(() => []);
-      for (const entry of entries) {
-        if (ignoredNames.has(entry.name)) continue;
-        const full = path.join(dir, entry.name);
-        if (entry.isDirectory()) { await walk(full); continue; }
-        const extension = path.extname(entry.name).toLowerCase();
-        if (extension && !textExtensions.has(extension)) continue;
-        const stat = await fs.stat(full).catch(() => null);
-        if (!stat || stat.size > 512 * 1024) continue;
-        const content = await fs.readFile(full, "utf8").catch(() => "");
+    const controller = new AbortController();
+    const { signal } = controller;
+    const onCancel = () => controller.abort("cancelled");
+    const timeout = setTimeout(() => controller.abort("timeout"), timeoutMs);
+    const cancelPoll = this.isCancelled ? setInterval(() => {
+      if (this.isCancelled()) onCancel();
+    }, 100) : null;
+    this.cancellationSignal?.addEventListener("abort", onCancel, { once: true });
+    const stopped = new Promise<void>((resolve) => {
+      signal.addEventListener("abort", () => resolve(), { once: true });
+    });
+
+    const readBatch = async (files: string[]) => {
+      const contents = await Promise.all(files.map(async (file) => {
+        const stat = await fs.stat(file).catch(() => null);
+        if (signal.aborted || !stat?.isFile() || stat.size > 512 * 1024) return "";
+        return fs.readFile(file, { encoding: "utf8", signal }).catch(() => "");
+      }));
+      if (signal.aborted) return;
+      for (const [fileIndex, content] of contents.entries()) {
+        if (!content.toLowerCase().includes(lower)) continue;
+        const relative = path.relative(this.root, files[fileIndex]);
         const lines = content.split("\n");
-        for (let index = 0; index < lines.length && matches.length < 50; index++) {
+        for (let index = 0; index < lines.length && matches.length < maxMatches; index++) {
           if (lines[index].toLowerCase().includes(lower)) {
-            matches.push(`${path.relative(this.root, full)}:${index + 1}: ${lines[index].trim().slice(0, 120)}`);
+            matches.push(`${relative}:${index + 1}: ${lines[index].trim().slice(0, 120)}`);
           }
         }
-        if (matches.length >= 50) return;
+        if (matches.length >= maxMatches) return;
       }
     };
-    await walk(base);
+
+    const scan = async (dir: string) => {
+      const entries = await fs.readdir(dir, { withFileTypes: true }).catch(() => []);
+      const subdirectories: string[] = [];
+      const files: string[] = [];
+      for (const entry of entries) {
+        if (signal.aborted) return;
+        if (ignoredNames.has(entry.name)) continue;
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          subdirectories.push(full);
+          continue;
+        }
+        const extension = path.extname(entry.name).toLowerCase();
+        if (extension && !textExtensions.has(extension)) continue;
+        if (entry.isFile() || (entry.isSymbolicLink() && this.isAuthorized(full))) files.push(full);
+      }
+      // 先读本层文件，避免根目录的配置文件被大目录拖到最后。
+      for (let index = 0; index < files.length; index += batchSize) {
+        if (signal.aborted || matches.length >= maxMatches) return;
+        await readBatch(files.slice(index, index + batchSize));
+      }
+      for (const subdir of subdirectories) {
+        if (signal.aborted || matches.length >= maxMatches) return;
+        await scan(subdir);
+      }
+    };
+    try {
+      await Promise.race([scan(base), stopped]);
+    } finally {
+      clearTimeout(timeout);
+      if (cancelPoll) clearInterval(cancelPoll);
+      this.cancellationSignal?.removeEventListener("abort", onCancel);
+    }
+    if (signal.reason === "cancelled") return "任务已停止，全文检索已取消";
+    if (signal.reason === "timeout") {
+      const notice = `搜索超过 ${timeoutMs / 1000} 秒，尚未完成。请指定更小的目录后重试。`;
+      return [...matches, notice].join("\n");
+    }
     if (!matches.length) return `工作区文本文件中没有找到「${needle}」（PDF/Word 等文档请用 read_file 读取后核对）`;
-    return matches.join("\n") + (matches.length >= 50 ? "\n…（匹配过多，已截断，请缩小范围）" : "");
+    return matches.join("\n") + (matches.length >= maxMatches ? "\n…（匹配过多，已截断，请缩小范围）" : "");
   }
 
   async runCommand(command, execution: any = {}) {
