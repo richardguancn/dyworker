@@ -6,6 +6,7 @@ import { createReadStream, existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 
 assert.equal(process.platform, 'win32');
@@ -45,6 +46,7 @@ await writeFile(payload, `
 module.exports = (async () => {
   const { Workspace } = await import(${JSON.stringify(pathToFileURL(path.join(archive, 'dist/electron/agent.mjs')).href)});
   const desktop = require('electron').app;
+  await desktop.whenReady();
   const workspace = new Workspace(${JSON.stringify(work)}, { trustTempDirs: false });
   const version = desktop.getVersion();
   const entry = await workspace.runCommand('cd /d "${work.replaceAll('\\', '\\\\')}" && echo DYW_DESKTOP_OK', { timeoutMs: 15000 });
@@ -82,6 +84,10 @@ async function probe() {
       const timeout = setTimeout(() => reject(new Error('No debugger endpoint from DYWorker')), 25000);
       timeout.unref();
     });
+    // Electron starts the inspector during bootstrap, before require('node:module') is ready.
+    await Promise.race([delay(6000), childClosed.then(([code]) => {
+      throw new Error('DYWorker closed during startup: ' + code);
+    })]);
     socket = new WebSocket(endpoint);
     await once(socket, 'open', { signal: AbortSignal.timeout(15000) });
     const report = await new Promise((resolve, reject) => {
