@@ -1,0 +1,24 @@
+name: Verify published Windows 0.4.2 installer
+on:
+  push:
+    branches: [codex/windows-042-install-check]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: windows-latest
+    timeout-minutes: 24
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '26'
+      - name: Verify same-version upgrade and desktop command execution
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $assets = Join-Path $env:RUNNER_TEMP 'dyw-release-assets'
+          gh release download v0.4.2 --repo $env:GITHUB_REPOSITORY --dir $assets --pattern 'dyworker-0.4.2-windows-x64-setup.exe' --pattern 'dyworker-0.4.2-windows-x64-setup-fix-d34332a1.exe'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node scripts/verify-published-windows-042.mjs $assets
