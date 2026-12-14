@@ -1042,3 +1042,111 @@ test('本地预检未通过（过期观察 / 无截图坐标点击）标记 pref
   assert.equal(reviewCalls, 0);
   assert.equal(modelCalls, 2);
 });
+
+test("桌面增量核对：保留编号、父级与完整预检；不同 run、窗口和显示范围不能共享基线", async t => {
+  const { runtime, fixture, call, calls } = harness("darwin");
+  t.after(() => runtime.stopAll());
+  const input = { app: "com.example.editor", include_screenshot: false, changes_only: true };
+  const tree = value => ['App=com.example.editor (pid 123)', 'Window: "Editor"', '0 standard window',
+    '\t1 group 菜单', ...Array.from({length: 40}, (_, i) => '\t\t' + (i+2) + ' button 无关内容'),
+    '\t42 group 结果', '\t\t43 button ' + value].join('\n');
+  fixture.snapshot = tree('旧记录');
+  const first = await call('get_app_state', input);
+  assert.match(first.result, /无关内容/);
+  fixture.snapshot = tree('打开详情');
+  const second = await call('get_app_state', input);
+  assert.match(second.result, /42 group 结果\s+43 button 打开详情/);
+  assert.doesNotMatch(second.result, /无关内容/);
+  assert.ok(second.result.length < first.result.length / 2);
+  const third = await call('get_app_state', input, { ...scope, runId:'other' });
+  assert.match(third.result, /无关内容/);
+  fixture.snapshot = tree('打开详情').replace('菜单', '已变化菜单');
+  const click = await call('click', { app: input.app, observation_id:idOf(second), element_index:'43' });
+  assert.equal(click.ok, false);
+  assert.ok(!calls.some(row => row.name === 'click'));
+  fixture.snapshot = tree('打开详情').replace('Editor', 'Other');
+  assert.match((await call('get_app_state', input)).result, /无关内容/);
+  assert.ok(!calls.some(row => 'changes_only' in row.args));
+});
+
+test("等待异步控件：只轮询文字、最多一张截图；超时、换窗和取消均不执行动作", async t => {
+  const { runtime, fixture, call, calls } = harness("darwin");
+  t.after(() => runtime.stopAll());
+  const input = { app: "com.example.editor", wait_for: "报告[完成]", timeout_ms: 1000 };
+  fixture.target = '准备中';
+  const ready = setTimeout(() => { fixture.target = '报告[完成]'; }, 50);
+  t.after(() => clearTimeout(ready));
+  const result = await call("get_app_state", input);
+  assert.ok(idOf(result), result.result);
+  assert.equal(calls.filter(row => row.args.include_screenshot).length, 1);
+  assert.ok(calls.filter(row => row.name === "get_app_state").length >= 3);
+  assert.ok(!calls.some(row => "wait_for" in row.args || "timeout_ms" in row.args));
+  const timeout = await call("get_app_state", { ...input, wait_for: ".*", timeout_ms: 100 });
+  assert.match(timeout.result, /超时/);
+  assert.equal(idOf(timeout), undefined);
+  const rejected = await call("click", { app:input.app, observation_id:idOf(result), element_index:"0" });
+  assert.equal(rejected.ok, false);
+  for (const bad of [{ wait_for: "" }, { timeout_ms: 9999 }, { controls_only: true }, { include_ax: false }]) {
+    assert.equal((await call("get_app_state", { ...input, ...bad })).ok, false);
+  }
+  fixture.target = '等待';
+  const swapped = setTimeout(() => { fixture.snapshot = 'App=com.example.editor (pid 124)\nWindow: "新窗口"\n0 button 报告[完成]'; }, 50);
+  t.after(() => clearTimeout(swapped));
+  assert.match((await call("get_app_state", input)).result, /已变化/);
+  const stop = new AbortController();
+  const cancel = setTimeout(() => stop.abort(), 20);
+  t.after(() => clearTimeout(cancel));
+  const aborted = await call("get_app_state", { ...input, wait_for: '永不出现' }, { ...scope, signal:stop.signal });
+  assert.equal(aborted.ok, false);
+  assert.ok(calls.every(row => ['list_apps','get_app_state'].includes(row.name)));
+});
+
+test("替我审批：长窗口中间的真实目标随复核上下文送审，普通导航一次通过；发送、钩子、拒绝不被复用", async t => {
+  const { runtime, fixture, calls, call } = harness("darwin");
+  t.after(() => runtime.stopAll());
+  const target = "com.example.editor";
+  fixture.snapshot = ['App=com.example.editor (pid 123)', 'Window: "办公系统"', '0 standard window',
+    ...Array.from({length: 1000}, (_, i) => i === 500 ? '\t501 group 档案浏览' :
+      i === 501 ? '\t\t502 button 查看目录' : i === 502 ? '\t\t503 button 发送邮件' :
+      '\t' + (i+1) + ' button 普通导航 xxxxxxxxxxxxxxxx')].join('\n');
+  const probe = await readReviewObservation({
+    name:prefix+'click', args:{ app:target, element_index:'502' }, availableNames:[prefix+'get_app_state'],
+    execute:async () => ({ok:true,result:fixture.snapshot}),
+  });
+  assert.ok(probe.text.length < 6001);
+  assert.match(probe.text,/档案浏览[\s\S]*查看目录/);
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'desktop-review-target-'));
+  t.after(() => fs.rm(root,{ recursive:true,force:true }));
+  let step = 0, asked = 0, reviewed = 0;
+  const reply = message => ({ ok:true, json:async () => ({ choices:[{ message }] }) });
+  const run = await runAgent({ workspacePath:root, approvalMode:'reviewer',
+    settings:{ endpoint:'http://mock.local/v1/chat/completions', model:'mock', apiKey:'test' },
+    conversation:[{ role:'user',content:'在办公系统查看目录，不能直接发送。' }],
+    extraTools:await runtime.definitions(),
+    onExtraTool:(name, args, context) => call(name.slice(prefix.length), args, { ...scope,...context }),
+    requestApproval:async () => { asked++; return false; },
+    fetchImpl:async (_url, options) => {
+      const body = JSON.parse(options.body);
+      if (String(body.messages[0]?.content).includes('安全审核助手')) {
+        reviewed++;
+        const evidence = JSON.stringify(body.messages.at(-1).content);
+        const allowed = reviewed === 1 && evidence.includes("本次复核的目标控件") && evidence.includes("502 button 查看目录");
+        return reply({role:'assistant',content:JSON.stringify({decision: allowed?'allow':'ask', reason:allowed?'当前任务内只读导航':'需要新增授权'})});
+      }
+      step++;
+      if (step > 4) return reply({role:'assistant',content:'已查看目录。'});
+      const read = step % 2 === 1;
+      const previous = [...body.messages].reverse().find(m => m.role === 'tool');
+      const args = read ? { app:target } :
+        {app:target, element_index:step === 2 ? '502':'503', observation_id:previous.content.match(/观察编号：([^\n]+)/)?.[1]};
+      return reply({role:'assistant',content:null,tool_calls:[{id:'desk'+step,type:'function',function:{
+        name:prefix+(read?'get_app_state':'click'),arguments:JSON.stringify(args)}}]});
+    }
+  });
+  assert.equal(reviewed, 2, JSON.stringify(run.executedMessages?.filter(m => m.role==='tool').map(m => m.content.slice(0,100))));
+  assert.equal(asked, 1);
+  assert.deepEqual(calls.filter(c => c.name === 'click').map(c => c.args.element_index), ['502']);
+  assert.equal(planTaskApproval({ name:prefix+'click', args:{app:target,element_index:'502'}, approvalMode:'reviewer',
+    hook:{action:'require_approval'} }), 'confirm');
+  assert.equal(planTaskApproval({ name:prefix+'click', args:{app:target,element_index:'502'}, approvalMode:'deny-changes' }), 'deny');
+});

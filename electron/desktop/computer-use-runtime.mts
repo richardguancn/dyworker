@@ -5,6 +5,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { COMPUTER_USE_TOOL_PREFIX, computerUseAction, computerUseKeyReceipt } from "../computer-use.mts";
 import { McpClient } from "../mcp.mts";
 import { notepadApp, notepadReplace, planNotepadReplace, replaceNotepadText } from "./notepad-replace.mts";
+import { desktopDiff, validateDesktopWait } from "./observation-tools.mts";
 import { validateDesktopClick } from "./click-parameters.mts";
 import { isNavigationClick, macControlEvidence, macObservationText, navigationObservation } from "./macos-observation.mts";
 import { createLinuxOcclusionChecker, verifyLinuxTargetRegion, type OcclusionVerdict } from "./linux-screen-check.mts";
@@ -122,6 +123,12 @@ function modelTool(tool, platform: string) {
     ? "list_apps 返回的正在运行的应用标识，如 com.apple.TextEdit。"
     : "list_apps 返回的目标应用的进程号 PID，使用数字字符串。" };
   if (action) properties.observation_id = observationProperty;
+  if (tool.name === "get_app_state") {
+    properties.wait_for = { type: "string", minLength: 1, maxLength: 180,
+      description: "等待控件树出现这段文字，适用于异步加载。只读取、不重复点击；命中后仍须核对目标及状态。" };
+    properties.timeout_ms = { type: "integer", minimum: 100, maximum: 5000, description: "等待文字的轮询预算，默认 2000 毫秒。" };
+    properties.changes_only = { type: "boolean", description: "只列出上次读取以来的变化和父级，保留原编号。无同窗口基线则返回完整状态。" };
+  }
   if (platform === "darwin" && tool.name === "get_app_state") {
     properties.controls_only = {
       type: "boolean",
@@ -173,6 +180,7 @@ export function createComputerUseRuntime(
       result: Pick<Awaited<ReturnType<McpClient["callTool"]>>, "text" | "images">,
       filled?: { snapshot: Awaited<ReturnType<typeof readBrowserForm>>, labels: string[] } },
     observedBrowsers: Set<string>,
+    lastVisible?: { scope: string; text: string },
     closing?: Promise<void>,
     activeInputOp?: boolean,
   };
@@ -309,6 +317,7 @@ export function createComputerUseRuntime(
       const invoke = (tool: string, input: object) => {
         signal?.throwIfAborted();
         if (current.closed) throw new Error("任务已停止。");
+        if (disposed || isScreenLocked()) throw new Error("桌面已锁定或任务已停止。");
         return current.client.callTool(tool, input, { signal });
       };
       const format = (result: Awaited<ReturnType<McpClient["callTool"]>>) =>
@@ -494,6 +503,9 @@ export function createComputerUseRuntime(
           });
           if (!running) return failure("请先打开目标应用，再读取界面。");
         }
+        const waitError = validateDesktopWait(args);
+        if (waitError) return failure(waitError);
+        if (name === sharedObservation && (args.wait_for != null || args.changes_only)) return failure("共享桌面不支持连续观察。");
         const formOnly = browserFormAvailable && args.form_only === true;
         const controlsOnly = isMac && !formOnly && args.controls_only === true;
         const textLimit = typeof args.text_limit === "string" && /^\d+$/.test(args.text_limit)
@@ -506,7 +518,36 @@ export function createComputerUseRuntime(
             ? false
             : (server.platform === "linux" ? name === sharedObservation : !formOnly && !controlsOnly && args.include_screenshot !== false),
         };
-        let result = await invoke("get_app_state", observationArgs);
+        // 轮询只读 AX，命中后至多截一次图。中途进程/窗口切换、锁屏、取消均停止；
+        // 超时不颁发可操作的 observation_id，也不重放之前的动作。
+        const needle = args.wait_for?.trim();
+        const deadline = Date.now() + (args.timeout_ms ?? 2000);
+        const pollArgs = needle ? { ...observationArgs, include_screenshot: false } : observationArgs;
+        let result = await invoke("get_app_state", pollArgs);
+        if (needle && !result.isError) {
+          const identity = (text: string) => text.split("\n", 2).join("\n");
+          const initial = identity(result.text);
+          const pid = pidOf(result.text);
+          if (!pid || (isMac ? !result.text.startsWith(`App=${app} (pid `) : pid !== app)) {
+            return failure("等待时无法确认目标进程，请重新读取窗口。");
+          }
+          const matches = (text: string) => formatObservationForModel(text).split("\n").slice(2)
+            .some(line => /^\s*\d+\s+(.+)$/.exec(line)?.[1].includes(needle));
+          for (let step = 0; !matches(result.text); step++) {
+            const remaining = deadline - Date.now();
+            if (remaining <= 0 || step >= 16) return failure("等待超时，未在当前控件树找到指定文字。请重新观察状态，不要盲目重试之前的操作。");
+            await delay(Math.min(remaining, 120 + Math.min(step, 4) * 60), undefined, { signal });
+            result = await invoke("get_app_state", pollArgs);
+            if (result.isError) return format(result);
+            if (identity(result.text) !== initial) return failure("等待时目标窗口或进程已变化，请重新观察。");
+          }
+          if (observationArgs.include_screenshot) {
+            result = await invoke("get_app_state", observationArgs);
+            if (result.isError) return format(result);
+            if (identity(result.text) !== initial || !matches(result.text)) return failure("截图时等待条件已失效，请重新观察。");
+          }
+          if (current.closed || signal?.aborted || disposed || isScreenLocked()) return failure("任务已停止或屏幕已锁定。");
+        }
         let form = formOnly ? await readBrowserForm(app, result, invoke) : undefined;
         let summary = form && browserFormObservation(form);
         if (formOnly) {
@@ -543,6 +584,10 @@ export function createComputerUseRuntime(
         const visible = summary || (controlsOnly
           ? navigationObservation(result.text)
           : formatObservationForModel(result.text, { hasImages, linuxNoControls: bareLinux && visionEnabled }));
+        const scope = JSON.stringify([name, observationArgs, controlsOnly, formOnly]);
+        const displayed = args.changes_only && current.lastVisible?.scope === scope
+          ? desktopDiff(current.lastVisible.text, visible) : visible;
+        current.lastVisible = { scope, text: visible };
         const noVisionLinuxNote = bareLinux && !visionEnabled
           ? "\n注意：当前模型不支持图片输入，且该窗口未暴露内部无障碍控件；请切换支持视觉的模型后重试。"
           : "";
@@ -550,7 +595,7 @@ export function createComputerUseRuntime(
         const hint = !controlsOnly && !summary && current.observedBrowsers.has(app) ? `${browserFormHint}\n` : "";
         return {
           ...format(result),
-          result: `观察编号：${id}\n${hint}${visible}${noVisionLinuxNote}`,
+          result: `观察编号：${id}\n${hint}${displayed}${noVisionLinuxNote}`,
           images: controlsOnly || formOnly || !visionEnabled ? [] : result.images,
         };
       }
