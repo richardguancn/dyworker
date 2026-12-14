@@ -1,12 +1,10 @@
 /* ---- Codex 风格右侧面板重构：+ 下拉菜单 / Git 审阅分栏 / 文件分栏 / 浏览器更多菜单 / 导入对话框 ---- */
 
-/* + 按钮的下拉菜单（对照 Codex 新标签页菜单）；+ 按钮本身在右侧 actions 里，
-   菜单锚定整个标签条（.tool-panel-tabs，position:relative）而不是按钮 */
+/* 右栏「+」菜单的基础样式；贴按钮及边缘避让由窗口布局负责。 */
 .tool-panel-add-menu {
   top: calc(100% - 2px);
   right: 8px;
   min-width: 210px;
-  /* 锚定 .tool-panel-tabs（panel 全宽），窄面板下也不允许超出面板边界 */
   max-width: calc(100% - 16px);
   padding: 6px;
 }
