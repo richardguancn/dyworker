@@ -155,9 +155,7 @@ export async function loadBundleScript(
 ): Promise<LoadedBundle> {
   if (preloadEcharts) await ensurePluginEcharts();
   const runtime = clientRuntime();
-  const before = new Set(runtime.loader.bundles_().map((bundle) => bundle.id));
-
-  await new Promise<void>((resolve, reject) => {
+  return new Promise<LoadedBundle>((resolve, reject) => {
     if (typeof document === "undefined") {
       reject(new Error("当前环境没有 document，无法用 <script> 加载插件 bundle"));
       return;
@@ -173,7 +171,9 @@ export async function loadBundleScript(
       clearTimeout(timer);
       script.remove();
       if ((globalThis as any).__DYW_BUNDLE_DEBUG) console.log(`[bundle] onload ${url}`);
-      resolve();
+      const registered = runtime.loader.fromScript(script);
+      if (!registered) reject(new Error("bundle 已加载但没有调用 __ModuleLoader__.load 注册（可能不是 DSH 客户端插件）"));
+      else resolve(registered);
     };
     script.onerror = (event: any) => {
       clearTimeout(timer);
@@ -184,13 +184,6 @@ export async function loadBundleScript(
     document.head.appendChild(script);
   });
 
-  const added = runtime.loader.bundles_().filter((bundle) => !before.has(bundle.id));
-  if ((globalThis as any).__DYW_BUNDLE_DEBUG) {
-    console.log(`[bundle] ${url} 新增注册 ${added.length} 个：${added.map((b) => b.id).join(",") || "（无）"}${added.map((b) => b.error).filter(Boolean).length ? ` 错误：${added.map((b) => b.error).filter(Boolean).join(" | ")}` : ""}`);
-  }
-  const last = added[added.length - 1];
-  if (!last) throw new Error("bundle 已加载但没有调用 __ModuleLoader__.load 注册（可能不是 DSH 客户端插件）");
-  return last;
 }
 
 /**

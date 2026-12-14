@@ -12,7 +12,7 @@ import { filterCatalog, isInstalled, isVisibleInstalledPlugin } from "./pluginCa
 import type {CatalogPlugin} from "./pluginCatalog";
 import {BUILTIN_PLUGIN_LABELS} from './pluginLabels';
 import { PluginDetailPage } from './PluginDetailPage';
-import { loadBundleScript, loadedBundle, clientRuntime } from "./pluginRuntime/index.ts";
+import { mountClientPlugin, unmountClientPlugin } from "./pluginRuntime/hotMount.ts";
 import { clientHost } from "./pluginRuntime/clientHostSingleton.ts";
 import { requestPluginPanels, PluginSlotView } from "./PluginSlotView";
 import type { PluginBundleRecord, PluginEntryRecord, PluginListResult } from "./types";
@@ -86,80 +86,30 @@ function DshPluginsPage({onCreate}:{onCreate:()=>void}) {
   }, [bridge]);
 
   useEffect(() => { void refresh();return ()=>{refreshGeneration.current++;}; }, [refresh]);
+  useEffect(() => bridge?.onPluginsUpdated?.(() => void refresh()), [bridge, refresh]);
   const [, updateSlots] = useState(0);
   useEffect(() => clientHost().subscribe(() => updateSlots(value => value + 1)), []);
 
-  /**
-   * 加载插件的客户端半边（实验）。
-   * 第 1 步只验证"能不能被加载器加载起来"——bundle 会执行并注册，但界面上还不会出现
-   * 它贡献的面板（那需要第 2 步把宿主已有的面板注册成 dsh-client-* 服务）。
-   */
+  // 手动重载与创造模式走同一条依赖、版本和挂载路径，避免并发双注册。
   const loadClientHalf = async (entry: PluginEntryRecord, bundle: PluginBundleRecord | undefined, options: { open?: boolean } = {}) => {
     const key = entry.id;
     if (loadingClients.current.has(key)) return;
     loadingClients.current.add(key);
     setClientRuns((current) => ({ ...current, [key]: { state: "loading", text: "正在加载客户端 bundle…" } }));
     try {
-      await clientHost().unload(entry.id);
-      clientRuntime().loader.invalidate(bundle?.name || entry.name || entry.id);
-      const info = await bridge!.pluginClientBundles(bundle?.name || entry.id);
-      if (!info?.ok) {
-        setClientRuns((current) => ({ ...current, [key]: { state: "error", text: info?.error || "没有可加载的客户端入口" } }));
-        return;
-      }
-      const primary = info.entries?.find((item) => item.primary) || info.entries?.[0];
-      if (!primary) {
-        setClientRuns((current) => ({ ...current, [key]: { state: "error", text: "没有可加载的客户端入口" } }));
-        return;
-      }
-      // 先按依赖顺序加载它声明的客户端模块（slots/locale/settings 这些服务由它们提供），
-      // 再加载插件本身——否则插件 inject 的服务还没人提供，apply 会静默降级
-      const moduleNotes: string[] = [];
-      for (const moduleRef of info.modules || []) {
-        try {
-          const loaded = loadedBundle(moduleRef.spec) || await loadBundleScript(moduleRef.url);
-          moduleNotes.push(`${moduleRef.spec}${loaded.error ? "（失败）" : ""}`);
-        } catch (error: any) {
-          moduleNotes.push(`${moduleRef.spec}（${String(error?.message || error).slice(0, 40)}）`);
-        }
-      }
-      // 可能已作为依赖模块加载过：按包名复用（同一个 bundle 加载两次应当幂等）
-      let record = loadedBundle(bundle?.name || entry.name || entry.id);
-      if (!record) {
-        try {
-          record = await loadBundleScript(primary.url);
-        } catch (error: any) {
-          record = loadedBundle(bundle?.name || entry.name || entry.id);
-          if (!record) {
-            setClientRuns((current) => ({ ...current, [key]: { state: "error", text: String(error?.message || error) } }));
-            return;
-          }
-        }
-      }
-      if (record.error) {
-        setClientRuns((current) => ({ ...current, [key]: { state: "error", text: `bundle 执行失败：${record.error}` } }));
-        return;
-      }
-      // 交给客户端插件宿主：它是 cordis 插件，由容器提供 slots/locale 等服务后 apply
-      const pluginRecord = await clientHost().load(record.exports, entry.id);
-      if (!pluginRecord.ok) {
-        setClientRuns((current) => ({ ...current, [key]: { state: "error", text: `插件 apply 失败：${pluginRecord.error}` } }));
-        return;
-      }
-      // 它登记进宿主插槽的界面贡献：右侧面板标签会被壳层接进已有工具面板
-      const panels = requestPluginPanels(entry.id, pluginRecord.slots, options);
-      const missing = record.missing.length ? `；缺模块 ${[...new Set(record.missing)].join("、")}` : "";
-      const slots = pluginRecord.slots.length ? `；登记插槽 ${pluginRecord.slots.join("、")}` : "；没有登记界面位置";
-      const pending = pluginRecord.missingCalls.length ? `；未实现调用 ${[...new Set(pluginRecord.missingCalls)].slice(0, 4).join("、")}` : "";
+      const result = await mountClientPlugin(entry.id, { bridge });
+      if (!result.ok) throw new Error(result.error || "未能加载插件界面");
+      const panels = requestPluginPanels(entry.id, result.slots, options);
+      const slots = result.slots.length ? `；登记插槽 ${result.slots.join("、")}` : "；没有登记界面位置";
       const opened = panels.length ? `；${options.open === false ? "已登记" : "已开"}右侧面板 ${panels.map((panel) => panel.label).join("、")}` : "";
-      const modules = moduleNotes.length ? `；客户端模块 ${moduleNotes.length} 个（${moduleNotes.slice(0, 3).join("、")}${moduleNotes.length > 3 ? "…" : ""}）` : "";
-      const missingModules = info.missingModules?.length ? `；模块未安装 ${info.missingModules.slice(0, 2).join("、")}` : "";
       setClientRuns((current) => ({
         ...current,
-        [key]: { state: "ok", text: `插件界面已加载：${record.id}${modules}${slots}${opened}${missingModules}${missing}${pending}` },
+        [key]: { state: "ok", text: `插件界面已加载：${result.name || bundle?.name || key}${slots}${opened}` },
       }));
     } catch (error: any) {
-      setClientRuns((current) => ({ ...current, [key]: { state: "error", text: String(error?.message || error) } }));
+      const text = String(error?.message || error);
+      setClientRuns((current) => ({ ...current, [key]: { state: "error", text } }));
+      return { ok: false, error: text };
     } finally {
       loadingClients.current.delete(key);
     }
@@ -171,9 +121,9 @@ function DshPluginsPage({onCreate}:{onCreate:()=>void}) {
     setNotice("");
     try {
       const result = await job();
+      await refresh();
       if (result && result.ok === false) setError(result.error || "操作失败");
       else setNotice(label);
-      await refresh();
     } catch (jobError: any) {
       setError(String(jobError?.message || jobError));
     } finally {
@@ -182,6 +132,23 @@ function DshPluginsPage({onCreate}:{onCreate:()=>void}) {
   }, [refresh]);
 
   const entries = data?.entries || [];
+  const reloadCatalog = async () => {
+    const result = await bridge!.reloadPlugins();
+    if (!result.ok) return result;
+    const next = (await bridge!.listPlugins()).entries;
+    const errors: string[] = [];
+    for (const old of entries) {
+      const row = next.find(item => item.id === old.id);
+      if (!row || row.disabled || (old.client && !row.client)) await unmountClientPlugin(old.id, old.name);
+    }
+    for (const row of next) {
+      if (row.disabled || !row.client || (row.builtin && entries.some(old => old.id === row.id && !old.disabled))) continue;
+      const sync = await mountClientPlugin(row.id, { bridge, openSlot: false });
+      if (!sync.ok) errors.push(`${row.id}：${sync.error || "界面同步失败"}`);
+    }
+    return errors.length ? { ok: false, error: errors.join("；") } : result;
+  };
+
   const bundleOf = useMemo(() => {
     const map = new Map<string, PluginBundleRecord>();
     for (const bundle of data?.bundles || []) map.set(bundle.name, bundle);
@@ -192,8 +159,7 @@ function DshPluginsPage({onCreate}:{onCreate:()=>void}) {
     if (!entry.disabled) {
       const result = await bridge!.disablePlugin(entry.id);
       // 停用同时把已经加载的界面半边收回来：否则它登记的标签/面板还挂在界面上
-      await clientHost().unload(entry.id);
-      clientRuntime().loader.invalidate(entry.name || entry.id);
+      if (result?.ok !== false) await unmountClientPlugin(entry.id, entry.name);
       return result;
     }
     const result = await bridge!.enablePlugin(entry.id);
@@ -202,7 +168,10 @@ function DshPluginsPage({onCreate}:{onCreate:()=>void}) {
     // 重新启用：把界面半边装回去（与开机自动加载同一条路径）
     // 内置插件在 profile 里没有 bundle 记录，所以这里不能要求 bundle 存在
     const bundle = bundleOf.get(entry.id) || bundleOf.get(entry.name);
-    if (entry.client || bundle?.client) await loadClientHalf(entry, bundle, { open: false });
+    if (entry.client || bundle?.client) {
+      const load = await loadClientHalf(entry, bundle, { open: false });
+      if (load?.ok === false) return load;
+    }
     return result;
   });
 
@@ -334,7 +303,7 @@ function DshPluginsPage({onCreate}:{onCreate:()=>void}) {
       } : undefined}
       onUninstall={() => { if (detailEntry) void run('已卸载', async () => {
         const result = await bridge!.uninstallPlugin(bundleOf.get(detailEntry.name)?.name || detailEntry.id);
-        if (result?.ok !== false) { await clientHost().unload(detailEntry.id); setDetailSelection(null); setEditing(null); }
+        if (result?.ok !== false) { await unmountClientPlugin(detailEntry.id, detailEntry.name); setDetailSelection(null); setEditing(null); }
         return result;
       }); }} onInstall={() => {
         const approved=detailCatalog||catalog.find(plugin=>plugin.packageName===detailEntry?.name);
@@ -512,7 +481,7 @@ function DshPluginsPage({onCreate}:{onCreate:()=>void}) {
                   {entry.builtin ? null : (
                     <button className="plugins-text-button danger" disabled={Boolean(busy)} onClick={() => run("已卸载", async () => {
                       const result=await bridge!.uninstallPlugin(bundle?.name||entry.id);
-                      if(result?.ok!==false)await clientHost().unload(entry.id);
+                      if(result?.ok!==false)await unmountClientPlugin(entry.id, entry.name);
                       return result;
                     })}>
                       <Trash2 size={13} /> {t("plugins.uninstall", "卸载")}
@@ -543,7 +512,7 @@ function DshPluginsPage({onCreate}:{onCreate:()=>void}) {
         {catalogMeta.publishedAt&&<span>{t("plugins.publishedAt", "清单发布于 ")}{new Date(catalogMeta.publishedAt).toLocaleDateString()}</span>}
         <details className="plugins-advanced"><summary>{t("plugins.advanced", "高级管理")}</summary><div>
           <span>{t("plugins.directory", "插件目录：")}{data?.status?.dir||'—'}</span>
-          <button className="plugins-text-button" onClick={()=>run('已重新载入清单',()=>bridge!.reloadPlugins())} disabled={Boolean(busy)}>{t("plugins.reloadCatalog", "重新载入清单")}</button>
+          <button className="plugins-text-button" onClick={()=>run('已重新载入清单',reloadCatalog)} disabled={Boolean(busy)}>{t("plugins.reloadCatalog", "重新载入清单")}</button>
         </div></details>
       </footer>
     </section>

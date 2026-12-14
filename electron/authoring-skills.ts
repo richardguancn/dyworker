@@ -90,7 +90,7 @@ ${pluginStarterSource}
 3. **\`client.js\`（classic script，禁 ESM \`import/export\` 与 JSX）**：
    - 使用 \`window.__ModuleLoader__.load({ id: "<包名>", factory(require) { ... } })\`，\`React.createElement\` 写界面，主题变量（\`var(--surface)\`/\`var(--card)\`/\`var(--border)\`/\`var(--ink)\`/\`var(--muted)\`）适配深浅色。
    - ECharts 用 \`const echarts = require("echarts");\`，在 \`useEffect\` 中 \`init\` + \`ResizeObserver\` + 清理 \`dispose()\`，\`backgroundColor: "transparent"\`。
-   - 插槽在 \`apply(ctx)\` 注册：\`ctx.effect(() => ctx.slots.inject("<插槽>", () => ctx.slots.register({ key: "main", label: "标题" }, Comp)))\`：
+   - 插槽在 \`apply(ctx)\` 注册：\`ctx.effect(() => ctx.slots.inject("<插槽>", () => ctx.slots.register({ name: "<插槽>", key: "main", label: "标题" }, Comp)))\`：
 \`\`\`js
 window.__ModuleLoader__.load({
   id: "my-tool-page",
@@ -102,7 +102,7 @@ window.__ModuleLoader__.load({
       inject: ["slots"],
       apply(ctx) {
         const Page = () => e("div", { style: { padding: 16, color: "var(--ink)" } }, "页面内容");
-        ctx.effect(() => ctx.slots.inject("workspace.page", () => ctx.slots.register({ key: "main", label: "我的看板" }, Page)));
+        ctx.effect(() => ctx.slots.inject("workspace.page", () => ctx.slots.register({ name: "workspace.page", key: "main", label: "我的看板" }, Page)));
       }
     };
   }
@@ -111,7 +111,7 @@ window.__ModuleLoader__.load({
 
 ## 4. 验证、热挂载安装与更新升级版本
 1. 先调 \`plugin_inspect\`（\`action: "check"\`, \`target: "<目录>"\`）检查清单、安全与语法；
-2. 新建插件通过后调 \`plugin_manage\`（\`action: "install"\`, \`target: "<目录>"\`, \`openSlot: true\` 或指定插槽）；在创造模式下受管目录的纯本地插件将自动安装并热挂载打开。若是工具插件，安装后须实际调用所注册工具核验返回结果；若是界面插件，确认插槽已挂载生效；
+2. 新建插件通过后调 \`plugin_manage\`（\`action: "install"\`, \`target: "<目录>"\`, \`openSlot: true\` 或指定插槽）；在创造模式下受管目录的纯本地插件将自动安装并热挂载打开。若是工具插件，安装后须实际调用所注册工具核验返回结果；若是界面插件，核对 clientSync.ok 及 clientSync.slots 中的目标插槽。若 hostApplied 为 true 但同步失败，不得宣称已完成；先修复客户端并用 reload 同步，不要重复 install/update 或要求重启；
 3. **更新/修改已有插件**：先调 \`plugin_inspect\`（\`action: "list"\` / \`detail\`）定位已有插件源码目录，修改时保留用户已调整的 \`dyworker.displayName\`、\`author\`、\`dyworker.icon\`、\`dyworker.iconColor\`；经 \`plugin_inspect(action="check")\` 通过后，调用 \`plugin_manage\`（\`action: "update"\`, \`target: "<目录或包名>"\`, \`versionBump: "patch"\` 或 \`"minor"\`, \`openSlot: true\`）**同步升级版本号**并热刷新生效，回复中写明新旧版本号；
 4. 用户明确要求“打包分享这个插件”时，可调 \`plugin_manage\`（\`action: "export"\`, \`target: "<包名或目录>"\`，默认 \`includeData: false\`；仅用户要求连带当前模板/数据一起分享时传 \`includeData: true\`）导出单文件 \`.dyplugin\` 分享包并告知完整文件位置。`,
   },

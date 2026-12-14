@@ -103,7 +103,7 @@ class OwnedClientSlots extends SlotRegistry {
   private readonly host: ClientPluginHost;
   constructor(ctx: Context, host: ClientPluginHost) { super(ctx); this.host = host; }
   has(name: string) { return this.host.availableSlots.has(String(name)); }
-  inject(name: string, factory: () => unknown) { if (!this.has(name)) return () => {}; const dispose = factory(); return typeof dispose === 'function' ? dispose : () => {}; }
+  inject(name: string, factory: () => unknown) { return this.host.injectSlot(name, factory, this.ctx.fiber); }
   register(meta: SlotMeta, component: unknown) {
     const dispose = this.host.registerOwnedSlot(meta, component, this.ctx.fiber);
     this.ctx.effect(() => dispose); return dispose;
@@ -1488,11 +1488,21 @@ export class ClientPluginHost {
   }
 
   /** slots.inject：只有当宿主提供该插槽时才执行注册回调 */
-  private injectSlot(name: string, factory: () => unknown) {
+  private readonly injectedSlots = new WeakMap<object, string>();
+  injectSlot(name: string, factory: () => unknown, fiber: object) {
     const slot = String(name || "");
     if (!this.availableSlots.has(slot)) return () => undefined;
-    const dispose = factory();
-    return typeof dispose === "function" ? (dispose as () => void) : () => undefined;
+    // 创造模式早期示例只传 { key, label }。继承同一 fiber 同步 inject 的槽名，
+    // 同时兼容 DSH 的显式 meta.name；嵌套或异常退出时还原，不能跨插件串槽。
+    const previous = this.injectedSlots.get(fiber);
+    this.injectedSlots.set(fiber, slot);
+    try {
+      const dispose = factory();
+      return typeof dispose === "function" ? (dispose as () => void) : () => undefined;
+    } finally {
+      if (previous) this.injectedSlots.set(fiber, previous);
+      else this.injectedSlots.delete(fiber);
+    }
   }
 
   /** slots.register：登记一个界面贡献 */
@@ -1528,7 +1538,8 @@ export class ClientPluginHost {
     if (!owner) throw new Error('无法确定插件界面的归属');
     if (caller?.uid != null && !this.owners.has(caller.uid)) this.owners.set(caller.uid, owner);
     const previous = this.activePluginId; this.activePluginId = owner;
-    try { return this.registerSlot(meta, component); } finally { this.activePluginId = previous; }
+    const name = meta?.name || this.injectedSlots.get(caller);
+    try { return this.registerSlot(name ? { ...meta, name } : meta, component); } finally { this.activePluginId = previous; }
   }
 
   /** locale.register：兼容 register(ns, {zh,en}) 与 register(ns, 语言, 词表) 两种形态 */
@@ -1621,6 +1632,11 @@ export class ClientPluginHost {
         // fiber 已经停了：继续收贡献
       }
     }
+    // 不让迭代过的 fiber/闭包一直留到退出应用才释放。
+    for (const fiber of fibers) {
+      const index = this.fibers.indexOf(fiber);
+      if (index >= 0) this.fibers.splice(index, 1);
+    }
     this.fibersById.delete(key);
     for (const [sourceKey, registration] of this.inputSources) if (registration.owner === key) {
       this.cancelInputSource(registration.source); this.inputSources.delete(sourceKey);
@@ -1636,8 +1652,9 @@ export class ClientPluginHost {
       if (kept.length) this.contributions.set(slot, kept);
       else this.contributions.delete(slot);
     }
-    const recordIndex = this.records.findIndex((item) => item.id === key);
-    if (recordIndex >= 0) this.records.splice(recordIndex, 1);
+    for (let i = this.records.length - 1; i >= 0; i--) {
+      if (this.records[i].id === key) this.records.splice(i, 1);
+    }
     if (removed || fibers.length) this.notify();
     await this.dshSettings.refresh();
     return removed > 0 || fibers.length > 0;

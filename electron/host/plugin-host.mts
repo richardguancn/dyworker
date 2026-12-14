@@ -478,7 +478,7 @@ export class PluginHostService extends Service {
   }
 
   /** 按当前合成结果更新条目；未改变的插件继续运行。 */
-  async reload() {
+  async reload(replacement?: { name: string; patches?: any[] }) {
     // 重读用户层：手工改过 dyworker.yml 之后 reload 必须能看到改动
     const read = await this.readBaseRows();
     if (!read.ok) return read;
@@ -489,7 +489,9 @@ export class PluginHostService extends Service {
       await this.describeRow(row.name);
       try {
         const signature = await this.activationSignature(row);
-        if (this.activated.get(row.id) === signature) continue;
+        // 入口相同也可能只改了间接 import。事务已经换了模块代次，只重建本次替换的条目。
+        const replaced = replacement && (includesModule([row], replacement.name) || resolveOwnsId(replacement, row.id));
+        if (!replaced && this.activated.get(row.id) === signature) continue;
         await this.deactivate(row.id);
         await this.activate(row, true);
         this.failures.delete(row.id);
@@ -561,7 +563,7 @@ export class PluginHostService extends Service {
       await setProfileVersionExemption(this.dir, `${manifest.name}@${manifest.version}`, DSH_VERSION, true, true);
     if (existing >= 0) this.bundles[existing] = record;
     else this.bundles.push(record);
-    await this.reload();
+    await this.reload(existing >= 0 ? record : undefined);
     await this.persistBundles();
     const failed = this.rows.filter((row) => (row.name === name || resolveOwnsId(record, row.id))
       && this.failures.has(row.id)).map((row) => row.id);
@@ -583,6 +585,7 @@ export class PluginHostService extends Service {
 
   /** 卸载插件包：撤掉它的 patch，重建条目 */
   async uninstall({ spec }: any = {}) {
+    if (this.ctx.tools?.executing) return { ok: false, stage: "busy", error: "插件工具正在执行，请稍后卸载" };
     const name = String(spec || "").trim();
     const row = this.rows.find(item => item.id === name || item.name === name);
     if (row?.builtin) return { ok: false, name, error: '内置插件可停用，不能卸载' };
@@ -989,7 +992,11 @@ export class PluginHostService extends Service {
     return entry.file;
   }
 
-  clientRevision(file: string) { const stat = statSync(file); return `${stat.mtimeMs}-${stat.size}`; }
+  clientRevision(file: string) {
+    // 文件大小、保留的 mtime 均可能相同（连续保存、覆盖安装）；文件替换和原位写入也要换代。
+    const stat = statSync(file, { bigint: true });
+    return `${stat.ino}-${stat.ctimeNs}-${stat.mtimeNs}-${stat.size}`;
+  }
   async clientResourceFile(owner: string, fileName: string, revision?: string) {
     if (fileName !== "client.js" && !/^client\.[A-Za-z0-9][A-Za-z0-9._-]*\.js$/.test(fileName)) throw new Error("插件资源名不合法");
     const row = this.rows.find(item => item.name === owner || item.id === owner);
@@ -1333,6 +1340,7 @@ export class PluginHostService extends Service {
   }
 
   async setEnabled(target, enabled) {
+    if (!enabled && this.ctx.tools?.executing) return { ok: false, stage: "busy", error: "插件工具正在执行，请稍后停用" };
     const ids = this.resolveTargetIds(target);
     if (!ids.length) return { ok: false, id: target, error: this.targetError(target) };
     if (enabled) {

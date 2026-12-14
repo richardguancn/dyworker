@@ -1142,13 +1142,13 @@ async function mcpExtraTools(...args: Parameters<typeof mcpRuntime.mcpExtraTools
 
 // ---- 浏览器协作与插件创作工具（可见窗口，操作可审计） ----
 
-const pendingPluginSyncs = new Map<string, (result: any) => void>();
+const pendingPluginSyncs = new Map<string, { sender: any; resolve: (result: any) => void }>();
 ipcMain.on("plugins:sync-reply", (_event, payload) => {
   const requestId = String(payload?.requestId || "");
-  const resolve = pendingPluginSyncs.get(requestId);
-  if (!resolve) return;
+  const pending = pendingPluginSyncs.get(requestId);
+  if (!pending || pending.sender !== _event.sender) return;
   pendingPluginSyncs.delete(requestId);
-  resolve(payload);
+  pending.resolve(payload);
 });
 
 function resolvePluginSyncTarget(preferredRenderer?: any) {
@@ -1165,12 +1165,18 @@ function requestRendererPluginSync(preferredRenderer: any, req: any) {
     const timer = setTimeout(() => {
       pendingPluginSyncs.delete(requestId);
       resolve({ ok: false, timeout: true });
-    }, 8000);
-    pendingPluginSyncs.set(requestId, (result) => {
+    }, 25000);
+    pendingPluginSyncs.set(requestId, { sender: target, resolve(result) {
       clearTimeout(timer);
       resolve(result);
-    });
-    target.send("plugins:sync-request", { requestId, ...req });
+    } });
+    try {
+      target.send("plugins:sync-request", { requestId, ...req });
+    } catch (error: any) {
+      clearTimeout(timer);
+      pendingPluginSyncs.delete(requestId);
+      resolve({ ok: false, error: String(error?.message || error) });
+    }
   });
 }
 
@@ -1289,14 +1295,16 @@ function createExtraToolRouter(settings, workspacePath, { signal, renderer, sess
       return taskBrowser.handle(name, args, { allowExternalPath: context.allowExternalPath });
     }
     // 插件工具：经 ctx.tools 派发（内部做风险闸门与审计留痕）
-    if (ctx.tools.owns(name)) {
-      const executed = await ctx.tools.execute(name, args, { sessionId, runId, source: "agent", signal, workspacePath });
+    if (name.startsWith("plugin__") || ctx.tools.owns(name)) {
+      const executed = await ctx.tools.execute(name, args, { sessionId, runId, source: "agent", signal, workspacePath,
+        expectedRevision: context.pluginRevision });
       if (!executed.ok) throw new Error(executed.error || "插件工具执行失败");
       return pluginToolResult(executed.result);
     }
     const toolSignal = AbortSignal.any([desktopLifetime.signal, ...[desktopRun.signal, context.signal].filter(Boolean)]);
     return callMcpTool(settings, name, args, { ...desktopRun, signal: toolSignal, review: context.review === true, reviewAction: context.reviewAction, interfaceImagesSupported: context.interfaceImagesSupported });
   };
+  route.pluginTools = () => ({ revision: ctx.tools.revision, definitions: ctx.tools.definitions() });
   route.setExecutionContext = (context) => { desktopRun = context; };
   route.hasPendingHumanHandoff = () => backgroundBrowserHandoffs.owns(taskBrowser.background);
   route.setExecutionResult = result => { taskBrowser.executionResult = result; };
@@ -2378,7 +2386,11 @@ app.whenReady().then(async () => {
           ? ctx.plugins.clientModuleFile(target, index)
           : null;
       if (!file) return notFound(`未知的插件协议主机：${kind}`);
+      const revision = url.searchParams.get("rev");
+      const changed = () => revision && revision !== "initial" && revision !== ctx.plugins.clientRevision(file);
+      if (changed()) return notFound("插件资源版本已变化，请重新加载");
       const source = await fs.readFile(file, "utf8");
+      if (changed()) return notFound("插件资源版本已变化，请重新加载");
       return new Response(source, {
         headers: { "content-type": "text/javascript; charset=utf-8", "cache-control": "no-store" },
       });

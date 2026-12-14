@@ -754,6 +754,15 @@ export async function executePluginInspect(
   return { ok: false, error: `未知的 plugin_inspect action：${action}` };
 }
 
+// 只有宿主事务和渲染端同步都成功才能向创造模式报告“已生效”。
+// 不回滚已经提交的事务或重复安装；reload 允许在修复客户端后不升版本地重试。
+function syncOutcome(clientSync: any) {
+  if (!clientSync || clientSync.ok === true) return { clientSync: clientSync ?? null };
+  const reason = clientSync.error || (clientSync.timeout ? "同步超时" : "未收到界面确认");
+  return { ok: false, hostApplied: true, clientSync,
+    error: `宿主变更已生效，但插件界面同步失败：${reason}。请刷新插件清单，仍启用的本地插件可用 reload 重试。` };
+}
+
 export async function executePluginManage(
   ctx: any,
   args: any = {},
@@ -810,7 +819,7 @@ export async function executePluginManage(
       sourceDir: resolvedDir,
       active: Boolean(entry?.active ?? true),
       error: entry?.error || undefined,
-      clientSync: clientSync ?? null,
+      ...syncOutcome(clientSync),
     };
   }
 
@@ -917,7 +926,7 @@ export async function executePluginManage(
       sourceDir: resolvedDir || rawLocalSource || undefined,
       active: Boolean(latestEntry?.active),
       error: latestEntry?.error || undefined,
-      clientSync: clientSync ?? null,
+      ...syncOutcome(clientSync),
     };
   }
 
@@ -940,7 +949,7 @@ export async function executePluginManage(
       pluginId: matched.id,
       pkgName: matched.name,
       disabled: !enabled,
-      clientSync: clientSync ?? null,
+      ...syncOutcome(clientSync),
     };
   }
 
@@ -956,6 +965,9 @@ export async function executePluginManage(
       || (options.managedRoot ? await pathExistsDir(path.join(options.managedRoot, pkgName)) : null)
       || "";
 
+    // 未提交的卸载不可先关掉用户正在看的页面。保留托管源码以便恢复。
+    const uninstalled = await plugins.uninstall({ spec: pkgName || target });
+    if (!uninstalled?.ok) return { ok: false, error: uninstalled?.error || "卸载插件失败" };
     const clientSync = await options.syncClientPlugin?.({
       action: "uninstall",
       pluginId,
@@ -963,11 +975,6 @@ export async function executePluginManage(
       openSlot: false,
     }).catch((error: any) => ({ ok: false, error: String(error?.message || error) }));
 
-    // Uninstall 仅卸载运行态条目，不删除 managedRoot 或工作区中的源码目录（支持卡片“撤销→恢复”秒级重装）。
-    const uninstalled = await plugins.uninstall({ spec: pkgName || target });
-    if (!uninstalled?.ok) {
-      return { ok: false, error: uninstalled?.error || "卸载插件失败" };
-    }
     options.notifyPluginsUpdated?.();
     return {
       ok: true,
@@ -975,7 +982,7 @@ export async function executePluginManage(
       pluginId,
       pkgName,
       preservedSourceDir: preservedLocalDir || undefined,
-      clientSync: clientSync ?? null,
+      ...syncOutcome(clientSync),
     };
   }
 
@@ -1223,15 +1230,17 @@ export async function startCardPluginCreation(deps: CardCreationDeps, payload: a
       }
       entry = findPluginEntry(deps.ctx, pkgName);
     } else if (deps.syncClientPlugin) {
-      await deps.syncClientPlugin({
+      const clientSync = await deps.syncClientPlugin({
         action: "install",
         pluginId: String(entry.id || pkgName),
         pkgName,
         openSlot: ["sidebar.right.pane.tab", "workspace.page", "conversation.view"].includes(chosenSlot)
           ? chosenSlot
           : true,
-      }).catch(() => null);
+      }).catch((error: any) => ({ ok: false, error: String(error?.message || error) }));
       deps.notifyPluginsUpdated?.();
+      const outcome = syncOutcome(clientSync);
+      if (outcome.ok === false) return { ...outcome, pluginId: String(entry.id || pkgName), pluginDir };
     }
 
     const slot = ["sidebar.right.pane.tab", "workspace.page", "conversation.view"].includes(chosenSlot)
