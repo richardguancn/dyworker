@@ -1,0 +1,158 @@
+.review-files-pane {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+  padding: 8px 4px 0;
+  color: var(--review-fg);
+  font-size: calc(13.5px * var(--font-ui-scale, 1));
+  line-height: 1.4;
+  container-type: inline-size;
+}
+
+.review-file-filter {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 5px;
+  min-height: 28px;
+  margin: 0 4px 2px;
+  padding: 0 6px 0 12px;
+  border: 1px solid color-mix(in srgb, var(--review-fg) 12%, transparent);
+  border-radius: 999px;
+  color: var(--review-muted);
+}
+
+.review-file-filter:focus-within {
+  border-color: var(--review-blue);
+}
+
+.review-file-filter .review-filter-input {
+  flex: 1;
+  min-width: 0;
+  padding: 3px 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--review-fg);
+}
+
+.review-filter-input::placeholder {
+  color: var(--review-muted);
+}
+
+.review-file-filter button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  cursor: pointer;
+}
+
+.review-tree-groups {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: auto;
+  scrollbar-width: thin;
+}
+
+.review-tree-section {
+  display: flex;
+  flex-direction: column;
+  min-height: 28px;
+}
+
+/* 两组独立滚动，折叠任意一组时把空间还给另一组。 */
+.review-tree-section:first-child:has(+ .review-tree-section > .review-tree) {
+  max-height: round(down, 60%, 28px);
+  flex-shrink: 0;
+}
+
+.review-tree-section + .review-tree-section {
+  border-top: 1px solid var(--review-line);
+}
+
+.review-tree {
+  min-height: 0;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+
+.review-tree-row {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 6px;
+  width: 100%;
+  min-height: 28px;
+  padding: 3px 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font-size: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.review-tree-row > svg {
+  flex: none;
+}
+
+.review-tree-row:not(.file) > svg {
+  color: var(--review-muted);
+}
+
+.review-tree-row:focus-visible {
+  outline-offset: -2px;
+}
+
+.review-tree-row:hover,
+.review-file-filter button:hover {
+  background: var(--review-hover);
+}
+
+.review-tree-row.changed,
+.review-tree-more {
+  color: var(--review-blue);
+}
+
+.review-tree-row.file.active {
+  background: var(--review-selected);
+}
+
+.review-tree-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.review-tree-row .review-stats {
+  font-size: calc(12px * var(--font-ui-scale, 1));
+}
+
+.review-tree-empty {
+  margin: 4px 0 8px 24px;
+  font-size: calc(12px * var(--font-ui-scale, 1));
+  color: var(--review-muted);
+}
+
+@container (max-width: 213px) {
+  .review-tree-row.file {
+    gap: 4px;
+  }
+
+  .review-tree-row.file .review-status-icon {
+    display: none;
+  }
+}

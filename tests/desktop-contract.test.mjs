@@ -626,7 +626,7 @@ test("审阅面板按 Git 基线逐文件展示 diff（Codex 风格）", () => {
   assert.match(app, /onToggleCollapse/);
   // 会话里的「查看更改」在右侧审阅窗口打开这条消息的改动（对照 Codex）
   assert.match(app, /查看更改/);
-  assert.match(app, /setReviewFocusChanges\(changes\)/);
+  assert.match(app, /openReview\(changes:[^{]*\{\s*requestReviewFocus\(changes\);\s*setRightPanelOpen\(true\);\s*openToolPanelTab\("review"\)/);
   assert.match(app, /fallbackChanges=\{reviewFocusChanges \|\| reviewChanges\}/);
 });
 

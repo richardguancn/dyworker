@@ -4,6 +4,15 @@ import type { Attachment, GitReviewFile, WorkspaceEntry } from "../types";
 
 export const WORKSPACE_FILE_DRAG_TYPE = "application/x-dyworker-workspace-file";
 
+// 会话记录既可能含工作区相对路径，也可能直接记录了跨工作区文件的完整路径。
+export function resolveReviewPath(path: string, workspacePath: string): string {
+  if (!path) return "";
+  if (/^(?:[a-z]:[\\/]|[\\/])/i.test(path)) return path;
+  if (!workspacePath) return "";
+  const separator = workspacePath.includes("\\") ? "\\" : "/";
+  return workspacePath.replace(/[\\/]+$/, "") + separator + path.replace(/[\\/]/g, separator);
+}
+
 export function isMarkdownFile(filePath: string) {
   return /\.(?:md|markdown)$/i.test(filePath);
 }
@@ -164,16 +173,17 @@ export function filterAtMentionTargets(targets: WorkspaceTarget[], rawQuery: str
   return matched.slice(0, limit).map((row) => row.item);
 }
 
-// 按名称筛选文件树:保留命中项的祖先目录链
-export function filterWorkspaceEntries(entries: WorkspaceEntry[], query: string): WorkspaceEntry[] {
-  const keyword = query.trim().toLowerCase();
+// 默认按名称筛选。审阅面板还匹配工作区内的相对路径，不让工作区名称命中所有文件。
+export function filterWorkspaceEntries(entries: WorkspaceEntry[], query: string, matchPath = false): WorkspaceEntry[] {
+  const keyword = (matchPath ? query.replace(/\\/g, "/") : query).trim().toLowerCase();
   if (!keyword) return entries;
-  const walk = (list: WorkspaceEntry[]): WorkspaceEntry[] => {
+  const walk = (list: WorkspaceEntry[], prefix: string): WorkspaceEntry[] => {
     const filtered: WorkspaceEntry[] = [];
     for (const entry of list) {
-      const matches = entry.name.toLowerCase().includes(keyword);
+      const path = prefix + entry.name;
+      const matches = path.toLowerCase().includes(keyword);
       if (entry.kind === "directory") {
-        const children = entry.children?.length ? walk(entry.children) : [];
+        const children = entry.children?.length ? walk(entry.children, matchPath ? path + "/" : "") : [];
         if (matches || children.length) filtered.push({ ...entry, children });
       } else if (matches) {
         filtered.push(entry);
@@ -181,7 +191,7 @@ export function filterWorkspaceEntries(entries: WorkspaceEntry[], query: string)
     }
     return filtered;
   };
-  return walk(entries);
+  return walk(entries, "");
 }
 
 // 按展开后的显示顺序取前 count 行，保留目录层级和已完整展示的分支对象。
@@ -205,32 +215,52 @@ export function takeWorkspaceEntries(entries: WorkspaceEntry[], count: number) {
 }
 
 export type ReviewDiffRow =
-  | { type: "add" | "del" | "ctx"; oldNo?: number; newNo?: number; text: string }
+  | { type: "add"; newNo: number; text: string }
+  | { type: "del"; oldNo: number; text: string }
+  | { type: "ctx"; oldNo: number; newNo: number; text: string }
+  | { type: "edit"; number: number }
+  | { type: "truncated" }
   | { type: "gap"; count: number };
 
-// 解析 unified diff:带行号输出,hunk 之间插入"N unmodified lines"折叠条(对照 Codex 审阅视图)
+// Git 返回单次对比，会话会把同一文件的多次编辑拼接起来。按区块的行数
+// 识别下一段文件头，避免把正文中以 --- / +++ 开头的变更误判为文件头。
 export function parseReviewDiff(diff: string): ReviewDiffRow[] {
   const rows: ReviewDiffRow[] = [];
-  const hunkPattern = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/;
-  let oldNo = 0;
-  let newNo = 0;
-  let inHunk = false;
-  for (const line of diff.split("\n")) {
+  const hunkPattern = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
+  let oldNo = 1;
+  let newNo = 1;
+  let oldEnd = 1;
+  let newEnd = 1;
+  let edit = 1;
+  for (const line of diff.split(/\r?\n/)) {
     const hunk = hunkPattern.exec(line);
     if (hunk) {
-      const nextOld = Number(hunk[1]);
-      if (inHunk) {
-        const gap = nextOld - oldNo;
-        if (gap > 0) rows.push({ type: "gap", count: gap });
-      } else if (nextOld > 1) {
-        rows.push({ type: "gap", count: nextOld - 1 });
-      }
+      // 长度为 0 时起点是改动前一行；省略长度则表示 1 行。
+      const oldCount = Number(hunk[2] ?? 1);
+      const newCount = Number(hunk[4] ?? 1);
+      const nextOld = Number(hunk[1]) + (oldCount ? 0 : 1);
+      const nextNew = Number(hunk[3]) + (newCount ? 0 : 1);
+      const gap = oldCount ? nextOld - oldNo : nextNew - newNo;
+      if (gap > 0) rows.push({ type: "gap", count: gap });
       oldNo = nextOld;
-      newNo = Number(hunk[2]);
-      inHunk = true;
+      newNo = nextNew;
+      oldEnd = oldNo + oldCount;
+      newEnd = newNo + newCount;
       continue;
     }
-    if (!inHunk || line.startsWith("\\")) continue;
+    if (line === "…（内容过长，已截断）") {
+      rows.push({ type: "truncated" });
+      oldEnd = oldNo;
+      newEnd = newNo;
+      continue;
+    }
+    if (oldNo >= oldEnd && newNo >= newEnd) {
+      if (line.startsWith("--- ") && rows.length) {
+        rows.push({ type: "edit", number: ++edit });
+        oldNo = newNo = oldEnd = newEnd = 1;
+      }
+      continue;
+    }
     const marker = line[0];
     const text = line.slice(1);
     if (marker === "+") rows.push({ type: "add", newNo: newNo++, text });
@@ -243,16 +273,26 @@ export function parseReviewDiff(diff: string): ReviewDiffRow[] {
 export type ReviewTreeDir = { name: string; path: string; dirs: ReviewTreeDir[]; files: GitReviewFile[] };
 
 // 把扁平的文件路径列表组装成目录树（对照 Codex 审阅页右侧的分组文件列表）
-export function buildReviewTree(files: GitReviewFile[]): ReviewTreeDir {
+export function buildReviewTree(files: GitReviewFile[], workspacePath = ""): ReviewTreeDir {
   const root: ReviewTreeDir = { name: "", path: "", dirs: [], files: [] };
+  const directories = new Map<string, ReviewTreeDir>();
+  const prefix = workspacePath.replace(/\\/g, "/").replace(/\/+$/, "") + "/";
+  const windows = /^(?:[a-z]:\/|\/\/)/i.test(prefix);
   for (const file of files) {
-    const segments = file.path.split("/");
+    // 保留文件的原始路径供跳转，只有目录展示使用相对路径。工作区外的路径保留根标记。
+    let path = file.path.replace(/\\/g, "/").replace(/^\.\//, "");
+    if (workspacePath && (windows ? path.toLowerCase().startsWith(prefix.toLowerCase()) : path.startsWith(prefix))) {
+      path = path.slice(prefix.length);
+    }
+    const segments = path.split("/").filter(Boolean);
+    if (segments.length > 1 && path.startsWith("/")) segments[0] = (path.startsWith("//") ? "//" : "/") + segments[0];
     let node = root;
     for (let index = 0; index < segments.length - 1; index++) {
-      const dirPath = segments.slice(0, index + 1).join("/");
-      let next = node.dirs.find((dir) => dir.path === dirPath);
+      const dirPath = node.path ? `${node.path}/${segments[index]}` : segments[index];
+      let next = directories.get(dirPath);
       if (!next) {
         next = { name: segments[index], path: dirPath, dirs: [], files: [] };
+        directories.set(dirPath, next);
         node.dirs.push(next);
       }
       node = next;

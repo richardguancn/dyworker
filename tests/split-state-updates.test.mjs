@@ -122,3 +122,28 @@ test('数字同值判断保留 Object.is 语义：NaN 相同，正负零不同',
     store.setState(before, true);
   }
 });
+
+test('重复点击同一审阅入口会重置面板，普通同值更新和清理不会', () => {
+  const store = stores.find(([name]) => name === 'view')[1];
+  const before = store.getState();
+  const {requestReviewFocus, setReviewFocusChanges, reviewRequestId} = before;
+  const changes = [{path: 'src/example.ts', added: 4, removed: 2}];
+  const notifications = [];
+  const off = store.subscribe(state => notifications.push([state.reviewFocusChanges, state.reviewRequestId]));
+  try {
+    requestReviewFocus(changes);
+    setReviewFocusChanges(changes);
+    setReviewFocusChanges(previous => previous);
+    requestReviewFocus(changes);
+    setReviewFocusChanges(null);
+    setReviewFocusChanges(null);
+    requestReviewFocus(null);
+    assert.deepEqual(notifications, [
+      [changes, reviewRequestId + 1], [changes, reviewRequestId + 2],
+      [null, reviewRequestId + 2], [null, reviewRequestId + 3],
+    ]);
+  } finally {
+    off();
+    store.setState(before, true);
+  }
+});

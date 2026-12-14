@@ -398,7 +398,7 @@ export function AnnotationEditorCard({
           {voiceState === "transcribing" ? <LoaderCircle size={15} className="spin" /> : <Mic size={15} />}
         </button>
         <button type="button" className="annotation-editor-cancel" onClick={onClose}>{t("common.cancel", "取消")}</button>
-        <button type="button" className="annotation-editor-save" onClick={() => onSave(comment.trim())}>{t("common.save", "保存")}</button>
+        <button type="button" className="annotation-editor-save" onClick={() => onSave(comment.trim())}>{t("selection.saveComment", "保存评论")}</button>
       </div>
     </div>
   );

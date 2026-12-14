@@ -261,17 +261,24 @@ export function AppDialogs({ browserActiveDownloadCount, activeToolPanelTab, com
       )}{annotationEditor && (
         <AnnotationEditorCard
           editor={annotationEditor}
-          annotation={annotations.find((item) => item.id === annotationEditor.id) ?? null}
+          annotation={annotationEditor.draft ?? annotations.find((item) => item.id === annotationEditor.id) ?? null}
           voiceState={voiceState}
           onVoiceStart={() => {
             voiceTargetRef.current = (text: string) => {
+              if (annotationEditor.draft) {
+                setAnnotationEditor(current => current?.id === annotationEditor.id && current.draft
+                  ? { ...current, draft: { ...current.draft, comment: [current.draft.comment, text].filter(Boolean).join("\n") } } : current);
+                return;
+              }
               setAnnotations((current) => current.map((item) => item.id === annotationEditor.id ? { ...item, comment: item.comment ? `${item.comment}\n${text}` : text } : item));
             };
             void toggleVoiceInput();
           }}
           onClose={() => setAnnotationEditor(null)}
           onSave={(comment) => {
-            setAnnotations((current) => current.map((item) => item.id === annotationEditor.id ? { ...item, comment } : item));
+            const draft = annotationEditor.draft;
+            setAnnotations(current => draft ? [...current, { ...draft, comment }]
+              : current.map(item => item.id === annotationEditor.id ? { ...item, comment } : item));
             setAnnotationEditor(null);
           }}
           onDelete={() => {

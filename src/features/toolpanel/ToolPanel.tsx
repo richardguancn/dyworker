@@ -3,8 +3,8 @@
 // 机械搬运，不改类名/文案/aria；App 内部逻辑（focusToolPanelTab、closeToolPanelTab、
 // scrollToolPanelTabStrip、openToolPanelTab、浏览器工具函数、各种 useState/useEffect 等）
 // 仍留在 App.tsx，这里只通过 props 接收状态与回调。
-import { AlertTriangle, ArrowUpRight, Check, ChevronLeft, ChevronRight, FileDiff, FileText, FolderOpen, Globe, History, KeyRound, MessageSquarePlus, MonitorSmartphone, MoreVertical, Plus, RefreshCw, Search, SquarePlus, X } from "lucide-react";
-import { createElement, lazy, Suspense, useEffect, useRef, useState } from "react";
+import { AlertTriangle, ArrowUpRight, Check, ChevronLeft, ChevronRight, Diff, FileText, FolderOpen, Globe, History, KeyRound, Maximize2, Minimize2, MessageSquarePlus, MonitorSmartphone, MoreVertical, Plus, RefreshCw, Search, X } from "lucide-react";
+import { Activity, createElement, lazy, Suspense, useEffect, useRef, useState } from "react";
 import type { Dispatch, PointerEvent as ReactPointerEvent, ReactNode, RefObject, SetStateAction } from "react";
 import { t } from "../../i18n";
 import { PanelRightIcon } from "../../app/icons";
@@ -15,7 +15,8 @@ import { FilePreviewPanel } from "../../FilePreviewPanel";
 import { SideChatPanel } from "../sessions/SideChatPanel";
 import { BackgroundTasksPanel } from "../../BackgroundTasksPanel";
 import { GitReviewPanel } from "../review/GitReviewPanel";
-import { ReviewPanel } from "../review/ReviewPanels";
+import { useViewStore } from "../../state/viewStore";
+import { reviewFileRoot } from "../review/reviewModel";
 import { BROWSER_START_LINKS, type BrowserWebviewElement } from "../browser/browserUtils";
 import { BrowserViewportBar } from "../browser/BrowserViewportBar";
 import {
@@ -151,6 +152,20 @@ export function ToolPanel(props: ToolPanelProps) {
     choosePreviewFile, openFilePreview, insertFileToken, refreshWorkspace, openToolPanelTab, shortcutLabel,
   } = props;
 
+  const reviewMode = activeToolPanelKind === "review" && !menuPageShown;
+  const reviewRequestId = useViewStore(s => s.reviewRequestId);
+  const reviewWorkspace = activeSession?.workspacePath || workspacePath;
+  const [reviewExpanded, setReviewExpanded] = useState(false);
+  useEffect(() => { if (!reviewMode || !rightPanelOpen) setReviewExpanded(false); }, [reviewMode, rightPanelOpen]);
+  const openReviewedFile = async (path: string) => {
+    if (reviewWorkspace && reviewFileRoot(path, reviewWorkspace, [reviewWorkspace])) return openFilePreview(path, reviewWorkspace);
+    try {
+      const result = await window.dyworker?.openPath(path);
+      if (!result?.ok) setError(result?.error || "无法打开文件");
+    } catch {
+      setError("无法打开文件，请检查文件是否仍在原位置。");
+    }
+  };
   const pluginBundleVisuals = useLayoutStore((s) => s.pluginBundleVisuals);
   const browserContentRef = useRef<HTMLDivElement | null>(null);
   const [browserContentSize, setBrowserContentSize] = useState<{ width: number; height: number }>({ width: 0, height: 0 });
@@ -271,7 +286,7 @@ export function ToolPanel(props: ToolPanelProps) {
     : null;
 
   return (
-      <aside className={`tool-panel ${activeToolPanelKind === "browser" ? "browser-mode" : ""}`} aria-label={t("toolpanel.sidebarAria", "右侧工具栏")}>
+      <aside className={`tool-panel ${activeToolPanelKind === "browser" ? "browser-mode" : ""}${reviewMode ? " review-mode" : ""}${reviewMode && rightPanelOpen && reviewExpanded ? " review-expanded" : ""}`} aria-label={t("toolpanel.sidebarAria", "右侧工具栏")}>
         <div className="tool-panel-tabs" role="tablist" aria-label={t("toolpanel.tabsAria", "打开的文件和网页")}>
           <div className="tool-panel-tab-strip-wrap">
           <div
@@ -292,6 +307,7 @@ export function ToolPanel(props: ToolPanelProps) {
                 iconColor: tabBundleVisual?.iconColor || "",
               })
               : null;
+            const tabTitle = tab.kind === "review" ? "变更" : pluginVisual?.displayName || tab.title;
             return (
             <div className={`tool-panel-tab ${tab.id === activeToolPanelTabId ? "active" : ""}`} key={tab.id} data-tool-panel-tab-id={tab.id} role="presentation">
               <button
@@ -300,7 +316,7 @@ export function ToolPanel(props: ToolPanelProps) {
                 aria-selected={tab.id === activeToolPanelTabId}
                 onClick={() => focusToolPanelTab(tab.id)}
                 onFocus={(event) => event.currentTarget.closest<HTMLElement>(".tool-panel-tab")?.scrollIntoView({ block: "nearest", inline: "nearest" })}
-                title={pluginVisual?.displayName || tab.title}
+                title={tabTitle}
               >
                 {tab.kind === "browser"
                   ? tab.loading
@@ -311,15 +327,15 @@ export function ToolPanel(props: ToolPanelProps) {
                   : tab.kind === "preview"
                     ? <FileText size={16} />
                     : tab.kind === "review"
-                      ? <SquarePlus size={16} />
+                      ? <Diff size={15} />
                       : tab.kind === "chat"
                         ? <MessageSquarePlus size={16} />
                         : tab.kind === "plugin" && pluginVisual
                           ? <PluginGlyph iconId={pluginVisual.iconId} color={pluginVisual.iconColor} size={16} />
                           : <FolderOpen size={16} />}
-                <span>{pluginVisual?.displayName || tab.title}</span>
+                <span>{tabTitle}</span>
               </button>
-              <button className="tool-panel-tab-close" aria-label={`${t("common.close", "关闭")} ${pluginVisual?.displayName || tab.title}`} onClick={(event) => { event.stopPropagation(); closeToolPanelTab(tab.id); }}>
+              <button className="tool-panel-tab-close" aria-label={`${t("common.close", "关闭")} ${tabTitle}`} onClick={(event) => { event.stopPropagation(); closeToolPanelTab(tab.id); }}>
                 <X size={14} />
               </button>
             </div>
@@ -358,6 +374,12 @@ export function ToolPanel(props: ToolPanelProps) {
                 onClick={() => { setToolPanelAddMenuOpen((value) => !value); setConversationToolsOpen(false); setBranchMenuOpen(false); setCommitPanelOpen(false); }}
               >
                 <Plus size={18} />
+              </button>
+            )}
+            {reviewMode && (
+              <button type="button" className="review-icon review-enlarge" aria-label={reviewExpanded ? "还原审阅面板" : "放大审阅面板"}
+                title={reviewExpanded ? "还原审阅面板" : "放大审阅面板"} onClick={() => setReviewExpanded(value => !value)}>
+                {reviewExpanded ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
               </button>
             )}
             <button
@@ -762,27 +784,21 @@ export function ToolPanel(props: ToolPanelProps) {
             </section>
           )}
 
-          {!menuPageShown && activeToolPanelKind === "review" && (
-            <section className="review-panel">
-              {(activeSession?.workspacePath || workspacePath) ? (
+          {/* 从审阅跳到文件预览后保留范围、目录筛选和折叠状态；隐藏时暂停观察和 Git 读取。 */}
+          {toolPanelTabs.some(tab => tab.kind === "review") && (
+            <Activity mode={reviewMode && rightPanelOpen ? "visible" : "hidden"}>
+              <section className="review-panel">
                 <GitReviewPanel
-                  workspacePath={activeSession?.workspacePath || workspacePath}
+                  key={`${activeId}-${reviewWorkspace}-${reviewRequestId}`}
+                  workspacePath={reviewWorkspace}
+                  workspaceEntries={workspaceEntries}
                   fallbackChanges={reviewFocusChanges || reviewChanges}
+                  latestChanges={reviewChanges}
+                  onOpenFile={openReviewedFile}
+                  onRefresh={refreshWorkspace}
                 />
-              ) : (reviewFocusChanges || reviewChanges).length ? (
-                <ReviewPanel
-                  key={`${(reviewFocusChanges || reviewChanges).length}-${(reviewFocusChanges || reviewChanges)[0].path}`}
-                  changes={reviewFocusChanges || reviewChanges}
-                  workspacePath=""
-                />
-              ) : (
-                <div className="browser-empty-state">
-                  <FileDiff size={46} />
-                  <strong>审阅改动</strong>
-                  <span>选择工作文件夹后，在这里按 Git 基线逐文件审阅改动</span>
-                </div>
-              )}
-            </section>
+              </section>
+            </Activity>
           )}
         </div>
       </aside>

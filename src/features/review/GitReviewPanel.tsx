@@ -1,303 +1,250 @@
-import { ArrowUp, Check, ChevronDown, ChevronsDownUp, ChevronsUpDown, FileDiff, GitCommitHorizontal, RefreshCw, Search, Sparkles, X } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
-import { buildReviewTree } from "../../lib/files";
+import {
+  ArrowUp, ChevronDown, ChevronsDownUp, ChevronsUpDown, Ellipsis, FileDiff, FileSearch, Folders,
+  GitCommitHorizontal, RefreshCw, Sparkles, X,
+} from "lucide-react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { t } from "../../i18n";
-import type { FileChange, GitReviewOverview } from "../../types";
-import { ReviewDirNode, ReviewFileDiffSection, ReviewFileRow, ReviewPanel } from "./ReviewPanels";
+import { useComposerStore } from "../../state/composerStore";
+import { useViewStore } from "../../state/viewStore";
+import type { FileChange, WorkspaceEntry } from "../../types";
+import { ReviewFilesPane } from "./ReviewFilesPane";
+import { ReviewMenu } from "./ReviewMenu";
+import { ReviewFileDiffSection, ReviewStats } from "./ReviewPanels";
+import { readReviewRepositories, repositoryFiles, reviewFileRoot, reviewRoots, reviewTotals, snapshotFiles, type ReviewRepository } from "./reviewModel";
+import { useReviewGit } from "./useReviewGit";
 
-// Git 仓库走基线对比视图；非 Git 仓库回退到“上一轮改动”审阅
-export function GitReviewPanel({ workspacePath, fallbackChanges }: { workspacePath: string; fallbackChanges: FileChange[] }) {
-  const [overview, setOverview] = useState<GitReviewOverview | null>(null);
-  const [loading, setLoading] = useState(true);
+type Props = {
+  workspacePath: string;
+  workspaceEntries: WorkspaceEntry[];
+  fallbackChanges: FileChange[];
+  latestChanges: FileChange[];
+  onOpenFile: (path: string) => void;
+  onRefresh: () => Promise<void>;
+};
+
+function addReviewComment(quote: string) {
+  const { setAnnotationEditor } = useComposerStore.getState();
+  const id = crypto.randomUUID();
+  const anchor = document.activeElement?.getBoundingClientRect();
+  setAnnotationEditor({ id, x: (anchor?.left || window.innerWidth) - 160, y: Math.min(window.innerHeight - 248, (anchor?.bottom || 0) + 6), draft: { id, quote, comment: "" } });
+}
+
+export function GitReviewPanel({ workspacePath, workspaceEntries, fallbackChanges, latestChanges, onOpenFile, onRefresh }: Props) {
+  const panel = useRef<HTMLDivElement>(null);
+  const pane = useRef<HTMLDivElement>(null);
+  const [compact, setCompact] = useState(false);
+  const [treePreference, setTreePreference] = useState<boolean>();
+  const treeVisible = treePreference ?? !compact;
+  const [repositories, setRepositories] = useState<ReviewRepository[]>([]);
   const [errorText, setErrorText] = useState("");
+  const [loading, setLoading] = useState(Boolean(workspacePath));
+  const [revision, setRevision] = useState(0);
+  const [scope, setScope] = useState("");
+  const [source, setSource] = useState<"selected" | "latest" | "git">(fallbackChanges.length ? "selected" : "git");
   const [base, setBase] = useState("HEAD");
-  const [baseMenuOpen, setBaseMenuOpen] = useState(false);
   const [selectedPath, setSelectedPath] = useState("");
   const [filter, setFilter] = useState("");
   const [collapsedPaths, setCollapsedPaths] = useState<Set<string>>(new Set());
-  const diffPaneRef = useRef<HTMLDivElement | null>(null);
+  const rootsKey = useMemo(() => JSON.stringify(reviewRoots(workspacePath, workspaceEntries)), [workspacePath, workspaceEntries]);
 
-  const load = async (targetBase: string) => {
-    if (!window.dyworker?.gitReviewOverview) {
-      // 预览环境没有桌面桥接：按非 Git 仓库处理，回退到上一轮改动审阅
-      setOverview({ isRepo: false, current: "", upstream: "", base: "", files: [], totals: { added: 0, removed: 0 } });
+  useLayoutEffect(() => {
+    const node = panel.current!;
+    const measure = () => setCompact(node.clientWidth < 492);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, []);
+
+  useEffect(() => {
+    if (!workspacePath) return;
+    void onRefresh().catch(() => useViewStore.getState().setError("无法刷新工作区文件"));
+  }, [workspacePath, revision, onRefresh]);
+
+  useEffect(() => {
+    const read = window.dyworker?.gitReviewOverview;
+    if (!read || !workspacePath) {
       setLoading(false);
       return;
     }
+    let cancelled = false;
     setLoading(true);
-    try {
-      const result = await window.dyworker.gitReviewOverview({ workspacePath, base: targetBase });
-      setOverview(result);
-      setErrorText("");
-    } catch {
-      // 不把底层 IPC 错误原文抛给用户，友好提示并可重试
-      setErrorText(t("git.readStatusFailed", "读取 Git 状态失败，请点击右上角刷新重试"));
-    } finally {
+    setErrorText("");
+    void readReviewRepositories(JSON.parse(rootsKey), base, read, () => cancelled).then(({ repositories, failed }) => {
+      if (cancelled) return;
+      setRepositories(repositories);
+      if (failed.length) setErrorText(t("git.readStatusFailed", "读取 Git 状态失败，请点击右上角刷新重试"));
       setLoading(false);
-    }
-  };
+    });
+    return () => { cancelled = true; };
+  }, [rootsKey, base, revision, workspacePath]);
 
-  useEffect(() => {
-    setOverview(null);
-    setBase("HEAD");
-    setFilter("");
+  const history = fallbackChanges.length > 0 && fallbackChanges !== latestChanges;
+  const snapshot = source !== "git" || (!loading && !repositories.length && fallbackChanges.length > 0);
+  const scopes = useMemo(() => {
+    const roots = repositories.map(repo => repo.root);
+    if (snapshot && workspacePath && !roots.includes(workspacePath)) roots.unshift(workspacePath);
+    return roots;
+  }, [repositories, workspacePath, snapshot]);
+  const previous = useMemo(() => snapshotFiles(source === "latest" ? latestChanges : fallbackChanges), [source, latestChanges, fallbackChanges]);
+  const hasOutside = useMemo(() => snapshot && workspacePath && previous.some(file => !reviewFileRoot(file.path, workspacePath, scopes)), [snapshot, workspacePath, previous, scopes]);
+  const activeScope = scopes.includes(scope) || (hasOutside && scope === "outside") ? scope : "";
+  const activeRepos = repositories.filter(repo => !activeScope || repo.root === activeScope);
+  const single = activeRepos.length === 1 ? activeRepos[0] : null;
+  const git = useReviewGit(single?.root || "", () => setRevision(value => value + 1));
+  const live = useMemo(() => repositoryFiles(repositories), [repositories]);
+  const changedFiles = snapshot ? previous : live;
+  const files = useMemo(() => {
+    if (!activeScope) return changedFiles;
+    return changedFiles.filter(file =>
+      (file.git?.root || reviewFileRoot(file.path, workspacePath, scopes) || "outside") === activeScope);
+  }, [changedFiles, activeScope, workspacePath, scopes]);
+  const query = filter.trim().toLowerCase().replace(/\\/g, "/");
+  const filteredFiles = useMemo(() => query ? files.filter(file =>
+    file.path.toLowerCase().replace(/\\/g, "/").includes(query)) : files, [files, query]);
+  const selected = filteredFiles.some(file => file.path === selectedPath) ? selectedPath : filteredFiles[0]?.path || "";
+  const totals = useMemo(() => reviewTotals(files), [files]);
+  const allCollapsed = filteredFiles.length > 0 && filteredFiles.every(file => collapsedPaths.has(file.path));
+
+  function resetView() {
+    git.reset();
     setSelectedPath("");
     setCollapsedPaths(new Set());
-    setActionError("");
-    setCommitOpen(false);
-    setCommitMessage("");
-    void load("HEAD");
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [workspacePath]);
-
-  // 工作台 Git 写操作：暂存 / 放弃（破坏性，先人工确认）/ 提交 / 推送（破坏性，先人工确认）
-  const [commitOpen, setCommitOpen] = useState(false);
-  const [commitMessage, setCommitMessage] = useState("");
-  const [gitBusy, setGitBusy] = useState("");
-  const [actionError, setActionError] = useState("");
-
-  const runGitAction = async (kind: "stage" | "discard", path: string) => {
-    if (gitBusy) return;
-    if (kind === "discard" && !window.confirm(t("git.confirmDiscard", `放弃「${path}」的全部改动？已跟踪文件将恢复到最近提交，未跟踪文件将被删除。此操作不可恢复。`, { path }))) return;
-    setGitBusy(`${kind}:${path}`);
-    setActionError("");
-    try {
-      if (!window.dyworker?.gitStage || !window.dyworker?.gitDiscard) {
-        setActionError(t("git.noChannel", "当前环境没有连接 Git 通道"));
-        return;
-      }
-      const result = kind === "stage"
-        ? await window.dyworker.gitStage(workspacePath, [path])
-        : await window.dyworker.gitDiscard(workspacePath, [path]);
-      if (!result.ok) setActionError(result.error || (kind === "stage" ? t("git.stageFailed", "暂存失败") : t("git.discardFailed", "放弃失败")));
-      else void load(base);
-    } catch {
-      setActionError(kind === "stage" ? t("git.stageFailed", "暂存失败") : t("git.discardFailed", "放弃失败"));
-    } finally {
-      setGitBusy("");
-    }
-  };
-
-  // AI 生成提交信息（独立按钮触发，写入输入框供用户确认或修改）
-  const generateCommitMessage = async () => {
-    if (gitBusy) return;
-    setGitBusy("generate");
-    setActionError("");
-    try {
-      if (!window.dyworker?.gitSuggestCommitMessage) {
-        setActionError(t("git.noChannel", "当前环境没有连接 Git 通道"));
-        return;
-      }
-      const result = await window.dyworker.gitSuggestCommitMessage(workspacePath);
-      if (!result.ok || !result.message) setActionError(result.error || t("git.suggestFailed", "生成提交信息失败"));
-      else setCommitMessage(result.message);
-    } catch {
-      setActionError(t("git.suggestFailed", "生成提交信息失败"));
-    } finally {
-      setGitBusy("");
-    }
-  };
-
-  const commitAll = async () => {
-    if (gitBusy) return;
-    setGitBusy("commit");
-    setActionError("");
-    try {
-      if (!window.dyworker?.gitCommit) {
-        setActionError("当前环境没有连接 Git 通道");
-        return;
-      }
-      const result = await window.dyworker.gitCommit({ workspacePath, message: commitMessage.trim(), includeUnstaged: true });
-      if (!result.ok) setActionError(result.error || "提交失败");
-      else {
-        setCommitMessage("");
-        setCommitOpen(false);
-        void load(base);
-      }
-    } catch {
-      setActionError("提交失败");
-    } finally {
-      setGitBusy("");
-    }
-  };
-
-  const pushAll = async () => {
-    if (gitBusy) return;
-    if (!window.confirm("推送到远程仓库？所有未推送的提交将上传到远端，请确认内容无误。")) return;
-    setGitBusy("push");
-    setActionError("");
-    try {
-      if (!window.dyworker?.gitPush) {
-        setActionError("当前环境没有连接 Git 通道");
-        return;
-      }
-      const result = await window.dyworker.gitPush(workspacePath);
-      if (!result.ok) setActionError(result.error || "推送失败");
-      else void load(base);
-    } catch {
-      setActionError("推送失败");
-    } finally {
-      setGitBusy("");
-    }
-  };
-
-  // 点击右侧文件树：左栏滚动到对应文件的 diff 区块（对照 Codex）
-  const scrollToFile = (path: string) => {
-    setSelectedPath(path);
-    diffPaneRef.current
-      ?.querySelector(`[data-review-path="${CSS.escape(path)}"]`)
-      ?.scrollIntoView({ block: "start", behavior: "smooth" });
-  };
-
-  if (!loading && overview && !overview.isRepo) {
-    return fallbackChanges.length ? (
-      <ReviewPanel changes={fallbackChanges} workspacePath={workspacePath} />
-    ) : (
-      <div className="browser-empty-state">
-        <FileDiff size={46} />
-        <strong>{t("git.reviewChanges", "审阅改动")}</strong>
-        <span>{t("git.notRepoHint", "当前工作区不是 Git 仓库；修改文件后，可在此审阅改动")}</span>
-      </div>
-    );
+    setFilter("");
+    if (pane.current) pane.current.scrollTop = 0;
   }
 
-  const filteredFiles = (overview?.files || []).filter((file) => !filter.trim() || file.path.toLowerCase().includes(filter.trim().toLowerCase()));
-  const tree = buildReviewTree(filteredFiles);
-  const totals = overview?.totals || { added: 0, removed: 0 };
+  function chooseScope(next: string) {
+    resetView();
+    setScope(next);
+    setBase("HEAD");
+  }
 
-  // 折叠/展开全部差异（对照 Codex 审阅头部工具按钮）
-  const allCollapsed = filteredFiles.length > 0 && filteredFiles.every((file) => collapsedPaths.has(file.path));
-  const toggleCollapseAll = () => {
-    setCollapsedPaths(allCollapsed ? new Set() : new Set(filteredFiles.map((file) => file.path)));
+  function chooseSource(next: typeof source, nextBase = "HEAD") {
+    resetView();
+    if (!activeRepos.length || scope === "outside") setScope("");
+    setSource(next);
+    setBase(nextBase);
+  }
+
+  const scopeItems = [
+    { label: "所有仓库", checked: !activeScope, onClick: () => chooseScope("") },
+    ...scopes.map(root => ({
+      label: repositories.find(repo => repo.root === root)?.prefix || root.split(/[\\/]/).filter(Boolean).pop() || root,
+      checked: activeScope === root, onClick: () => chooseScope(root),
+    })),
+    ...(hasOutside ? [{ label: "工作区外", checked: activeScope === "outside", onClick: () => chooseScope("outside") }] : []),
+  ];
+  const sourceItems = [
+    ...(history ? [{ label: "所选轮次", checked: source === "selected", onClick: () => chooseSource("selected") }] : []),
+    ...(latestChanges.length ? [{ label: "上一轮", checked: snapshot && (!history || source === "latest"), onClick: () => chooseSource("latest") }] : []),
+    ...(repositories.length || !snapshot ? [{ label: "未提交改动", checked: !snapshot && base === "HEAD", onClick: () => chooseSource("git") }] : []),
+    ...(single?.overview.upstream ? [{
+      label: single.overview.upstream, checked: !snapshot && base !== "HEAD",
+      onClick: () => chooseSource("git", single.overview.upstream),
+    }] : []),
+  ];
+
+  const toggleCollapse = (path: string) => setCollapsedPaths(current => {
+    const next = new Set(current);
+    if (next.has(path)) next.delete(path);
+    else next.add(path);
+    return next;
+  });
+  const toggleAll = () => setCollapsedPaths(current => {
+    const next = new Set(current);
+    for (const file of filteredFiles) {
+      if (allCollapsed) next.delete(file.path);
+      else next.add(file.path);
+    }
+    return next;
+  });
+  const scrollToFile = (path: string) => {
+    setSelectedPath(path);
+    if (collapsedPaths.has(path)) toggleCollapse(path);
+    if (compact) setTreePreference(false);
+    requestAnimationFrame(() => pane.current?.querySelector(`[data-review-path="${CSS.escape(path)}"]`)?.scrollIntoView({ block: "start" }));
   };
-  const toggleCollapse = (path: string) => {
-    setCollapsedPaths((current) => {
-      const next = new Set(current);
-      if (next.has(path)) next.delete(path);
-      else next.add(path);
-      return next;
-    });
+  function followScroll() {
+    const node = pane.current;
+    if (!node) return;
+    const { left, top } = node.getBoundingClientRect();
+    const first = document.elementFromPoint(left + 18, top + 6)?.closest<HTMLElement>("[data-review-path]");
+    if (first?.dataset.reviewPath && node.scrollTop + node.clientHeight < node.scrollHeight - 1) setSelectedPath(first.dataset.reviewPath);
+  }
+  const selectFilter = () => {
+    setTreePreference(true);
+    requestAnimationFrame(() => panel.current?.querySelector<HTMLInputElement>(".review-filter-input")?.select());
   };
+  const busy = Boolean(git.busy);
+  const showGit = !snapshot && single && !errorText;
+  const actions = [
+    { label: allCollapsed ? t("git.expandAll", "展开全部差异") : t("git.collapseAll", "折叠全部差异"),
+      icon: allCollapsed ? <ChevronsUpDown size={15} /> : <ChevronsDownUp size={15} />, disabled: !filteredFiles.length, onClick: toggleAll },
+    { label: t("git.refreshChanges", "刷新改动列表"), icon: <RefreshCw size={15} />, disabled: loading || busy, onClick: () => setRevision(value => value + 1) },
+    ...(showGit ? [
+      { label: "提交全部改动…", icon: <GitCommitHorizontal size={15} />, disabled: busy || loading, onClick: () => git.setCommitOpen(!git.commitOpen) },
+      { label: "推送…", icon: <ArrowUp size={15} />, disabled: busy || loading, onClick: () => void git.run("push") },
+    ] : []),
+  ];
 
   return (
-    <div className="review-panel-body git-review">
+    <div ref={panel} className={`review-panel-body git-review${compact ? " compact" : ""}`}>
       <div className="review-header">
-        <div className="review-base-row" data-menu-root>
-          <button
-            className={`review-base-select ${baseMenuOpen ? "active" : ""}`}
-            onClick={() => setBaseMenuOpen((value) => !value)}
-            aria-expanded={baseMenuOpen}
-            title={t("git.chooseBase", "选择对比基线")}
-          >
-            <span>{base === "HEAD" ? t("git.headUncommitted", "HEAD（未提交改动）") : base}</span>
-            <ChevronDown size={13} />
-          </button>
-          {baseMenuOpen && (
-            <div className="session-menu review-base-menu" role="menu">
-              <button role="menuitemradio" aria-checked={base === "HEAD"} onClick={() => { setBase("HEAD"); setBaseMenuOpen(false); void load("HEAD"); }}>
-                <span>{t("git.headUncommitted", "HEAD（未提交改动）")}</span>
-                {base === "HEAD" && <Check size={14} />}
-              </button>
-              {overview?.upstream && (
-                <button role="menuitemradio" aria-checked={base === overview.upstream} onClick={() => { setBase(overview.upstream); setBaseMenuOpen(false); void load(overview.upstream); }}>
-                  <span>{overview.upstream}{t("git.withUnpushed", "（含未推送提交）")}</span>
-                  {base === overview.upstream && <Check size={14} />}
-                </button>
-              )}
-            </div>
-          )}
+        <div className="review-scope">
+          {(workspacePath || scopes.length > 0) &&
+            <ReviewMenu label="选择仓库" className="review-base-select" items={scopeItems} disabled={busy}>
+              <span>{scopeItems.find(item => item.checked)?.label || "所有仓库"}</span><ChevronDown size={12} />
+            </ReviewMenu>}
+          <ReviewMenu label="选择审阅范围" className="review-base-select" items={sourceItems} disabled={busy}>
+            <span>{sourceItems.find(item => item.checked)?.label || "上一轮"}</span><ChevronDown size={12} />
+          </ReviewMenu>
+          <ReviewStats {...totals} />
         </div>
-        <span className="review-totals"><b>+{totals.added.toLocaleString()}</b> <em>-{totals.removed.toLocaleString()}</em></span>
-        <span className="review-header-spacer" />
-        <button
-          className="icon-button subtle tiny"
-          onClick={toggleCollapseAll}
-          aria-label={allCollapsed ? t("git.expandAll", "展开全部差异") : t("git.collapseAll", "折叠全部差异")}
-          title={allCollapsed ? t("git.expandAll", "展开全部差异") : t("git.collapseAll", "折叠全部差异")}
-        >
-          {allCollapsed ? <ChevronsUpDown size={14} /> : <ChevronsDownUp size={14} />}
-        </button>
-        <button className="icon-button subtle tiny" onClick={() => void load(base)} aria-label={t("git.refreshChanges", "刷新改动列表")} title={t("git.refreshChanges", "刷新改动列表")}>
-          <RefreshCw size={13} />
-        </button>
-        <button className="code-open-external review-commit-toggle" onClick={() => setCommitOpen((value) => !value)} disabled={Boolean(gitBusy)} title={t("git.commitHint", "提交改动（提交信息留空时按文件自动生成）")}>
-          <GitCommitHorizontal size={13} />
-          {t("git.commit", "提交")}
-        </button>
-        <button className="code-open-external review-push-toggle" onClick={() => void pushAll()} disabled={Boolean(gitBusy)} title={t("git.pushHint", "推送到远程仓库")}>
-          <ArrowUp size={13} />
-          {t("git.push", "推送")}
+        <div className="review-tools">
+          <ReviewMenu label="更多审阅操作" className="review-icon" items={actions} align="right"><Ellipsis size={16} /></ReviewMenu>
+          <button className="review-icon" type="button" title="查找文件" aria-label="查找文件" onClick={selectFilter}><FileSearch size={16} /></button>
+        </div>
+        <button className="review-icon review-tree-toggle" type="button" title={treeVisible ? "隐藏文件树" : "显示文件树"}
+          aria-label="切换文件树" aria-pressed={treeVisible} onClick={() => setTreePreference(!treeVisible)}>
+          <Folders size={16} />
         </button>
       </div>
-      {commitOpen && (
-        <div className="review-commit-box">
-          <input
-            value={commitMessage}
-            onChange={(event) => setCommitMessage(event.target.value)}
-            onKeyDown={(event) => { if (event.key === "Enter") void commitAll(); }}
-            placeholder={t("git.commitMsgPlaceholder", "提交信息（留空按文件名自动生成）")}
-            aria-label={t("git.commitMsgAria", "提交信息")}
-          />
-          <button className="button-secondary review-commit-go" onClick={() => void generateCommitMessage()} disabled={Boolean(gitBusy)} title={t("git.aiGenerateHint", "用当前模型按改动生成提交信息")}>
-            <Sparkles size={13} />
-            {gitBusy === "generate" ? t("git.generating", "生成中…") : t("git.aiGenerate", "AI 生成")}
+      {showGit && git.commitOpen && (
+        <form className="review-commit-box" onSubmit={event => { event.preventDefault(); if (!busy) void git.run("commit"); }}>
+          <input autoFocus value={git.commitMessage} onChange={event => git.setCommitMessage(event.target.value)} disabled={busy}
+            placeholder={t("git.commitMsgPlaceholder", "提交信息（留空按文件名自动生成）")} aria-label={t("git.commitMsgAria", "提交信息")} />
+          <button type="button" className="review-commit-go" onClick={() => void git.run("generate")} disabled={busy} title={t("git.aiGenerateHint", "用当前模型按改动生成提交信息")}>
+            <Sparkles size={13} />{git.busy === "generate" ? t("git.generating", "生成中…") : t("git.aiGenerate", "AI 生成")}
           </button>
-          <button className="button-secondary review-commit-go" onClick={() => void commitAll()} disabled={gitBusy === "commit"} title="Ctrl/Cmd+Enter 提交">
-            {gitBusy === "commit" ? t("git.committing", "提交中…") : t("git.commit", "提交")}
-          </button>
-        </div>
+          <button type="submit" className="review-commit-go" disabled={busy}>{git.busy === "commit" ? t("git.committing", "提交中…") : "提交全部"}</button>
+          <button type="button" className="review-icon" aria-label="取消提交" onClick={() => git.setCommitOpen(false)}><X size={14} /></button>
+        </form>
       )}
-      {actionError && <p className="panel-empty error-text">{actionError}</p>}
-      {errorText && <p className="panel-empty error-text">{errorText}</p>}
-      {loading && !overview ? (
-        <p className="panel-empty">{t("git.loadingChanges", "正在读取 Git 改动…")}</p>
-      ) : overview && !overview.files.length ? (
-        <div className="browser-empty-state">
-          <FileDiff size={46} />
-          <strong>{t("git.noChanges", "没有待审阅的改动")}</strong>
-          <span>{base === "HEAD" ? t("git.cleanWorkspace", "工作区很干净，修改文件后会出现在这里") : `${t("git.noDiffWith", "与")} ${base} ${t("git.noDifference", "没有差异")}`}</span>
-        </div>
-      ) : (
-        <div className="review-split">
-          <div className="review-diff-pane" ref={diffPaneRef}>
-            {filteredFiles.map((file) => (
-              <ReviewFileDiffSection
-                key={`${overview?.base}-${file.path}`}
-                workspacePath={workspacePath}
-                base={overview?.base || "HEAD"}
-                file={file}
-                active={file.path === selectedPath}
-                collapsed={collapsedPaths.has(file.path)}
-                onToggleCollapse={toggleCollapse}
-                onStage={(path) => void runGitAction("stage", path)}
-                onDiscard={(path) => void runGitAction("discard", path)}
-                busy={Boolean(gitBusy)}
-              />
+      {(git.error || errorText) && <p className="panel-empty error-text" role="alert">{git.error || errorText}</p>}
+      <div className="review-split" onKeyDown={event => {
+        if (event.key === "Escape" && !filter && compact && treeVisible) setTreePreference(false);
+      }}>
+        <div className="review-diff-pane" ref={pane} onScroll={followScroll}>
+          {loading && !snapshot ? <p className="panel-empty">{t("git.loadingChanges", "正在读取 Git 改动…")}</p>
+            : !filteredFiles.length ? (
+              <div className="browser-empty-state">
+                <FileDiff size={38} />
+                <strong>{query ? "没有匹配的更改" : t("git.noChanges", "没有待审阅的改动")}</strong>
+                {query ? <button type="button" className="review-clear" onClick={() => setFilter("")}>清除筛选</button>
+                  : !errorText && <span>{repositories.length ? "修改文件后会出现在这里" : workspacePath ? "当前文件夹没有可审阅的改动" : "选择工作文件夹后可在这里审阅改动"}</span>}
+              </div>
+            ) : filteredFiles.map(file => (
+              <ReviewFileDiffSection key={file.git ? JSON.stringify([file.git.root, file.git.base, revision, file.path]) : file.path}
+                file={file} active={file.path === selected} workspacePath={workspacePath}
+                collapsed={collapsedPaths.has(file.path)} onToggleCollapse={toggleCollapse} onOpen={onOpenFile} onComment={addReviewComment}
+                onAction={!snapshot && base === "HEAD" ? git.run : undefined} busy={busy} />
             ))}
-          </div>
-          <div className="review-files-pane">
-            <div className="tool-file-filter">
-              <Search size={14} />
-              <input
-                placeholder={t("git.filterPlaceholder", "筛选文件…")}
-                aria-label={t("git.filterAria", "筛选改动文件")}
-                value={filter}
-                onChange={(event) => setFilter(event.target.value)}
-              />
-              {filter.trim() && (
-                <button className="icon-button subtle tiny" aria-label={t("git.clearFilter", "清除筛选")} title={t("git.clearFilter", "清除筛选")} onClick={() => setFilter("")}>
-                  <X size={13} />
-                </button>
-              )}
-            </div>
-            <div className="review-tree">
-              {tree.dirs.map((dir) => <ReviewDirNode dir={dir} depth={0} key={dir.path} selectedPath={selectedPath} onSelect={scrollToFile} />)}
-              {tree.files.map((file) => <ReviewFileRow file={file} depth={0} key={file.path} selected={file.path === selectedPath} onSelect={scrollToFile} />)}
-              {!filteredFiles.length && <p className="panel-empty">没有匹配「{filter.trim()}」的文件。</p>}
-            </div>
-          </div>
         </div>
-      )}
+        {treeVisible && <ReviewFilesPane files={filteredFiles} filter={filter} onFilterChange={setFilter}
+          selectedPath={selected} onSelect={scrollToFile} workspacePath={workspacePath} workspaceEntries={workspaceEntries}
+          onOpenFile={entry => onOpenFile(entry.path)} />}
+      </div>
     </div>
   );
 }

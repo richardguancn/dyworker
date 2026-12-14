@@ -26,9 +26,11 @@ export interface ViewState {
   // 同一条消息的全部图片附件：预览灯箱用它在多张图之间左右切换
   imagePreviewPeers: Array<Pick<Attachment, "path" | "previewUrl" | "name">>;
   setImagePreviewPeers: (value: Updater<Array<Pick<Attachment, "path" | "previewUrl" | "name">>>) => void;
-  // 「查看更改」点开的具体那条消息的改动（非 Git 工作区时作为审阅面板的数据源）
+  // 即使再次点击同一条回复，也要离开工作区对比并清除上一次的筛选。
+  reviewRequestId: number;
   reviewFocusChanges: FileChange[] | null;
   setReviewFocusChanges: (value: Updater<FileChange[] | null>) => void;
+  requestReviewFocus: (changes: FileChange[] | null) => void;
   // 会话内搜索：在当前会话的消息 DOM 里高亮命中并按出现位置跳转（⌘F / Ctrl+F 打开）
   conversationSearchOpen: boolean;
   setConversationSearchOpen: (value: Updater<boolean>) => void;
@@ -72,8 +74,14 @@ export const useViewStore = create<ViewState>((set) => ({
   setImagePreview: (value) => set((s) => updateField(s, "imagePreview", value)),
   imagePreviewPeers: [],
   setImagePreviewPeers: (value) => set((s) => updateField(s, "imagePreviewPeers", value)),
+  reviewRequestId: 0,
   reviewFocusChanges: null,
   setReviewFocusChanges: (value) => set((s) => updateField(s, "reviewFocusChanges", value)),
+  // 只有显式打开审阅，才重置面板；重复写入普通状态不触发更新。
+  requestReviewFocus: (changes) => set((s) => ({
+    reviewFocusChanges: changes,
+    reviewRequestId: s.reviewRequestId + 1,
+  })),
   conversationSearchOpen: false,
   setConversationSearchOpen: (value) => set((s) => updateField(s, "conversationSearchOpen", value)),
   conversationSearchQuery: "",

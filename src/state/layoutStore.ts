@@ -202,7 +202,7 @@ export interface LayoutState {
   setAppUpdateDialogOpen: (value: Updater<boolean>) => void;
 }
 
-const initialToolPanelWidth = () => {
+export const initialToolPanelWidth = () => {
   const viewportWidth = typeof window === "undefined" ? 1280 : window.innerWidth;
   return Math.min(520, Math.max(340, Math.round(viewportWidth * 0.28)));
 };

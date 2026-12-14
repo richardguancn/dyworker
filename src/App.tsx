@@ -193,7 +193,7 @@ export function App() {
     hoveredTurnIndex, setHoveredTurnIndex, atBottom, setAtBottom,
     collapsedActivities, setCollapsedActivities, editingMessage, setEditingMessage,
     imagePreview, setImagePreview, imagePreviewPeers, setImagePreviewPeers,
-    reviewFocusChanges, setReviewFocusChanges, conversationSearchOpen, setConversationSearchOpen,
+    reviewFocusChanges, setReviewFocusChanges, requestReviewFocus, conversationSearchOpen, setConversationSearchOpen,
     conversationSearchQuery, setConversationSearchQuery, conversationSearchMatchIndex, setConversationSearchMatchIndex,
     conversationMatchTotal, setConversationMatchTotal, queuedRunIds, setQueuedRunIds,
     queueMenuRunId, setQueueMenuRunId, contextMenu, setContextMenu,
@@ -1167,7 +1167,7 @@ export function App() {
       } catch (error) { setError(String((error as any)?.message || error)); }
     },
     openReview(changes: NonNullable<ChatMessage["changes"]>) {
-      setReviewFocusChanges(changes); setRightPanelOpen(true); openToolPanelTab("review");
+      requestReviewFocus(changes); setRightPanelOpen(true); openToolPanelTab("review");
     },
     bindMessageRow(node: HTMLDivElement | null, index: number, turnIndex: number, user: boolean) {
       if (node) {
@@ -1195,7 +1195,7 @@ export function App() {
       shortcut: shortcutLabel("⌃⇧G", "Ctrl+Shift+G"),
       active: activeToolPanelTab?.kind === "review",
       visible: true,
-      onClick: () => { setRightPanelOpen(true); openToolPanelTab("review"); },
+      onClick: () => { requestReviewFocus(null); setRightPanelOpen(true); openToolPanelTab("review"); },
     },
     {
       key: "terminal",
