@@ -438,6 +438,7 @@ export interface WorkspaceEntry {
   path: string;
   kind: "file" | "directory";
   children?: WorkspaceEntry[];
+  repository?: boolean;
 }
 
 export interface WorkspaceContext {

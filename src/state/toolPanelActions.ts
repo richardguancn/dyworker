@@ -3,7 +3,7 @@
 // 整组函数原样从 App.tsx 搬出，只是把「读写 state 的裸标识符」改成经 store 的
 // getState() 解构拿到，并把跨模块共享的 ref 换成 sharedRefs 里的模块级单例；
 // 函数体、文案与行为均保持不变，供 App 与 browserActions 等任意位置 import 调用。
-import { useLayoutStore } from "./layoutStore";
+import { initialToolPanelWidth, useLayoutStore } from "./layoutStore";
 import type { ToolPanelTab } from "./layoutStore";
 import { useViewStore } from "./viewStore";
 import { openFilePreviewRef, toolPanelTabSequenceRef, toolPanelTabsRef } from "./sharedRefs";
@@ -32,11 +32,15 @@ export const openToolPanelTab = (kind: ToolPanelTab["kind"], createNew = false, 
       return existing.id;
     }
   }
+  // 首次打开审阅时给双栏留出空间，用户已调过的宽度继续沿用。
+  if (kind === "review" && useLayoutStore.getState().toolPanelWidth === initialToolPanelWidth()) {
+    useLayoutStore.getState().setToolPanelWidth(602);
+  }
   const sequence = toolPanelTabSequenceRef.current++;
   const tab: ToolPanelTab = {
     id: `${kind}-${sequence}`,
     kind,
-    title: kind === "browser" ? (initialUrl || "新标签页") : kind === "review" ? "审阅" : kind === "chat" ? "侧边聊天" : kind === "tasks" ? "后台任务" : "打开文件",
+    title: kind === "browser" ? (initialUrl || "新标签页") : kind === "review" ? "变更" : kind === "chat" ? "侧边聊天" : kind === "tasks" ? "后台任务" : "打开文件",
     ...(kind === "browser" ? { url: initialUrl || "" } : {}),
   };
   setToolPanelTabs((current) => [...current, tab]);
@@ -73,6 +77,7 @@ export const choosePreviewFile = async () => {
 export const closeToolPanelTab = (id: string) => {
   const { toolPanelTabs, activeToolPanelTabId, setToolPanelTabs, setActiveToolPanelTabId, setToolPanelMenuOpen } = useLayoutStore.getState();
   const closing = toolPanelTabs.find(tab => tab.id === id);
+  if (closing?.kind === "review") useViewStore.getState().setReviewFocusChanges(null);
   if (closing) pluginPanelPreferences.close(closing);
   const nextTabs = toolPanelTabs.filter((tab) => tab.id !== id);
   // 关掉最后一个标签页时回到菜单页，而不是再开一个空白浏览器（对照 Codex）

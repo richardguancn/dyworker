@@ -802,3 +802,55 @@ body.resizing-chat-width .reference-layout .chat-width-handle::after {
 @media (prefers-reduced-motion: reduce) {
   .reference-layout .chat-width-handle::after { transition: none; }
 }
+
+/* 审阅标签使用窗口现有的标题栏，保留各系统窗口按钮的空间。 */
+.reference-layout .review-mode .tool-panel-tabs { gap: 6px; background: var(--review-bg); }
+.reference-layout .review-mode .tool-panel-tab-strip-wrap { flex: 0 1 auto; max-width: calc(100% - 38px); }
+.reference-layout .review-mode .tool-panel-tab { flex-basis: 238px; max-width: 238px; height: 28px; border-radius: 8px; }
+.reference-layout .review-mode .tool-panel-tab-main { height: 28px; font-size: calc(13px * var(--font-ui-scale)); gap: 6px; }
+/* 单个审阅标签要能随可用宽度缩小；Windows/Linux 的窗口按钮会占据标题行右端。 */
+.reference-layout .review-mode .tool-panel-tab-strip-wrap:has(.tool-panel-tab:only-child) {
+  flex-basis: 238px;
+  container: review-tab / inline-size;
+}
+.reference-layout .review-mode .tool-panel-tab:only-child { flex: 1; min-width: 0; }
+@container review-tab (max-width: 96px) {
+  .reference-layout .review-mode .tool-panel-tab-main { padding: 0 2px; justify-content: center; }
+  .reference-layout .review-mode .tool-panel-tab-main svg { display: none; }
+  .reference-layout .review-mode .tool-panel-tab-close { margin: 0; padding: 0; flex: none; }
+}
+.reference-layout .review-mode .tool-panel-tab.active { background: var(--review-selected); color: var(--review-fg); font-weight: 550; }
+.reference-layout .review-mode .tool-panel-tab-close { color: var(--review-muted); }
+.reference-layout .review-mode .tool-panel-tabs-actions { position: static; gap: 4px; }
+.reference-layout .review-mode .tool-panel-new-tab { height: 28px; width: 28px; color: var(--review-fg); }
+.reference-layout .review-mode .review-enlarge { position: absolute; right: 44px; top: 7px; color: var(--review-fg); -webkit-app-region: no-drag; }
+.reference-layout .review-mode .tool-panel-tabs-actions .icon-button {
+  position: absolute;
+  top: 8px;
+  right: 10px;
+  width: 28px;
+  height: 28px;
+  color: var(--review-fg);
+  background: var(--review-selected);
+  border-radius: 50%;
+  -webkit-app-region: no-drag;
+}
+.reference-layout.platform-win32 .review-mode .review-enlarge { right: 180px; }
+.reference-layout.platform-win32 .review-mode .tool-panel-tabs-actions .icon-button { right: 148px; }
+.reference-layout .review-mode .tool-panel-scroll { background: var(--review-bg); }
+
+/* 放大只改变当前审阅视图，不覆盖拖动保存的面板宽度。 */
+html .app-shell.reference-layout .review-mode.review-expanded {
+  position: fixed;
+  inset: var(--titlebar-height) var(--frame-gap) var(--frame-gap) var(--rail-width);
+  width: auto;
+  height: auto;
+  z-index: 45;
+  background: var(--review-bg);
+  border-radius: 12px;
+  box-shadow: var(--shadow-lg);
+}
+.reference-layout .review-expanded .tool-panel-tabs { position: relative; inset: auto; padding-right: 82px; }
+.reference-layout .review-expanded .tool-panel-tabs-actions .review-enlarge { right: 44px; }
+.reference-layout .review-expanded .tool-panel-tabs-actions .icon-button { right: 10px; }
+.reference-layout .review-expanded::before { display: none; }

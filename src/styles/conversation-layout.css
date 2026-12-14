@@ -311,205 +311,182 @@
   contain-intrinsic-size: none;
 }
 
+/* 会话里的文件变更摘要。文件名和统计始终优先，目录只占剩余宽度。 */
 .tool-summary {
+  container: changes / inline-size;
   overflow: hidden;
   border: 1px solid var(--border);
-  border-radius: 14px;
+  border-radius: 12px;
   background: var(--card);
-  box-shadow: var(--shadow-sm);
-  color: #757971;
+  box-shadow: var(--shadow-xs);
+  color: var(--ink);
   font-size: calc(13px * var(--font-ui-scale, 1));
+  line-height: 1.4;
 }
 
 .tool-summary-header,
-.tool-file-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-
-.tool-summary-header {
-  min-height: 40px;
-  padding: 0 14px;
-  border-bottom: 1px solid #e5e5df;
-  color: #646861;
-}
-
-/* 改动卡片（对照 Codex「已编辑 N 个文件 / 查看更改 ↗」） */
-.tool-summary-header.changes-card {
-  gap: 9px;
-  padding: 8px 14px;
-  border-bottom: 0;
-  color: var(--ink, #3c3f38);
-}
-
-.changes-card > svg {
-  flex: none;
-  color: #8a8f85;
-}
-
-.changes-card-text {
-  display: flex;
-  flex: 1;
-  min-width: 0;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 1px;
-}
-
-.changes-review-link {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: #7a7f74;
-  font-size: calc(12px * var(--font-ui-scale, 1));
-}
-
-.changes-review-link:hover {
-  color: var(--accent);
-}
-
-.changes-card-totals {
-  flex: none;
-  padding-right: 2px;
-}
-
-/* 「再显示 xx 个文件 / 收起」行（对照 Codex） */
+.tool-file-row,
+.tool-file-main,
+.changes-path,
+.changes-review-link,
 .changes-more {
   display: flex;
   align-items: center;
-  justify-content: center;
-  gap: 5px;
-  width: 100%;
-  padding: 7px 14px;
-  border: 0;
-  border-top: 1px solid #e5e5df;
-  background: transparent;
-  color: #7a7f74;
-  font-size: calc(12px * var(--font-ui-scale, 1));
-}
-
-.changes-more:hover {
-  color: var(--accent);
-  background: rgba(69, 71, 66, 0.05);
-}
-
-.tool-summary-header > div {
-  display: flex;
-  align-items: center;
   gap: 8px;
+}
+
+.tool-summary-header {
+  min-height: 42px;
+  padding: 6px 10px 6px 14px;
+  border-bottom: 1px solid var(--border);
+  white-space: nowrap;
+  flex-wrap: wrap;
+  row-gap: 3px;
+}
+
+.changes-card > svg,
+.changes-toggle {
+  color: var(--muted);
+  flex: none;
 }
 
 .tool-summary-header strong {
-  font-weight: 580;
+  font-weight: 600;
+  color: var(--ink);
 }
 
-.tool-file-row {
-  min-height: 38px;
-  padding: 0 15px;
-}
-
-.tool-file-row b {
-  color: #7fa400;
-  font-weight: 590;
-}
-
-.tool-file-row em {
-  margin-left: 5px;
-  color: #e66b62;
-  font-style: normal;
-}
-
-.tool-file-block + .tool-file-block {
-  border-top: 1px solid rgba(224, 225, 219, 0.7);
-}
-
-.tool-file-row {
-  gap: 4px;
-}
-
-.tool-file-row .tool-file-main {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  min-height: 38px;
+.changes-review-link,
+.changes-more,
+.tool-file-main {
   padding: 0;
   border: 0;
   background: transparent;
-  color: inherit;
-  font-size: inherit;
-  text-align: left;
-}
-
-.tool-file-row .tool-file-main:not(:disabled) {
   cursor: pointer;
 }
 
-.tool-file-row .tool-file-main > span:first-child {
+.changes-review-link,
+.changes-more {
+  justify-content: center;
+  gap: 4px;
+  font-size: calc(12px * var(--font-ui-scale, 1));
+  color: var(--muted);
+}
+
+.changes-review-link {
+  margin-left: auto;
+  min-height: 26px;
+  padding: 0 7px;
+  background: var(--sidebar-hover);
+  color: var(--ink);
+  border-radius: 7px;
+}
+
+.changes-more {
+  width: 100%;
+  min-height: 32px;
+  border-top: 1px solid var(--border);
+}
+
+.changes-review-link:hover,
+.changes-more:hover {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+}
+
+.tool-file-row {
+  padding: 0 9px 0 14px;
+  gap: 4px;
+}
+
+.tool-file-block + .tool-file-block,
+.changes-preview {
+  border-top: 1px solid var(--border);
+}
+
+.tool-file-row.clickable:hover,
+.tool-file-row:has([aria-expanded="true"]) {
+  background: var(--sidebar-hover);
+}
+
+.tool-file-main {
+  flex: 1;
   min-width: 0;
+  min-height: 35px;
+  text-align: left;
+  color: var(--ink);
+}
+
+.tool-file-main:disabled,
+.tool-file-row .icon-button:disabled {
+  cursor: default;
+}
+
+.tool-file-row .icon-button {
+  flex: none;
+  padding: 0;
+}
+
+.tool-file-row .icon-button:disabled {
+  opacity: .45;
+}
+
+.changes-path {
+  flex: 1;
+  min-width: 0;
+}
+
+.changes-name,
+.changes-dir {
+  white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
-.tool-file-row.clickable:hover {
-  background: rgba(0, 0, 0, 0.02);
+.changes-name {
+  flex: none;
+  max-width: 100%;
+  font-weight: 500;
 }
 
-/* Codex /diff 风格的差异视图 */
-.diff-view {
-  overflow-x: auto;
-  margin: 0;
-  padding: 8px 0 10px;
-  border-top: 1px solid rgba(224, 225, 219, 0.7);
-  background: #fafaf7;
-  font-family: var(--font-mono, monospace);
+.changes-dir {
+  min-width: 0;
+  direction: rtl;
+  color: var(--muted);
   font-size: calc(12px * var(--font-ui-scale, 1));
-  line-height: 1.55;
-  white-space: pre;
 }
 
-.diff-view span {
-  display: block;
-  padding: 0 14px;
+.changes-toggle {
+  display: flex;
+  width: 14px;
 }
 
-.diff-view .diff-add {
-  background: rgba(127, 164, 0, 0.1);
-  color: #5d7a00;
+.changes-preview {
+  max-height: min(360px, 45vh);
+  overflow: auto;
+  color: var(--ink);
 }
 
-.diff-view .diff-del {
-  background: rgba(230, 107, 98, 0.1);
-  color: #c0524a;
+@container changes (max-width: 350px) {
+  .changes-card > svg,
+  .changes-dir {
+    display: none;
+  }
+
+  .changes-card,
+  .tool-file-row {
+    padding-inline: 9px 6px;
+  }
+
+  .changes-card,
+  .tool-file-main {
+    gap: 5px;
+  }
 }
 
-.diff-view .diff-hunk {
-  color: #8a93a6;
-}
-
-.diff-view .diff-file {
-  color: #6d7069;
-  font-weight: 600;
-}
-
-.tool-summary-header.clickable {
-  width: 100%;
-  border: 0;
-  border-bottom: 1px solid #e5e5df;
-  background: transparent;
-  cursor: pointer;
-  text-align: left;
-}
-
-.tool-summary-header.clickable:hover {
-  background: rgba(0, 0, 0, 0.02);
+@container changes (max-width: 285px) {
+  .changes-review-link span {
+    display: none;
+  }
 }
 
 .tool-summary-side {

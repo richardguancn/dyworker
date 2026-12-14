@@ -29,8 +29,8 @@ export interface ComposerState {
   selectionQuote: { text: string; x: number; y: number } | null;
   setSelectionQuote: (value: Updater<{ text: string; x: number; y: number } | null>) => void;
   // 评论编辑卡：固定定位锚点 + 目标注释 id，编辑内容用卡片局部 state
-  annotationEditor: { id: string; x: number; y: number } | null;
-  setAnnotationEditor: (value: Updater<{ id: string; x: number; y: number } | null>) => void;
+  annotationEditor: { id: string; x: number; y: number; draft?: MessageAnnotation } | null;
+  setAnnotationEditor: (value: Updater<{ id: string; x: number; y: number; draft?: MessageAnnotation } | null>) => void;
   // composer 注释 chip 的 hover 弹层开关
   annotationListOpen: boolean;
   setAnnotationListOpen: (value: Updater<boolean>) => void;

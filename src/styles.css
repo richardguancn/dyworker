@@ -21,6 +21,7 @@
 @import "./styles/theme-dark.css";
 @import "./styles/files-review.css";
 @import "./styles/review-panels.css";
+@import "./styles/review-files-pane.css";
 @import "./styles/file-editor.css";
 @import "./styles/browser-navigation.css";
 @import "./styles/browser-import.css";

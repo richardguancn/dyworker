@@ -35,7 +35,7 @@ function isInsideWorkspace(root, target) {
 // 不限制目录深度：深层目录（如 frontend/src/pages/xx/list）也要能看到文件。
 // 安全边界由每个目录的 MAX_ENTRIES_PER_DIRECTORY 与忽略名单保证，
 // Dirent 不跟随符号链接，软链循环不会导致无限递归。
-export async function listWorkspace(root) {
+export async function listWorkspace(root, parent?: { repository?: boolean }) {
   if (!root) return [];
   let directoryEntries;
   try {
@@ -43,6 +43,8 @@ export async function listWorkspace(root) {
   } catch {
     return [];
   }
+  // 沿用文件树现有的目录遍历，标记嵌套仓库，不暴露 .git 内容或额外扫描磁盘。
+  if (parent && directoryEntries.some((entry) => entry.name === ".git" && !entry.isSymbolicLink())) parent.repository = true;
   directoryEntries.sort((a, b) => {
     if (a.isDirectory() !== b.isDirectory()) return a.isDirectory() ? -1 : 1;
     return a.name.localeCompare(b.name, "zh-CN", { numeric: true });
@@ -57,7 +59,7 @@ export async function listWorkspace(root) {
       path: fullPath,
       kind: entry.isDirectory() ? "directory" : "file",
     };
-    if (entry.isDirectory()) item.children = await listWorkspace(fullPath);
+    if (entry.isDirectory()) item.children = await listWorkspace(fullPath, item);
     result.push(item);
   }
   return result;

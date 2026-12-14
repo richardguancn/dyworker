@@ -15,7 +15,7 @@ import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
-import hljs from "highlight.js/lib/common";
+import { highlightCode } from "./codeHighlight";
 import { isPreviewableExtension } from "../electron/file-preview-formats.mts";
 import { localImagePathFromSource } from "../electron/local-image-path.mts";
 import { useResolvedTheme } from "./appearance/controller";
@@ -248,14 +248,7 @@ function MarkdownCode({ className, children, node: _node, ...props }: ComponentP
   // 流式期间 text 每个 token 都变：用 deferred 值做高亮，让 React 在渲染压力下合并
   // 多次增量为一次全量高亮，避免逐 token 对整段代码 O(n) 重跑 hljs
   const highlightText = useDeferredValue(text);
-  const highlighted = useMemo(() => {
-    if (!language || !hljs.getLanguage(language)) return null;
-    try {
-      return hljs.highlight(highlightText, { language, ignoreIllegals: true }).value;
-    } catch {
-      return null;
-    }
-  }, [language, highlightText]);
+  const highlighted = useMemo(() => highlightCode(highlightText, language), [language, highlightText]);
   // mermaid 图表不走语法高亮，交给懒加载的 mermaid 引擎画 SVG
   if (language === "mermaid") {
     return <code {...props} className={className || "language-mermaid"}><MermaidDiagram code={text} /></code>;

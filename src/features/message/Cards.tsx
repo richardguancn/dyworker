@@ -1,9 +1,14 @@
 // 会话内卡片：向用户提问的回答卡。原先内联在 App.tsx 的收件箱对话框文件里，
 // 会话消息区与收件箱都要渲染它，因此独立成消息卡片模块。
-import { ArrowUpRight, ChevronDown, ChevronRight, ChevronUp, FileCode2, FolderOpen, MessageCircleQuestion, ShieldAlert } from "lucide-react";
+import { ArrowUpRight, ChevronDown, ChevronRight, ChevronUp, FileDiff, FolderOpen, MessageCircleQuestion, ShieldAlert } from "lucide-react";
 import { useEffect, useState } from "react";
 import { MarkdownSnippet } from "../../InteractiveMessage";
+import { resolveReviewPath } from "../../lib/files";
+import { useViewStore } from "../../state/viewStore";
 import type { ApprovalAction, FileChange, QuestionRequest } from "../../types";
+import { reviewTotals } from "../review/reviewModel";
+import { ReviewDiffView } from "../review/ReviewDiffView";
+import { FileTypeIcon, ReviewStats } from "../review/ReviewPanels";
 
 export function QuestionCard({ request, onResolve }: { request: QuestionRequest; onResolve: (answer: string) => void }) {
   const [text, setText] = useState("");
@@ -60,92 +65,78 @@ export function QuestionCard({ request, onResolve }: { request: QuestionRequest;
   );
 }
 
-// Codex 风格的文件变更摘要卡片：数据来自 agent 的 file-change 事件（真实 +N/-M 统计，可展开 unified diff）
-function DiffView({ diff }: { diff: string }) {
-  return (
-    <pre className="diff-view">
-      {diff.split("\n").map((line, index) => (
-        <span
-          key={index}
-          className={
-            line.startsWith("+++") || line.startsWith("---")
-              ? "diff-file"
-              : line.startsWith("+")
-                ? "diff-add"
-                : line.startsWith("-")
-                  ? "diff-del"
-                  : line.startsWith("@@")
-                    ? "diff-hunk"
-                    : ""
-          }
-        >
-          {line}
-          {"\n"}
-        </span>
-      ))}
-    </pre>
-  );
+async function openChangedFile(path: string) {
+  if (!path || !window.dyworker?.openPath) return;
+  const { setError } = useViewStore.getState();
+  try {
+    const result = await window.dyworker.openPath(path);
+    if (!result.ok) setError(result.error || "无法打开文件");
+  } catch {
+    setError("无法打开文件，请检查文件是否仍在原位置。");
+  }
 }
 
 export function ChangesSummary({ changes, workspacePath, onOpenReview }: { changes: FileChange[]; workspacePath: string; onOpenReview?: (changes: FileChange[]) => void }) {
   // 默认展开显示前 3 个修改文件，超过 3 个时出「再显示 xx 个文件」（对照 Codex）
   const [showAll, setShowAll] = useState(false);
   const [diffPath, setDiffPath] = useState("");
-  const totals = changes.reduce(
-    (accumulator, change) => ({ added: accumulator.added + change.added, removed: accumulator.removed + change.removed }),
-    { added: 0, removed: 0 },
-  );
-  const openFile = (change: FileChange) => {
-    if (!window.dyworker || !workspacePath) return;
-    void window.dyworker.openPath(`${workspacePath.replace(/[\\/]+$/, "")}/${change.path}`);
-  };
+  const totals = reviewTotals(changes);
   const visibleChanges = showAll ? changes : changes.slice(0, 3);
   const hiddenCount = changes.length - visibleChanges.length;
   return (
     <div className="tool-summary">
       <div className="tool-summary-header changes-card">
-        <FileCode2 size={16} />
-        <span className="changes-card-text">
-          <strong>已修改 {changes.length} 个文件</strong>
-          {onOpenReview && (
-            <button className="changes-review-link" onClick={() => onOpenReview(changes)}>
-              查看更改 <ArrowUpRight size={12} />
-            </button>
-          )}
-        </span>
-        <span className="tool-summary-side changes-card-totals">
-          <b>+{totals.added}</b> <em>-{totals.removed}</em>
-        </span>
+        <FileDiff size={16} />
+        <strong>已修改 {changes.length} 个文件</strong>
+        <ReviewStats {...totals} />
+        {onOpenReview && (
+          <button className="changes-review-link" onClick={() => onOpenReview(changes)} aria-label="查看更改" title="查看更改">
+            <span>查看更改</span><ArrowUpRight size={14} />
+          </button>
+        )}
       </div>
-      {visibleChanges.map((change) => (
-        <div className="tool-file-block" key={change.path}>
-          <div className={`tool-file-row ${change.diff ? "clickable" : ""}`}>
-            <button
-              className="tool-file-main"
-              onClick={() => change.diff && setDiffPath((current) => current === change.path ? "" : change.path)}
-              disabled={!change.diff}
-              aria-expanded={change.diff ? diffPath === change.path : undefined}
-              title={change.diff ? "点击查看修改内容" : change.path}
-            >
-              <span>{change.path}</span>
-              <span className="tool-summary-side">
-                <b>+{change.added}</b> <em>-{change.removed}</em>
-                {change.diff ? (diffPath === change.path ? <ChevronDown size={13} /> : <ChevronRight size={13} />) : null}
-              </span>
-            </button>
-            <button
-              className="icon-button subtle tiny"
-              onClick={() => openFile(change)}
-              disabled={!workspacePath}
-              aria-label={`打开 ${change.path}`}
-              title="打开文件"
-            >
-              <FolderOpen size={13} />
-            </button>
+      {visibleChanges.map(({ path, diff, added, removed }) => {
+        const separator = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
+        const filename = path.slice(separator + 1);
+        const directory = separator < 0 ? "" : path.slice(0, separator || 1);
+        const target = resolveReviewPath(path, workspacePath);
+        const expanded = diffPath === path;
+        return (
+          <div className="tool-file-block" key={path}>
+            <div className={diff ? "tool-file-row clickable" : "tool-file-row"}>
+              <button
+                className="tool-file-main"
+                onClick={() => setDiffPath(expanded ? "" : path)}
+                disabled={!diff}
+                aria-expanded={diff ? expanded : undefined}
+                title={path}
+              >
+                <FileTypeIcon path={path} size={14} />
+                <span className="changes-path">
+                  <span className="changes-name">{filename}</span>
+                  {directory && <span className="changes-dir"><bdi dir="ltr">{directory}</bdi></span>}
+                </span>
+                <ReviewStats added={added} removed={removed} />
+                <span className="changes-toggle">
+                  {diff && (expanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />)}
+                </span>
+              </button>
+              <button
+                className="icon-button subtle tiny"
+                onClick={() => void openChangedFile(target)}
+                disabled={!target || typeof window === "undefined" || !window.dyworker?.openPath}
+                aria-label={`打开 ${path}`}
+                title="打开文件"
+              >
+                <FolderOpen size={14} />
+              </button>
+            </div>
+            {expanded && diff && (
+              <div className="changes-preview"><ReviewDiffView diff={diff} path={path} /></div>
+            )}
           </div>
-          {diffPath === change.path && change.diff && <DiffView diff={change.diff} />}
-        </div>
-      ))}
+        );
+      })}
       {hiddenCount > 0 && (
         <button className="changes-more" onClick={() => setShowAll(true)}>
           再显示 {hiddenCount} 个文件 <ChevronDown size={13} />
