@@ -1225,7 +1225,9 @@ test("linux 隐藏系统标题栏，保留桌面阴影且不扩大窗口输入�
   assert.doesNotMatch(app, /platform === "linux" && conversationHeader|platform !== "linux" && \(/);
   const layout = readSource(new URL("../src/layout.css", import.meta.url));
   assert.doesNotMatch(layout, /platform-linux \.window-controls[^}]*display: none/);
-  assert.match(layout, /:is\(\.platform-win32, \.platform-linux\) \.tool-panel-tabs \{ padding-right: 218px/);
+  // Windows 的标签条与窗口按钮同行，Linux 的标签条直接在窗口按钮组左侧结束。
+  assert.match(layout, /\.platform-win32 \.tool-panel-tabs \{[^}]*padding-right: calc\(var\(--window-controls-width\) \+ 8px\)/);
+  assert.match(layout, /\.platform-linux \.tool-panel-tabs \{[^}]*right: calc\(var\(--window-controls-width\) - var\(--frame-gap\)\)/);
   assert.doesNotMatch(styles, /html\.window-shadow/);
   // 主窗口不能穿透鼠标；独立的隐藏后台浏览器必须忽略鼠标，两者不能混为一谈。
   assert.doesNotMatch(main, /(?:deps\.)?mainWindow\??\.setIgnoreMouseEvents\(true/);

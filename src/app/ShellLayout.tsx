@@ -74,6 +74,7 @@ export interface ShellChromeProps {
   settingsOpen: boolean;
   pluginsPageOpen: boolean;
   rightPanelOpen: boolean;
+  rightPanelExpanded: boolean;
   setRightPanelOpen: Dispatch<SetStateAction<boolean>>;
   toolPanelTabs: readonly unknown[];
   setToolPanelMenuOpen: Dispatch<SetStateAction<boolean>>;
@@ -148,6 +149,7 @@ export function ShellChrome(props: ShellChromeProps) {
     settingsOpen,
     pluginsPageOpen,
     rightPanelOpen,
+    rightPanelExpanded,
     setRightPanelOpen,
     toolPanelTabs,
     setToolPanelMenuOpen,
@@ -392,6 +394,8 @@ export function ShellChrome(props: ShellChromeProps) {
     })
     : null;
 
+  const showConversationActions = !botTeamPageOpen && !activeWorkspacePage && Boolean(activeSession?.messages.length);
+  const macExpandedActions = platform === "darwin" && rightPanelExpanded && !settingsOpen && !pluginsPageOpen && showConversationActions;
   const conversationHeader = (
         <header className="topbar">
           <div className="topbar-left">
@@ -411,7 +415,7 @@ export function ShellChrome(props: ShellChromeProps) {
                 : Boolean(activeSession?.messages.length) && <Folder size={18} />}
             <strong>{botTeamPageOpen ? t("nav.botTeam", "机器人团队") : activeWorkspacePage ? (activePageVisual?.displayName || activeWorkspacePage.label) : (!activeSession?.title || activeSession.title === "新任务" ? t("common.newTask", "新任务") : activeSession.title)}</strong>
           </div>
-          {!botTeamPageOpen && !activeWorkspacePage && Boolean(activeSession?.messages.length) && <div className="topbar-right no-drag">
+          {showConversationActions && !macExpandedActions && <div className="topbar-right no-drag">
             {taskMenu}
             {conversationTools}
           </div>}
@@ -432,6 +436,11 @@ export function ShellChrome(props: ShellChromeProps) {
           <div className="titlebar-conversation">{conversationHeader}</div>
         )}
         <div className="titlebar-right">
+            {/* Mac 全屏时把两个动作放到窗口右端；分栏时仍在会话标题栏内。 */}
+            {macExpandedActions && <div className="titlebar-conversation-actions no-drag">
+              {taskMenu}
+              {conversationTools}
+            </div>}
             {!rightPanelOpen && !settingsOpen && !pluginsPageOpen && (
               <div className="titlebar-panel-actions">
                 <button

@@ -66,3 +66,42 @@ test("界面按「除 macOS 外都自绘标题栏」决定排布，且不留 Lin
     assert.ok(app.includes(usage), `App.tsx 应使用共享排布：${usage}`);
   }
 });
+
+test("右栏放大是公共布局：切标签不清状态，收起后恢复分栏，不改分栏宽度", () => {
+  const panel = read("../src/features/toolpanel/ToolPanel.tsx");
+  const toolbar = panel.slice(panel.indexOf('className="tool-panel-tabs"'), panel.indexOf('className={\x60tool-panel-scroll'));
+  assert.match(toolbar, /className="icon-button subtle tool-panel-expand-button"[\s\S]{0,150}onClick=\{onToggleExpanded\}/);
+  assert.doesNotMatch(toolbar, /reviewMode|activeToolPanelKind === "review"/);
+  assert.match(app, /if \(!rightPanelOpen\) setRightPanelExpanded\(false\); \}, \[rightPanelOpen\]/);
+  assert.match(app, /expanded=\{showExpandedRightPanel\}\s*onToggleExpanded=\{\(\) => setRightPanelExpanded\(value => !value\)\}/);
+  assert.match(app, /rightPanelOpen && !showExpandedRightPanel && \(\s*<div\s+className="panel-resize-handle panel-resize-right"/);
+  assert.match(layout, /\.tool-panel\.tool-panel-expanded \{[^}]*inset: var\(--titlebar-height\)[^}]*overflow: hidden;[^}]*border-radius: var\(--right-panel-radius\)/);
+  assert.match(layout, /\.tool-panel-expanded \.tool-panel-tabs \{[^}]*inset: auto;/);
+  assert.match(layout, /\.tool-panel-scroll \{[^}]*isolation: isolate;/);
+});
+
+test("Mac 只在右侧栏放大时移动两个会话操作，分屏和关闭时仍在会话标题栏", () => {
+  const chrome = read("../src/app/ShellLayout.tsx");
+  assert.match(chrome, /macExpandedActions = platform === "darwin" && rightPanelExpanded && !settingsOpen && !pluginsPageOpen && showConversationActions/);
+  assert.match(chrome, /showConversationActions && !macExpandedActions && <div className="topbar-right/);
+  const actions = chrome.slice(chrome.indexOf('<div className="titlebar-right">'), chrome.indexOf('<div className="window-controls">'));
+  assert.match(actions, /macExpandedActions && <div className="titlebar-conversation-actions no-drag">\s*\{taskMenu\}\s*\{conversationTools\}/);
+  assert.match(layout, /\.platform-darwin \.titlebar-right \{ margin-left: auto;/);
+  assert.match(app, /rightPanelExpanded=\{showExpandedRightPanel\}/);
+  assert.match(layout, /\.platform-darwin\.right-panel-expanded \.titlebar-conversation \{[^}]*var\(--mac-expanded-actions-space, 0px\)/);
+  assert.doesNotMatch(layout, /\.platform-darwin \.tool-panel-tabs \{[^}]*--mac-expanded-actions-space/);
+});
+
+test("新建标签菜单与加号共用定位基准，窗口变化时重算", () => {
+  const panel = read("../src/features/toolpanel/ToolPanel.tsx");
+  const markup = panel.slice(panel.indexOf('<div className="tool-panel-add-action"'), panel.indexOf('<div className="tool-panel-header-actions'));
+  assert.match(markup, /ref=\{addTabActionRef\}[\s\S]*?tool-panel-new-tab[\s\S]*?<\/button>\s*\{rightPanelOpen && toolPanelAddMenu\}/);
+  assert.match(panel, /new ResizeObserver\(align\);[\s\S]{0,150}observer.observe\(panel\)/);
+  assert.match(layout, /\.tool-panel-add-action > \.tool-panel-add-menu \{[^}]*left: var\(--add-tab-menu-offset, 0px\);[^}]*right: auto;/);
+});
+
+test("展开时标题栏会话菜单的层级高于右侧面板，系统窗口按钮规则不变", () => {
+  assert.match(layout, /\.platform-darwin \.titlebar-right:has\(\.titlebar-conversation-actions\),[^{}]*\.titlebar-conversation \.topbar-right \{[^}]*z-index: calc\(var\(--expanded-tool-panel-layer\) \+ 1\);/);
+  assert.match(layout, /\.tool-panel\.tool-panel-expanded \{[^}]*z-index: var\(--expanded-tool-panel-layer\);/);
+  assert.match(layout, /\.reference-layout > \.window-controls \{[^}]*z-index: 50;/);
+});

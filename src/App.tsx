@@ -232,6 +232,10 @@ export function App() {
   // 初始没有任何标签页：浏览器只是菜单中的一个选项，用户选择之前什么都不打开（对照 Codex）
   // 标签条横向溢出状态：两侧滚动按钮与渐隐遮罩只在真正放不下时出现
   const toolPanelTabStripRef = useRef<HTMLDivElement | null>(null);
+  // 放大属于整个右侧栏，既不改拖动保存的分屏宽度，也不依赖当前标签。
+  const [rightPanelExpanded, setRightPanelExpanded] = useState(false);
+  useEffect(() => { if (!rightPanelOpen) setRightPanelExpanded(false); }, [rightPanelOpen]);
+  const showExpandedRightPanel = rightPanelOpen && rightPanelExpanded;
   // 平台标识初始值同步取自 preload（process.platform），首帧就能渲染正确布局，
   // 不会先按未知平台画出自绘标题栏再闪改（mac 红绿灯会盖到 DYWorker 文字上）
   const closeDshChildHistory = useCallback(() => setDshChildHistory(null), []);
@@ -1341,7 +1345,7 @@ export function App() {
     <div className="appearance-backdrop" aria-hidden="true" />
     <div
       ref={appShellRef}
-      className={`app-shell reference-layout platform-${platform || "linux"} ${settingsOpen ? "settings-page-open" : ""} ${pluginConversationViews.length ? "has-conversation-views" : ""} ${sidebarOpen ? "" : "sidebar-collapsed"} ${rightPanelOpen ? "" : "right-panel-collapsed"}`}
+      className={`app-shell reference-layout platform-${platform || "linux"} ${settingsOpen ? "settings-page-open" : ""} ${pluginConversationViews.length ? "has-conversation-views" : ""} ${sidebarOpen ? "" : "sidebar-collapsed"} ${rightPanelOpen ? "" : "right-panel-collapsed"} ${showExpandedRightPanel ? "right-panel-expanded" : ""}`}
       style={panelStyle}
     >
       <ShellChrome
@@ -1400,6 +1404,7 @@ export function App() {
         settingsOpen={settingsOpen}
         pluginsPageOpen={pluginsPageOpen}
         rightPanelOpen={rightPanelOpen}
+        rightPanelExpanded={showExpandedRightPanel}
         setRightPanelOpen={setRightPanelOpen}
         toolPanelTabs={toolPanelTabs}
         setToolPanelMenuOpen={setToolPanelMenuOpen}
@@ -1674,7 +1679,7 @@ export function App() {
         runningRunIdsRef={runningRunIdsRef}
       />
 
-      {rightPanelOpen && (
+      {rightPanelOpen && !showExpandedRightPanel && (
         <div
           className="panel-resize-handle panel-resize-right"
           role="separator"
@@ -1693,6 +1698,8 @@ export function App() {
         pristineMenuPage={pristineMenuPage}
         menuPageShown={menuPageShown}
         rightPanelOpen={rightPanelOpen}
+        expanded={showExpandedRightPanel}
+        onToggleExpanded={() => setRightPanelExpanded(value => !value)}
         toolPanelAddMenuOpen={toolPanelAddMenuOpen}
         toolPanelMenu={toolPanelMenu}
         toolPanelAddMenu={toolPanelAddMenu}

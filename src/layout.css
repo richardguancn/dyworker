@@ -3,6 +3,11 @@
   --rail-width: 52px;
   --frame-gap: 5px;
   --titlebar-height: 44px;
+  --titlebar-action-size: 28px;
+  --titlebar-action-gap: 4px;
+  --titlebar-action-radius: 8px;
+  --right-panel-radius: 12px;
+  --expanded-tool-panel-layer: 45;
   --window-controls-width: 138px;
   --window-surface: #f0f0f0;
   --surface: #fafafa;
@@ -36,7 +41,12 @@ html .reference-layout.sidebar-collapsed.right-panel-collapsed { grid-template-c
 .reference-layout.platform-darwin .titlebar { padding-left: 96px; }
 .reference-layout.platform-darwin .window-controls { display: none; }
 .reference-layout .titlebar-right { align-items: center; gap: 8px; }
-.reference-layout .titlebar .icon-button { width: 28px; height: 28px; color: var(--muted); }
+.reference-layout .titlebar .icon-button {
+  width: var(--titlebar-action-size);
+  height: var(--titlebar-action-size);
+  border-radius: var(--titlebar-action-radius);
+  color: var(--muted);
+}
 /* Linux 与 Windows 的品牌与侧栏同列；收起侧栏后，标题仍从导航栏旁开始。
    （macOS 用原生红绿灯，标题栏保持原样。） */
 .reference-layout:is(.platform-win32, .platform-linux) .titlebar-left {
@@ -574,11 +584,64 @@ html .reference-layout .tool-panel { border-left-color: var(--layout-divider); }
 .reference-layout .panel-resize-handle::after { background: transparent; }
 .reference-layout .panel-resize-handle:hover::after,
 body.resizing-panels .reference-layout .panel-resize-handle::after { background: color-mix(in srgb, var(--ink) 12%, transparent); }
-.reference-layout .tool-panel-tabs { min-height: var(--titlebar-height); height: var(--titlebar-height); flex: none; padding: 5px 82px 5px 8px; gap: 8px; border-bottom: 0; background: transparent; }
-.reference-layout .tool-panel-tab { height: 34px; border-radius: 10px; }
-.reference-layout .tool-panel-tab-main { height: 34px; font-size: calc(14px * var(--font-ui-scale)); }
-.reference-layout .tool-panel-tab.active { background: var(--sidebar-active); }
-.reference-layout .tool-panel-tabs-actions { top: 8px; right: 12px; gap: 6px; }
+.reference-layout .tool-panel-tabs {
+  min-height: var(--titlebar-height);
+  height: var(--titlebar-height);
+  padding: 0 8px;
+  flex: none;
+  gap: var(--titlebar-action-gap);
+  border-bottom: 0;
+  background: transparent;
+  /* 可用宽度按整个标题栏的内容框计算，标签本身的固有宽度不会被容器查询归零。 */
+  container: titlebar-tabs / inline-size;
+}
+.reference-layout .tool-panel-tab-strip-wrap { flex: 0 1 auto; }
+.reference-layout .tool-panel-tab:only-child { flex: 0 1 auto; min-width: 0; }
+.reference-layout .tool-panel-tab {
+  height: var(--titlebar-action-size);
+  border-radius: var(--titlebar-action-radius);
+}
+.reference-layout .tool-panel-tab-main {
+  height: var(--titlebar-action-size);
+  font-size: calc(13px * var(--font-ui-scale));
+  gap: 6px;
+}
+.reference-layout .tool-panel-tab.active { background: var(--sidebar-active); color: var(--ink); font-weight: 550; }
+.reference-layout .tool-panel-add-action { position: relative; display: flex; flex: none; }
+.reference-layout .tool-panel-add-action > .tool-panel-add-menu {
+  top: calc(100% + 6px);
+  left: var(--add-tab-menu-offset, 0px);
+  right: auto;
+  width: var(--add-tab-menu-width, 260px);
+  min-width: 0;
+  max-width: none;
+  max-height: min(360px, calc(100vh - 100px));
+  overflow-y: auto;
+  -webkit-app-region: no-drag;
+}
+.reference-layout .tool-panel-tabs-actions {
+  position: static;
+  margin-left: auto;
+  flex: none;
+  gap: var(--titlebar-action-gap);
+}
+.reference-layout .tool-panel-tabs :is(.tool-panel-new-tab, .tool-panel-expand-button, .tool-panel-collapse-button) {
+  display: inline-flex;
+  width: var(--titlebar-action-size);
+  height: var(--titlebar-action-size);
+  border-radius: var(--titlebar-action-radius);
+  color: var(--muted);
+  -webkit-app-region: no-drag;
+}
+.reference-layout .tool-panel-tabs :is(.tool-panel-new-tab, .tool-panel-expand-button, .tool-panel-collapse-button):is(:hover, :focus-visible, .active) {
+  background: var(--sidebar-active);
+  color: var(--ink);
+}
+@container titlebar-tabs (max-width: 205px) {
+  .reference-layout .tool-panel-tab:only-child .tool-panel-tab-main { padding: 0 2px; justify-content: center; }
+  .reference-layout .tool-panel-tab:only-child .tool-panel-tab-main svg { display: none; }
+  .reference-layout .tool-panel-tab:only-child .tool-panel-tab-close { margin: 0; padding: 0; flex: none; }
+}
 html .settings-page .plugins-page { position: static; inset: auto; padding: 0; background: transparent; overflow: visible; }
 html .settings-page .plugins-page.plugins-formats { padding: 0; }
 html .settings-page .plugins-navigation { margin: 0 0 24px; }
@@ -608,14 +671,31 @@ html .settings-page .mcp-server-row .skill-switch { display: flex; margin: 0; fl
    内容底色只由下方 .tool-panel-scroll 承载，整条窗口标题栏共用外层材质。 */
 html .app-shell.reference-layout .tool-panel { grid-row: 1 / 3; border-left: 0; background: transparent; }
 .reference-layout .tool-panel::before { content: ""; position: absolute; z-index: 4; top: 12px; left: 0; height: 20px; border-left: 1px solid var(--layout-divider); pointer-events: none; }
-.reference-layout .tool-panel-scroll { background: var(--surface); border-left: 1px solid var(--layout-divider); border-radius: 0 12px 12px 0; }
+.reference-layout .tool-panel-scroll {
+  /* 内容工具的浮层在本栏内叠放，不遮挡标题栏伸下来的「+」菜单。 */
+  isolation: isolate;
+  background: var(--surface);
+  border-left: 1px solid var(--layout-divider);
+  border-radius: 0 12px 12px 0;
+}
 .reference-layout .titlebar-right { position: relative; z-index: 6; }
+.reference-layout.platform-darwin .titlebar-right { margin-left: auto; gap: var(--titlebar-action-gap); }
+/* 会话菜单盖过全幅工作面板；不抬高拖动层或调整原生/自绘窗口按钮。 */
+.reference-layout .titlebar-conversation .topbar { z-index: auto; }
+.reference-layout.platform-darwin .titlebar-right:has(.titlebar-conversation-actions),
+.reference-layout .titlebar-conversation .topbar-right {
+  position: relative;
+  z-index: calc(var(--expanded-tool-panel-layer) + 1);
+}
+.reference-layout .titlebar-conversation-actions { display: flex; align-items: center; gap: var(--titlebar-action-gap); }
+.reference-layout.platform-darwin.right-panel-expanded:has(.titlebar-conversation-actions) {
+  --mac-expanded-actions-space: calc(2 * var(--titlebar-action-size) + 2 * var(--titlebar-action-gap) + 8px);
+}
 /* 标签条横跨标题栏、正好压在右上角窗口按钮下面：它不能再自己声明可拖动区域，
    否则鼠标落在按钮上时先被拖动区域截走（Windows/Linux 表现为按钮点不动、变成拖窗口）。
    窗口拖动由整条标题栏承担，标签条只保留自己的按钮。 */
 .reference-layout .tool-panel-tabs { -webkit-app-region: initial; }
-.reference-layout:is(.platform-win32, .platform-linux) .tool-panel-tabs { padding-right: 218px; }
-.reference-layout:is(.platform-win32, .platform-linux) .tool-panel-tabs-actions { right: 148px; }
+.reference-layout.platform-win32 .tool-panel-tabs { padding-right: calc(var(--window-controls-width) + 8px); }
 .reference-layout .file-split { flex-direction: column; }
 .reference-layout .file-split-body { display: flex; flex: 1; min-height: 0; }
 .reference-layout .file-split > .code-panel-header { position: relative; min-height: 44px; flex: none; border-bottom-color: var(--layout-divider); }
@@ -638,11 +718,10 @@ html .app-shell.reference-layout.platform-linux .tool-panel { grid-row: 2; }
   top: calc(-1 * var(--titlebar-height));
   left: 0;
   right: calc(var(--window-controls-width) - var(--frame-gap));
-  padding-right: 80px;
+  padding-right: 8px;
   /* 标签栏已避开窗口按钮；空白处恢复拖动，交互控件继续使用 no-drag。 */
   -webkit-app-region: drag;
 }
-.reference-layout.platform-linux .tool-panel-tabs-actions { right: 10px; }
 .reference-layout.platform-linux .tool-panel::before { top: calc(12px - var(--titlebar-height)); }
 @media (max-width: 820px) {
   html .app-shell.reference-layout.platform-linux .tool-panel {
@@ -803,54 +882,34 @@ body.resizing-chat-width .reference-layout .chat-width-handle::after {
   .reference-layout .chat-width-handle::after { transition: none; }
 }
 
-/* 审阅标签使用窗口现有的标题栏，保留各系统窗口按钮的空间。 */
-.reference-layout .review-mode .tool-panel-tabs { gap: 6px; background: var(--review-bg); }
-.reference-layout .review-mode .tool-panel-tab-strip-wrap { flex: 0 1 auto; max-width: calc(100% - 38px); }
-.reference-layout .review-mode .tool-panel-tab { flex-basis: 238px; max-width: 238px; height: 28px; border-radius: 8px; }
-.reference-layout .review-mode .tool-panel-tab-main { height: 28px; font-size: calc(13px * var(--font-ui-scale)); gap: 6px; }
-/* 单个审阅标签要能随可用宽度缩小；Windows/Linux 的窗口按钮会占据标题行右端。 */
-.reference-layout .review-mode .tool-panel-tab-strip-wrap:has(.tool-panel-tab:only-child) {
-  flex-basis: 238px;
-  container: review-tab / inline-size;
+/* 右侧栏放大时覆盖工作区，不改变窗口大小、左侧导航或原先记录的分屏宽度。 */
+.reference-layout.right-panel-expanded :is(.sidebar, .main-panel, .panel-resize-left) { visibility: hidden; }
+.reference-layout.platform-darwin.right-panel-expanded .titlebar-conversation {
+  right: calc(var(--mac-expanded-actions-space, 0px) + 8px);
 }
-.reference-layout .review-mode .tool-panel-tab:only-child { flex: 1; min-width: 0; }
-@container review-tab (max-width: 96px) {
-  .reference-layout .review-mode .tool-panel-tab-main { padding: 0 2px; justify-content: center; }
-  .reference-layout .review-mode .tool-panel-tab-main svg { display: none; }
-  .reference-layout .review-mode .tool-panel-tab-close { margin: 0; padding: 0; flex: none; }
-}
-.reference-layout .review-mode .tool-panel-tab.active { background: var(--review-selected); color: var(--review-fg); font-weight: 550; }
-.reference-layout .review-mode .tool-panel-tab-close { color: var(--review-muted); }
-.reference-layout .review-mode .tool-panel-tabs-actions { position: static; gap: 4px; }
-.reference-layout .review-mode .tool-panel-new-tab { height: 28px; width: 28px; color: var(--review-fg); }
-.reference-layout .review-mode .review-enlarge { position: absolute; right: 44px; top: 7px; color: var(--review-fg); -webkit-app-region: no-drag; }
-.reference-layout .review-mode .tool-panel-tabs-actions .icon-button {
-  position: absolute;
-  top: 8px;
-  right: 10px;
-  width: 28px;
-  height: 28px;
-  color: var(--review-fg);
-  background: var(--review-selected);
-  border-radius: 50%;
-  -webkit-app-region: no-drag;
-}
-.reference-layout.platform-win32 .review-mode .review-enlarge { right: 180px; }
-.reference-layout.platform-win32 .review-mode .tool-panel-tabs-actions .icon-button { right: 148px; }
-.reference-layout .review-mode .tool-panel-scroll { background: var(--review-bg); }
-
-/* 放大只改变当前审阅视图，不覆盖拖动保存的面板宽度。 */
-html .app-shell.reference-layout .review-mode.review-expanded {
+html .app-shell.reference-layout .tool-panel.tool-panel-expanded {
   position: fixed;
   inset: var(--titlebar-height) var(--frame-gap) var(--frame-gap) var(--rail-width);
   width: auto;
   height: auto;
-  z-index: 45;
-  background: var(--review-bg);
-  border-radius: 12px;
+  z-index: var(--expanded-tool-panel-layer);
+  isolation: isolate;
+  overflow: hidden;
+  border-radius: var(--right-panel-radius);
+  background: var(--surface-strong, var(--surface));
   box-shadow: var(--shadow-lg);
 }
-.reference-layout .review-expanded .tool-panel-tabs { position: relative; inset: auto; padding-right: 82px; }
-.reference-layout .review-expanded .tool-panel-tabs-actions .review-enlarge { right: 44px; }
-.reference-layout .review-expanded .tool-panel-tabs-actions .icon-button { right: 10px; }
-.reference-layout .review-expanded::before { display: none; }
+.reference-layout:is(.platform-darwin, .platform-win32, .platform-linux) .tool-panel-expanded .tool-panel-tabs {
+  position: relative;
+  inset: auto;
+  padding-right: 8px;
+  background: var(--surface-strong, var(--surface));
+  border-bottom: 1px solid var(--layout-divider);
+  -webkit-app-region: initial;
+}
+.reference-layout .tool-panel-expanded::before { display: none; }
+.reference-layout .tool-panel-expanded .tool-panel-scroll {
+  border-left: 0;
+  border-radius: 0 0 var(--right-panel-radius) var(--right-panel-radius);
+}
+.reference-layout .review-mode .tool-panel-scroll { background: var(--review-bg); }

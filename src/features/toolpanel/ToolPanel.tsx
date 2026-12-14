@@ -4,7 +4,7 @@
 // scrollToolPanelTabStrip、openToolPanelTab、浏览器工具函数、各种 useState/useEffect 等）
 // 仍留在 App.tsx，这里只通过 props 接收状态与回调。
 import { AlertTriangle, ArrowUpRight, Check, ChevronLeft, ChevronRight, Diff, FileText, FolderOpen, Globe, History, KeyRound, Maximize2, Minimize2, MessageSquarePlus, MonitorSmartphone, MoreVertical, Plus, RefreshCw, Search, X } from "lucide-react";
-import { Activity, createElement, lazy, Suspense, useEffect, useRef, useState } from "react";
+import { Activity, createElement, lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { Dispatch, PointerEvent as ReactPointerEvent, ReactNode, RefObject, SetStateAction } from "react";
 import { t } from "../../i18n";
 import { PanelRightIcon } from "../../app/icons";
@@ -29,6 +29,7 @@ import {
 } from "../browser/browserViewport";
 import type { BrowserControlState, FileChange, ProviderSettings, SessionRecord, WorkspaceEntry } from "../../types";
 import { useLayoutStore, type ToolPanelTab } from "../../state/layoutStore";
+import { positionAddTabMenu } from "./toolPanelMenuPosition";
 
 const FilesSplitPanel = lazy(async () => ({ default: (await import("../files/FilesSplitPanel")).FilesSplitPanel }));
 
@@ -41,6 +42,8 @@ export interface ToolPanelProps {
   pristineMenuPage: boolean;
   menuPageShown: boolean;
   rightPanelOpen: boolean;
+  expanded: boolean;
+  onToggleExpanded: () => void;
   toolPanelAddMenuOpen: boolean;
   toolPanelMenu: ReactNode;
   toolPanelAddMenu: ReactNode;
@@ -133,7 +136,7 @@ const VIEWPORT_RESIZE_HANDLES: ReadonlyArray<{ edge: ViewportResizeEdge; ariaKey
 export function ToolPanel(props: ToolPanelProps) {
   const {
     activeToolPanelKind, toolPanelTabs, activeToolPanelTabId, activeToolPanelTab, toolPanelTabOverflow,
-    pristineMenuPage, menuPageShown, rightPanelOpen, toolPanelAddMenuOpen, toolPanelMenu, toolPanelAddMenu,
+    pristineMenuPage, menuPageShown, rightPanelOpen, expanded, onToggleExpanded, toolPanelAddMenuOpen, toolPanelMenu, toolPanelAddMenu,
     toolPanelTabStripRef,
     workspacePath, workspaceEntries, workspaceOpen, activeSession, settings, sideChatSeed, activeId,
     browserSuggestionsOpen, browserSuggestions, browserSuggestionIndex, browserUrlDraft, browserOpening,
@@ -152,11 +155,31 @@ export function ToolPanel(props: ToolPanelProps) {
     choosePreviewFile, openFilePreview, insertFileToken, refreshWorkspace, openToolPanelTab, shortcutLabel,
   } = props;
 
+  const panelRef = useRef<HTMLElement>(null);
+  const addTabActionRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const panel = panelRef.current;
+    const anchor = addTabActionRef.current;
+    if (!panel || !anchor || !rightPanelOpen || !toolPanelAddMenuOpen) return;
+    const align = () => {
+      const bounds = panel.getBoundingClientRect();
+      const { width, offset } = positionAddTabMenu(bounds.width, anchor.getBoundingClientRect().left - bounds.left);
+      anchor.style.setProperty("--add-tab-menu-width", width + "px");
+      anchor.style.setProperty("--add-tab-menu-offset", offset + "px");
+    };
+    align();
+    const observer = new ResizeObserver(align);
+    observer.observe(panel);
+    if (toolPanelTabStripRef.current) observer.observe(toolPanelTabStripRef.current);
+    return () => observer.disconnect();
+  }, [expanded, pristineMenuPage, rightPanelOpen, toolPanelAddMenuOpen, toolPanelTabStripRef]);
+
   const reviewMode = activeToolPanelKind === "review" && !menuPageShown;
   const reviewRequestId = useViewStore(s => s.reviewRequestId);
   const reviewWorkspace = activeSession?.workspacePath || workspacePath;
-  const [reviewExpanded, setReviewExpanded] = useState(false);
-  useEffect(() => { if (!reviewMode || !rightPanelOpen) setReviewExpanded(false); }, [reviewMode, rightPanelOpen]);
+  const sizeLabel = expanded
+    ? t("toolpanel.restorePanel", "还原右侧面板")
+    : t("toolpanel.expandPanel", "放大右侧面板");
   const openReviewedFile = async (path: string) => {
     if (reviewWorkspace && reviewFileRoot(path, reviewWorkspace, [reviewWorkspace])) return openFilePreview(path, reviewWorkspace);
     try {
@@ -286,7 +309,7 @@ export function ToolPanel(props: ToolPanelProps) {
     : null;
 
   return (
-      <aside className={`tool-panel ${activeToolPanelKind === "browser" ? "browser-mode" : ""}${reviewMode ? " review-mode" : ""}${reviewMode && rightPanelOpen && reviewExpanded ? " review-expanded" : ""}`} aria-label={t("toolpanel.sidebarAria", "右侧工具栏")}>
+      <aside ref={panelRef} className={`tool-panel ${activeToolPanelKind === "browser" ? "browser-mode" : ""}${reviewMode ? " review-mode" : ""}${expanded ? " tool-panel-expanded" : ""}`} aria-label={t("toolpanel.sidebarAria", "右侧工具栏")}>
         <div className="tool-panel-tabs" role="tablist" aria-label={t("toolpanel.tabsAria", "打开的文件和网页")}>
           <div className="tool-panel-tab-strip-wrap">
           <div
@@ -363,9 +386,8 @@ export function ToolPanel(props: ToolPanelProps) {
             </button>
           )}
           </div>
-          {rightPanelOpen && !pristineMenuPage && toolPanelAddMenu}
-          <div className="tool-panel-header-actions tool-panel-tabs-actions" data-menu-root>
-            {!pristineMenuPage && (
+          {!pristineMenuPage && (
+            <div className="tool-panel-add-action" ref={addTabActionRef} data-menu-root>
               <button
                 className={`tool-panel-new-tab ${toolPanelAddMenuOpen ? "active" : ""}`}
                 aria-label={t("toolpanel.openSideAction", "打开侧边操作")}
@@ -375,15 +397,17 @@ export function ToolPanel(props: ToolPanelProps) {
               >
                 <Plus size={18} />
               </button>
-            )}
-            {reviewMode && (
-              <button type="button" className="review-icon review-enlarge" aria-label={reviewExpanded ? "还原审阅面板" : "放大审阅面板"}
-                title={reviewExpanded ? "还原审阅面板" : "放大审阅面板"} onClick={() => setReviewExpanded(value => !value)}>
-                {reviewExpanded ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
-              </button>
-            )}
+              {rightPanelOpen && toolPanelAddMenu}
+            </div>
+          )}
+          <div className="tool-panel-header-actions tool-panel-tabs-actions">
+            <button type="button" className="icon-button subtle tool-panel-expand-button" aria-label={sizeLabel}
+              title={sizeLabel} onClick={onToggleExpanded}>
+              {expanded ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
+            </button>
             <button
-              className="icon-button subtle"
+              type="button"
+              className="icon-button subtle tool-panel-collapse-button"
               aria-label={t("toolpanel.collapsePanel", "收起右侧工具栏")}
               title={t("toolpanel.collapsePanel", "收起右侧工具栏")}
               onClick={() => { setRightPanelOpen(false); setToolPanelAddMenuOpen(false); }}
