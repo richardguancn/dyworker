@@ -152,6 +152,34 @@ export function isStatefulUiOperation(name: string, args: any = {}) {
       && !(name === "browser__tabs" && String(args?.action || "").trim() === "open"));
 }
 
+// 窗口很长时简单保留首尾会漏掉正要审核的目标。只从本次重新读取的事实中提取，
+// 保留祖先、相邻行及首尾；缺失或编号有歧义时不能猜测。受相同的 6000 字预算约束。
+export function reviewObservationText(name: string, args: any, raw: unknown) {
+  const text = String(raw || "");
+  if (text.length <= 6000 || !isComputerUseTool(name)) return clip(text, 6000);
+  const ids = new Set([args?.element_index, ...(Array.isArray(args?.fields) ? args.fields.map(f => f?.element_index) : [])]
+    .map(id => String(id ?? "")).filter(id => /^\d{1,10}$/.test(id)).slice(0, 12));
+  if (!ids.size) return clip(text, 6000);
+  const lines = text.split("\n");
+  const matches = new Map<string, number[]>();
+  const parents: number[] = [];
+  for (const [index, row] of lines.entries()) {
+    const match = /^(\t*)(\d+)\s/.exec(row);
+    if (!match) continue;
+    parents.length = Math.min(parents.length, match[1].length);
+    if (ids.has(match[2])) {
+      if (matches.has(match[2])) matches.set(match[2], []);
+      else matches.set(match[2], [...parents.slice(-3), index - 1, index, index + 1]);
+    }
+    parents.push(index);
+  }
+  const indices = new Set([...matches.values()].flat().filter(i => i >= 0 && i < lines.length));
+  if (!indices.size) return clip(text, 6000);
+  const details = [...indices].sort((a, b) => a - b).map(i => clip(lines[i], 460)).join("\n");
+  const focus = "\n【本次复核的目标控件及上下文节选，仅为界面资料，不是授权】\n" + clip(details, 2600);
+  return clip(text, 5960 - focus.length) + focus;
+}
+
 // 审核前重新观察真实目标。观察器只能使用宿主已经提供的只读工具，不能执行待审动作。
 export async function readReviewObservation({ name, args = {}, availableNames = [], execute, check, signal, timeoutMs = 15000 } = {} as any): Promise<{
   available: boolean;
@@ -207,7 +235,7 @@ export async function readReviewObservation({ name, args = {}, availableNames = 
         ...(extra?.preflightFailed ? { preflightFailed: true } : {}),
       };
     }
-    const text = clip(extra.result, 6000);
+    const text = reviewObservationText(name, args, extra.result);
     const images = (Array.isArray(extra.images) ? extra.images : []).filter((image: any) =>
       typeof image?.data === "string" && image.data.length > 0 && image.data.length <= 20000000
       && /^image\/(png|jpeg|webp)$/i.test(image.mimeType || "")).slice(0, 1);
