@@ -22,7 +22,9 @@
 
 .session-running-icon {
   flex: 0 0 auto;
-  color: #9ca29a;
+  margin-right: 11px;
+  color: var(--ink);
+  opacity: 0.75;
 }
 
 /* 挂起等待唤醒：比运行态更弱，只做"这个会话暂时发不出消息"的提示 */
@@ -30,19 +32,6 @@
   flex: 0 0 auto;
   color: #b3b8ae;
   opacity: 0.9;
-}
-
-.session-item:hover {
-  background: var(--sidebar-hover);
-  color: #30332e;
-}
-
-.session-item.active {
-  border-color: var(--border);
-  background: var(--sidebar-active);
-  box-shadow: var(--shadow-sm);
-  color: #262923;
-  font-weight: 590;
 }
 
 .workspace-section {

@@ -430,7 +430,7 @@ body.resizing-panels .app-shell {
 
 .workspace-session-list {
   display: grid;
-  gap: 3px;
+  gap: 2px;
 }
 
 .workspace-session-group {
@@ -438,52 +438,69 @@ body.resizing-panels .app-shell {
   min-width: 0;
 }
 
-.workspace-session-row {
+.workspace-session-row,
+.session-item-wrap {
+  position: relative;
   display: flex;
   align-items: center;
   min-width: 0;
+  border-radius: 10px;
+  transition: background 120ms ease;
 }
 
-.workspace-session-heading {
+.workspace-session-row:hover,
+.session-item-wrap:hover {
+  background: var(--sidebar-hover);
+}
+
+.workspace-session-row.active,
+.session-item-wrap.active {
+  background: color-mix(in srgb, var(--ink) 6%, transparent);
+}
+
+.workspace-session-heading,
+.session-item {
   flex: 1;
   min-width: 0;
-  min-height: 36px;
+  min-height: max(30px, 2em);
   display: flex;
   align-items: center;
-  gap: 7px;
-  padding: 0 9px;
+  gap: 8px;
+  padding: 0 8px;
   border: 0;
-  border-radius: 12px;
+  border-radius: inherit;
   background: transparent;
-  color: #747870;
-  font-size: calc(13.5px * var(--font-ui-scale, 1));
+  color: color-mix(in srgb, var(--ink) 82%, transparent);
+  font-size: calc(14px * var(--font-ui-scale, 1));
   text-align: left;
   cursor: pointer;
-  transition: background 120ms ease, color 120ms ease;
+  transition: color 120ms ease;
 }
 
-.workspace-session-actions {
+.workspace-session-heading > svg {
+  flex: none;
+  stroke-width: 1.7;
+}
+
+/* 隐藏操作时让出标题空间，键盘仍可直接切到操作按钮。 */
+.workspace-session-actions,
+.session-menu-button {
+  position: absolute;
+  right: 0;
   display: flex;
-  flex: 0 0 auto;
+  flex: none;
   align-items: center;
   gap: 1px;
-  padding-right: 2px;
+  margin-right: 6px;
   opacity: 0;
-  visibility: hidden;
   pointer-events: none;
-  transition: opacity 120ms ease, visibility 120ms ease;
 }
 
-.workspace-session-actions .icon-button {
-  width: 27px;
-  height: 27px;
-  border-radius: 8px;
-}
-
-.workspace-session-group:hover .workspace-session-actions,
-.workspace-session-group:focus-within .workspace-session-actions {
+.workspace-session-row:is(:hover, :has(:focus-visible, .icon-button[aria-expanded="true"])) .workspace-session-actions,
+.session-item-wrap:is(:hover, :has(:focus-visible)) .session-menu-button,
+.session-menu-button[aria-expanded="true"] {
+  position: static;
   opacity: 1;
-  visibility: visible;
   pointer-events: auto;
 }
 
@@ -512,13 +529,13 @@ body.resizing-panels .app-shell {
   color: #7b8077;
 }
 
-.workspace-session-heading:hover,
-.workspace-session-group.expanded .workspace-session-heading:hover {
-  background: var(--sidebar-hover);
-  color: #393d36;
+.workspace-session-row:is(:hover, .active) .workspace-session-heading,
+.session-item-wrap:is(:hover, .active) .session-item {
+  color: var(--ink);
 }
 
-.workspace-session-heading > span {
+.workspace-session-heading > span,
+.session-title {
   min-width: 0;
   flex: 1;
   overflow: hidden;
@@ -527,8 +544,12 @@ body.resizing-panels .app-shell {
 }
 
 .workspace-session-items {
-  margin: 2px 0 6px 21px;
-  padding-left: 0;
+  margin: 2px 0 6px;
+}
+
+.workspace-session-items .session-item,
+.workspace-session-items .workspace-sessions-toggle {
+  padding-left: 32px;
 }
 
 .workspace-sessions-actions {
@@ -579,34 +600,8 @@ body.resizing-panels .app-shell {
   color: var(--ink);
 }
 
-.session-item-wrap {
-  position: relative;
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  min-width: 0;
-}
-
-.session-item-wrap .session-item {
-  flex: 1;
-  min-width: 0;
-}
-
 .session-item-wrap.active .session-item {
-  border-color: transparent;
-  background: var(--sidebar-active);
-  box-shadow: none;
-  color: #262923;
-  font-weight: 590;
-}
-
-.session-menu-button {
-  flex: 0 0 auto;
-  opacity: 0;
-}
-
-.session-item-wrap:hover .session-menu-button {
-  opacity: 1;
+  font-weight: 500;
 }
 
 .session-menu {
