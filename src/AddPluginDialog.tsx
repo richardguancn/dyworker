@@ -224,15 +224,23 @@ export function AddPluginDialog({
     }
   };
 
+  const openInstalled = async (entryId: string) => {
+    const mounted = await pluginHotMountRef.current.mountClientPlugin(entryId, { openSlot: true });
+    onInstalled();
+    if (!mounted.ok) {
+      setError(`插件已安装，但界面同步失败：${mounted.error || "请在插件页重新加载"}`);
+      return;
+    }
+    onClose();
+  };
+
   const enableInstalled = async () => {
     if (!bridge || !result?.entryId) return;
     setBusy("enable");
     try {
       const enabled = await bridge.enablePlugin(result.entryId);
       if (!enabled?.ok) { setError(enabled?.error || "插件启用失败"); return; }
-      await pluginHotMountRef.current.mountClientPlugin(result.entryId, { openSlot: true }).catch(() => null);
-      onInstalled();
-      onClose();
+      await openInstalled(result.entryId);
     } catch (enableError: any) {
       setError(String(enableError?.message || enableError));
     } finally {
@@ -323,11 +331,8 @@ export function AddPluginDialog({
         return;
       }
       const targetEntryId = imported.entryId || imported.id || imported.packageName || sharePreview?.packageName || "";
-      if (targetEntryId) {
-        await pluginHotMountRef.current.mountClientPlugin(targetEntryId, { openSlot: true }).catch(() => null);
-      }
-      onInstalled();
-      onClose();
+      if (targetEntryId) await openInstalled(targetEntryId);
+      else { onInstalled(); onClose(); }
     } catch (err: any) {
       setError(String(err?.message || err));
     } finally {
@@ -393,9 +398,7 @@ export function AddPluginDialog({
         setError(enabled?.error || "启用插件失败");
         return;
       }
-      await pluginHotMountRef.current.mountClientPlugin(entryId, { openSlot: true }).catch(() => null);
-      onInstalled();
-      onClose();
+      await openInstalled(entryId);
     } catch (err: any) {
       setError(String(err?.message || err));
     } finally {

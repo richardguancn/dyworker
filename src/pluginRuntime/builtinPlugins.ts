@@ -9,6 +9,7 @@
 // 失败只记录不抛：某个内置插件坏了不该影响应用启动。
 
 import { installClientRuntime, loadBundleScript, loadedBundle } from "./index.ts";
+import { serializeClients } from "./hotClient.ts";
 import { clientHost } from "./clientHostSingleton.ts";
 import { buildPluginBundleVisualMap, useLayoutStore } from "../state/layoutStore.ts";
 
@@ -20,6 +21,10 @@ export interface BuiltinLoadResult {
 }
 
 export async function loadBuiltinClientHalves(bridge: any = (globalThis as any).dyworker, includeExternal = false): Promise<BuiltinLoadResult[]> {
+  return serializeClients(clientHost(), () => loadStartupClients(bridge, includeExternal));
+}
+
+async function loadStartupClients(bridge: any, includeExternal: boolean): Promise<BuiltinLoadResult[]> {
   const results: BuiltinLoadResult[] = [];
   if (!bridge?.listPlugins) return results;
 
@@ -39,6 +44,7 @@ export async function loadBuiltinClientHalves(bridge: any = (globalThis as any).
 
   for (const entry of entries) {
     if ((!entry?.builtin && !(includeExternal && entry.client)) || entry.disabled) continue;
+    if (clientHost().records_().some(row => row.id === entry.id && row.ok)) continue;
     try {
       const info = await bridge.pluginClientBundles(entry.id);
       if (!info?.ok) {

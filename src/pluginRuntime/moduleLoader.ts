@@ -13,6 +13,9 @@ export interface LoaderOptions {
 const strip = (id: string) => id.replace(/\/client$/, '');
 export class ClientModuleLoader {
   private readonly records = new Map<string, LoadedBundle>();
+  // document.currentScript 是本次注册的真实来源；并行加载不能以全局最后新增 id 猜测。
+  private readonly scripts = new WeakMap<object, LoadedBundle>();
+  fromScript(script: object) { return this.scripts.get(script); }
   private readonly missingCount = new Map<string, number>();
   private readonly provided = new Set<string>();
   private readonly registration: any = { mode: 'queue', pendingQueue: [] };
@@ -45,6 +48,8 @@ export class ClientModuleLoader {
     const owner = strip(String(descriptor?.id || ''));
     const id = descriptor?.chunk ? `${owner}/${descriptor.chunk}` : owner;
     const record: LoadedBundle = { id, exports: undefined, requires: [], missing: [] };
+    const source = this.target?.document?.currentScript ?? (typeof document === "undefined" ? null : document.currentScript);
+    if (source && !descriptor?.chunk) this.scripts.set(source, record);
     if (!id || typeof descriptor?.factory !== 'function') {
       record.error = 'bundle 没有提供 id 或 factory'; this.records.set(id, record); return record;
     }

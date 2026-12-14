@@ -55,7 +55,9 @@ export class ToolsService extends Service {
   registry = new Map();
   /** 保留前缀：插件不得占用 */
   reserved;
-  executionState = { count: 0 };
+  executionState = { count: 0, revision: 0 };
+  // 不能用名称或 schema 作版本，同名工具的实现也会变化。
+  get revision() { return this.executionState.revision; }
   get executing() { return this.executionState.count; }
 
   constructor(ctx, config = {} as any) {
@@ -105,8 +107,11 @@ export class ToolsService extends Service {
       handler,
     };
     this.registry.set(finalName, entry);
+    this.executionState.revision++;
     const dispose = () => {
-      if (this.registry.get(finalName) === entry) this.registry.delete(finalName);
+      if (this.registry.get(finalName) !== entry) return;
+      this.registry.delete(finalName);
+      this.executionState.revision++;
     };
     // 注册自身受调用方 fiber 生命周期管理，插件重载/覆盖安装时自动注销旧工具，避免报「工具已注册」
     this.ctx?.effect?.(() => dispose);
@@ -146,7 +151,10 @@ export class ToolsService extends Service {
    * @param source "agent"（模型在任务里调用，已经过审批链）| "internal"（插件内部/后台调用）
    */
   async execute(name, args = {}, { sessionId = "", runId = "", source = "internal", audit = true,
-    signal = undefined, workspacePath = "", timeoutMs = 120_000 }: any = {}) {
+    signal = undefined, workspacePath = "", timeoutMs = 120_000, expectedRevision }: any = {}) {
+    if (expectedRevision != null && expectedRevision !== this.revision) {
+      return { ok: false, blocked: true, error: "插件已在本轮更新，本次未执行。请按最新工具定义重新发起调用。" };
+    }
     const entry = this.registry.get(String(name || ""));
     if (!entry) return { ok: false, error: `未知工具：${name}` };
 

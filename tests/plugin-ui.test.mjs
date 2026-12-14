@@ -6,6 +6,12 @@ import { readStylesSource } from "./helpers/module-source.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { runInNewContext } from "node:vm";
+import { createRequire } from "node:module";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import ts from "typescript";
+import * as pagination from "../src/lib/pagination.ts";
 import { readRendererSource } from "./helpers/renderer-source.mjs";
 
 const read = (relative) => readFileSync(new URL(relative, import.meta.url), "utf8");
@@ -117,13 +123,53 @@ test("样式覆盖：插件页用到的类名都在 styles.css 里定义（类�
 });
 
 test("插件页打开时：会话列表不显示选中高亮，点会话（含当前选中）都能切回", () => {
-  // 高亮要把插件页状态算进去：主内容区不是会话时，列表不该显示"当前选中"
-  assert.match(app, /const selected = session\.id === activeId && !pluginsPageOpen && !botTeamPageOpen;/,
-    "会话高亮必须在插件页打开时失效");
-  assert.match(app, /\$\{selected \? "active" : ""\}/, "高亮要改用 selected");
-  // 点会话必须先关插件页：点"当前已选中"的会话时 activeId 不变，只靠 effect 关不掉
-  assert.match(app, /const selectSession = \(session: SessionRecord\) => \{[\s\S]{0,400}?setPluginsPageOpen\(false\);/,
-    "selectSession 必须先关闭插件页");
+  // 实际渲染 Sidebar，而不是锁定高亮逻辑的实现表达式。
+  const source = read("../src/app/Sidebar.tsx");
+  const code = ts.transpileModule(source, { compilerOptions: {
+    module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX,
+  } }).outputText;
+  const require = createRequire(import.meta.url);
+  const mocks = {
+    "../AppLogo": { AppLogo: () => null },
+    "../lib/pluginIcons": {},
+    "../PluginSlotView": { PluginSlotView: () => null },
+    "../lib/pagination": pagination,
+    "../lib/text": { WORKSPACE_SESSION_LIMIT: 5, displayWorkspace: path => path },
+    "../state/lanShareStore": {},
+    "../state/layoutStore": { useLayoutStore: selector => selector({ pluginBundleVisuals: {} }) },
+    "../state/settingsStore": { useSettingsStore: selector => selector({ settings: {} }) },
+    "../i18n": { t: (_key, fallback) => fallback },
+  };
+  const exports = {};
+  runInNewContext(code, { exports, require: id => Object.hasOwn(mocks, id) ? mocks[id] : require(id) });
+  const sessions = [{ id: "a", title: "会话甲" }, { id: "b", title: "会话乙" }];
+  const render = (overrides) => renderToStaticMarkup(createElement(exports.Sidebar, {
+    platform: "darwin", activeId: "a", query: "", recentExpanded: true, sessions,
+    workspaceSessionGroups: { recent: sessions, workspaces: [{ path: "/sample", sessions }] },
+    workspaceGroupOpen: { "/sample": false }, workspaceSessionVisibleCounts: {},
+    pluginWorkspacePages: [], runningSessionIds: new Set(), sleepingSessions: {},
+    sessionPendingInboxCount: () => 0, ...overrides,
+  }));
+  const selected = /<button class="session-item active" title="会话甲"/;
+  const selectedWorkspace = /class="workspace-session-row active"/;
+  const conversation = render({});
+  assert.match(conversation, selected);
+  assert.match(conversation, selectedWorkspace);
+  assert.doesNotMatch(conversation, /session-item active" title="会话乙"/);
+  for (const mode of [{ pluginsPageOpen: true }, { botTeamPageOpen: true }, { activeWorkspacePage: { pluginId: "addon" } }]) {
+    const html = render(mode);
+    assert.doesNotMatch(html, selected);
+    assert.doesNotMatch(html, selectedWorkspace);
+    assert.match(html, /<button class="session-item " title="会话甲"/);
+    assert.match(html, /<button class="session-item " title="会话乙"/);
+  }
+  // 点当前会话也要走同一入口；它不改变 activeId，不能依赖 activeId 的 effect 清理页面。
+  assert.match(source, /className=\{`session-item [^\r\n]*onClick=\{\(\) => selectSession\(session\)\}/);
+  const selectSession = read("../src/App.tsx").split("const selectSession = (session: SessionRecord) => {")[1]?.split("setActiveId(session.id)")[0];
+  assert.ok(selectSession);
+  for (const call of ["setPluginsPageOpen(false)", "setBotTeamPageOpen(false)", "setActiveWorkspacePage(null)"]) {
+    assert.ok(selectSession.includes(call), `切换会话须在更新 activeId 前调用 ${call}`);
+  }
 });
 
 test("安装源：官方源 / 中国大陆镜像源 / 自定义地址 三选一，自定义带地址输入与说明", () => {

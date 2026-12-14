@@ -163,7 +163,12 @@ export function ActionCardBlock({ code }: { code: string }) {
       }
 
       const finalSlot = (result.slot as ActionCardSlot) || (chosenSlot === "custom" ? "workspace.page" : chosenSlot);
-      await pluginHotMountRef.current.mountClientPlugin(result.pluginId, { openSlot: finalSlot });
+      const mounted = await pluginHotMountRef.current.mountClientPlugin(result.pluginId, { openSlot: finalSlot });
+      if (!mounted.ok) {
+        updateDecision({ status: "failed", pluginId: result.pluginId, pluginDir: result.pluginDir,
+          error: mounted.error || "插件已安装，但界面同步失败", reportedToModel: false });
+        return;
+      }
       updateDecision({
         status: "created",
         pluginId: result.pluginId,
@@ -216,12 +221,12 @@ export function ActionCardBlock({ code }: { code: string }) {
     setLocalError("");
     setBusyAction("undoing");
     try {
-      await pluginHotMountRef.current.unmountClientPlugin(savedDecision?.pluginId || targetSpec, savedDecision?.pluginName || "");
       const res = await window.dyworker?.uninstallPlugin?.(targetSpec);
-      if (res && !res.ok && !/不存在|找不到/.test(String(res.error || ""))) {
-        setLocalError(res.error || "卸载插件失败");
+      if (!res || (!res.ok && !/不存在|找不到/.test(String(res.error || "")))) {
+        setLocalError(res?.error || "卸载插件失败");
         return;
       }
+      await pluginHotMountRef.current.unmountClientPlugin(savedDecision?.pluginId || targetSpec, savedDecision?.pluginName || "");
       updateDecision({ status: "undone", error: undefined, reportedToModel: false });
     } catch (error: any) {
       setLocalError(String(error?.message || error));
@@ -253,15 +258,18 @@ export function ActionCardBlock({ code }: { code: string }) {
         if (found) {
           targetPluginId = found.id;
           if (found.disabled && bridge.enablePlugin) {
-            await bridge.enablePlugin(found.id);
+            const enabled = await bridge.enablePlugin(found.id);
+            if (!enabled?.ok) throw new Error(enabled?.error || "恢复启用失败");
           }
         }
       } else if (bridge.enablePlugin && savedDecision?.pluginId) {
-        await bridge.enablePlugin(savedDecision.pluginId).catch(() => null);
+        const enabled = await bridge.enablePlugin(savedDecision.pluginId);
+        if (!enabled?.ok) throw new Error(enabled?.error || "恢复启用失败");
       }
-      await pluginHotMountRef.current.mountClientPlugin(targetPluginId, {
+      const mounted = await pluginHotMountRef.current.mountClientPlugin(targetPluginId, {
         openSlot: chosenSlot === "custom" ? "workspace.page" : chosenSlot,
       });
+      if (!mounted.ok) throw new Error(mounted.error || "插件已恢复，但界面同步失败");
       updateDecision({
         status: "created",
         pluginId: targetPluginId,

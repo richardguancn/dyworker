@@ -27,7 +27,7 @@ export function pluginsIpcPlugin(deps: any = {}) {
     // 而 loader 内部实现（EntryGroup.create 等）自己会读 this.ctx.loader。
     // 也就是说"驱动 loader 的操作"必须在持有 loader 权限的 fiber 里执行——
     // 这是 cordis 的设计，封装不掉，凡是调用 ctx.plugins 变更类方法都要带上。
-    inject: ["plugins", "ipc", "loader", "pluginCatalog"],
+    inject: ["plugins", "ipc", "loader", "pluginCatalog", "tools"],
     apply(ctx) {
       const host = ctx.plugins;
       const mods=ctx.get('mods');
@@ -94,7 +94,11 @@ export function pluginsIpcPlugin(deps: any = {}) {
       }));
       ctx.effect(() => ctx.ipc.handle("plugins:uninstall", (_event, id) => host.uninstall({ spec: id })));
       // 重新读清单（手工编辑过 dyworker.yml 后用）
-      ctx.effect(() => ctx.ipc.handle("plugins:reload", () => host.reload().then((result) => ({ ok: true, ...result }))));
+      ctx.effect(() => ctx.ipc.handle("plugins:reload", async () => {
+        if (ctx.tools?.executing) return { ok: false, error: "插件工具正在执行，请稍后重载清单" };
+        const result = await host.reload();
+        return { ...result, ok: result?.ok !== false };
+      }));
 
       // 客户端半边（dsh.client）：只解析入口并给出自定义协议 URL，脚本由渲染端加载执行
       ctx.effect(() => ctx.ipc.handle("plugins:client-bundles", (_event, id) => host.clientBundles(id)));
