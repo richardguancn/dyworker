@@ -2,7 +2,7 @@
 // 机械搬运，不改类名/文案/aria；App 内部逻辑（selectSession、createTask 等）仍留在 App.tsx，
 // 这里只通过 props 接收状态与回调。
 import { Bell, Bot, ChevronDown, ChevronRight, Download, Folder, FolderOpen, LayoutGrid, LoaderCircle, Moon, MoreHorizontal, Package, Pin, Radio, Search, SquarePen, X } from "lucide-react";
-import type { Dispatch, ReactNode, SetStateAction } from "react";
+import { useMemo, type Dispatch, type ReactNode, type SetStateAction } from "react";
 import { AppLogo } from "../AppLogo";
 import { PluginGlyph, resolvePluginVisual } from "../lib/pluginIcons";
 import { PluginSlotView } from "../PluginSlotView";
@@ -84,6 +84,10 @@ export interface SidebarProps {
   sessionPendingInboxCount: (sessionId: string) => number;
 }
 
+function RunningIndicator() {
+  return <LoaderCircle className="spin session-running-icon" size={14} role="status" aria-label="任务正在进行" />;
+}
+
 export function Sidebar(props: SidebarProps) {
   const {
     desktopToolbarLayout, newTaskButton, platform,
@@ -117,11 +121,23 @@ export function Sidebar(props: SidebarProps) {
     });
   };
 
+  const selectedId = pluginsPageOpen || botTeamPageOpen || activeWorkspacePage ? null : activeId;
+  // 收起时仍统计整个项目，包括搜索结果和当前分页之外的任务。
+  const runningWorkspaces = useMemo(() => {
+    const paths = new Set<string>();
+    if (!runningSessionIds.size) return paths;
+    for (const session of sessions) {
+      if (session.workspacePath && runningSessionIds.has(session.id)) {
+        paths.add(session.workspacePath.trim());
+      }
+    }
+    return paths;
+  }, [sessions, runningSessionIds]);
+
   const renderSessionItem = (session: SessionRecord) => {
-    // 插件页打开时主内容区不是会话，会话列表就**不该再显示"当前选中"高亮**——
-    // 否则用户会以为这个会话仍可点击选中（实际点了没反应：activeId 没变）。
-    const selected = session.id === activeId && !pluginsPageOpen && !botTeamPageOpen;
-    return ((selected) => (
+    const selected = session.id === selectedId;
+    const running = runningSessionIds.has(session.id);
+    return (
     <div className={`session-item-wrap ${selected ? "active" : ""} ${session.pinned ? "pinned" : ""} ${session.archived ? "archived" : ""}`} key={session.id} data-menu-root>
       {renamingId === session.id ? (
         <input
@@ -140,14 +156,13 @@ export function Sidebar(props: SidebarProps) {
           {session.channel && (
             <span className={`session-channel-badge ${session.channel}`}>{session.channel === "qq" ? "QQ" : session.channel === "feishu" ? "飞书" : "微信"}</span>
           )}
-          <span>{session.title}</span>
+          <span className="session-title">{session.title}</span>
           {session.unread && <span className="session-unread-dot" role="status" aria-label="有新的完成结果" title="有新的完成结果" />}
           {sessionPendingInboxCount(session.id) > 0 && (
             <span className="session-pending-dot" role="status" aria-label="有待审批事项" title="该任务有待确认的审批或提问" />
           )}
-          {runningSessionIds.has(session.id) && <LoaderCircle className="spin session-running-icon" size={15} />}
           {/* 挂起等待唤醒：列表里给出可见标记，否则用户不知道这个会话为什么发不出消息 */}
-          {!runningSessionIds.has(session.id) && sleepingSessions[session.id] && (
+          {!running && sleepingSessions[session.id] && (
             <Moon
               className="session-sleeping-icon"
               size={14}
@@ -159,6 +174,7 @@ export function Sidebar(props: SidebarProps) {
       <button
         className="icon-button subtle tiny session-menu-button"
         aria-label="任务操作"
+        aria-expanded={sessionMenuId === session.id}
         onClick={(event) => {
           event.stopPropagation();
           setWorkspaceMenuPath(null);
@@ -167,6 +183,7 @@ export function Sidebar(props: SidebarProps) {
       >
         <MoreHorizontal size={14} />
       </button>
+      {running && <RunningIndicator />}
       {sessionMenuId === session.id && (
         <div className="session-menu" role="menu">
           <button role="menuitem" onClick={() => { setSessionMenuId(null); setRenamingId(session.id); }}>重命名</button>
@@ -197,7 +214,7 @@ export function Sidebar(props: SidebarProps) {
         </div>
       )}
     </div>
-    ))(selected && !activeWorkspacePage);
+    );
   };
 
   return (
@@ -267,6 +284,8 @@ export function Sidebar(props: SidebarProps) {
             {workspaceGroupOpen.__projects__ !== false && <div className="workspace-session-list">
                 {workspaceSessionGroups.workspaces.map((group) => {
                   const expanded = workspaceGroupOpen[group.path] ?? group.path === workspacePath;
+                  const selected = !expanded && group.sessions.some((session) => session.id === selectedId);
+                  const running = !expanded && runningWorkspaces.has(group.path);
                   const isSearching = query.trim() !== "";
                   const totalSessions = group.sessions.length;
                   const visibleCount = resolveWorkspaceVisibleCount(
@@ -280,7 +299,7 @@ export function Sidebar(props: SidebarProps) {
                   const showPagination = totalSessions > WORKSPACE_SESSION_LIMIT && !isSearching;
                   return (
                     <div className={`workspace-session-group ${expanded ? "expanded" : ""} ${group.pinned ? "pinned" : ""}`} key={group.path} data-menu-root>
-                      <div className="workspace-session-row">
+                      <div className={`workspace-session-row ${selected ? "active" : ""}`}>
                         <button
                           className="workspace-session-heading"
                           onClick={() => {
@@ -317,6 +336,7 @@ export function Sidebar(props: SidebarProps) {
                             <SquarePen size={15} />
                           </button>
                         </div>
+                        {running && <RunningIndicator />}
                       </div>
                       {workspaceMenuPath === group.path && (
                         <div className="session-menu workspace-menu" role="menu">
