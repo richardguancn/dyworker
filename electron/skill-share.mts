@@ -11,7 +11,7 @@ import { createHash } from "node:crypto";
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import AdmZip from "adm-zip";
-import { discoverFileSkills, parseSkillDocument } from "./skills.mts";
+import { discoverFileSkills, parseSkillDocument, SKILL_IMPORT_STAGE_PREFIX } from "./skills.mts";
 
 export const SKILL_SHARE_FORMAT = "dyworker-skill-share";
 export const SKILL_SHARE_VERSION = 1;
@@ -20,10 +20,10 @@ export const SKILL_SHARE_EXTENSION = "dyskill";
 
 export const MAX_SKILL_ARCHIVE_BYTES = 20 * 1024 * 1024;
 export const MAX_SKILL_UNPACKED_BYTES = 60 * 1024 * 1024;
-export const MAX_SKILL_ENTRY_COUNT = 500;
+export const MAX_SKILL_ENTRY_COUNT = 5000; // 整包含清单，仍受压缩与解压体积双重限制。
 
-const SKIP_DIR_NAMES = new Set(["node_modules", ".git", "__MACOSX"]);
-const SKIP_FILE_NAMES = new Set([".DS_Store", "Thumbs.db"]);
+const SKIP_DIR_NAMES = new Set(["node_modules", ".git", "__MACOSX", "__pycache__", ".venv", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".cache", ".next", ".ssh", ".aws", ".gnupg", ".env"]);
+const SKIP_FILE_NAMES = new Set([".ds_store", "thumbs.db", ".npmrc", ".pypirc", ".netrc", "credentials.json", "secrets.json", "id_rsa", "id_ed25519", "id_ecdsa"]);
 
 export interface SkillShareManifestEntry {
   mode: "template" | "directory";
@@ -55,9 +55,11 @@ function isInsideRoot(rootDir: string, targetPath: string): boolean {
 
 function shouldSkipName(name: string, isDir: boolean): boolean {
   if (!name) return true;
+  name = name.toLowerCase();
   if (isDir) return SKIP_DIR_NAMES.has(name);
   if (SKIP_FILE_NAMES.has(name)) return true;
-  if (name.endsWith(".log") || name.endsWith(".tmp")) return true;
+  if (name.startsWith(".env") && !/^\.env(?:\.[a-z0-9_-]+)*\.(?:example|sample|template)$/.test(name)) return true;
+  if (/\.(?:log|tmp|pyc|pyo|pem|key|p12|pfx)$/.test(name)) return true;
   return false;
 }
 
@@ -97,55 +99,98 @@ function normalizeZipEntryName(rawName: string): string | null {
   return segments.join("/");
 }
 
-async function collectDirectoryFiles(
-  rootDir: string,
+// 有界文件 I/O，避免成千文件依次等待，也不为每个文件同时占用句柄。
+const SKILL_IO_BATCH_SIZE = 16;
+type SkillFile = { relPath: string; buffer: Buffer };
+type SkillBudget = { remainingEntries: number; remainingBytes: number };
+
+async function settleSkillIO<T, R>(items: T[], op: (item: T) => Promise<R>): Promise<R[]> {
+  const results = await Promise.allSettled(items.map(op));
+  return results.map((result) => {
+    if (result.status === "rejected") throw result.reason;
+    return result.value;
+  });
+}
+
+async function forEachSkillIO<T>(items: T[], op: (item: T) => Promise<unknown>): Promise<void> {
+  for (let index = 0; index < items.length; index += SKILL_IO_BATCH_SIZE) {
+    await settleSkillIO(items.slice(index, index + SKILL_IO_BATCH_SIZE), op);
+  }
+}
+
+async function* walkSkillFiles(
   realRoot: string,
   currentDir: string,
-  out: Array<{ relPath: string; buffer: Buffer }>,
   visited = new Set<string>(),
-): Promise<void> {
+): AsyncGenerator<string> {
   const realCurrent = await fs.realpath(currentDir).catch(() => "");
-  if (!realCurrent || !isInsideRoot(realRoot, realCurrent) || visited.has(realCurrent)) {
-    return;
-  }
+  if (!realCurrent || !isInsideRoot(realRoot, realCurrent) || visited.has(realCurrent)) return;
   visited.add(realCurrent);
 
   const entries = await fs.readdir(currentDir, { withFileTypes: true }).catch(() => []);
   entries.sort((a, b) => a.name.localeCompare(b.name));
-
   for (const entry of entries) {
     const fullPath = path.join(currentDir, entry.name);
-    if (entry.isDirectory()) {
-      if (shouldSkipName(entry.name, true)) continue;
-      await collectDirectoryFiles(rootDir, realRoot, fullPath, out, visited);
-      continue;
-    }
-
     let isFile = entry.isFile();
-    let isDir = false;
+    let isDir = entry.isDirectory();
     if (entry.isSymbolicLink()) {
       const realTarget = await fs.realpath(fullPath).catch(() => "");
       if (!realTarget || !isInsideRoot(realRoot, realTarget)) continue;
+      // 不允许用链接别名把已排除的缓存或凭据带进分享包。
+      const parts = path.relative(realRoot, realTarget).split(path.sep);
+      if (parts.some((part, index) => shouldSkipName(part, index < parts.length - 1))) continue;
       const stat = await fs.stat(realTarget).catch(() => null);
-      if (!stat) continue;
-      if (stat.isDirectory()) isDir = true;
-      else if (stat.isFile()) isFile = true;
+      isDir = Boolean(stat?.isDirectory() && !shouldSkipName(path.basename(realTarget), true));
+      isFile = Boolean(stat?.isFile());
     }
-
     if (isDir) {
-      if (shouldSkipName(entry.name, true)) continue;
-      await collectDirectoryFiles(rootDir, realRoot, fullPath, out, visited);
-      continue;
+      if (!shouldSkipName(entry.name, true)) yield* walkSkillFiles(realRoot, fullPath, visited);
+    } else if (isFile && !shouldSkipName(entry.name, false)) {
+      yield fullPath;
     }
-
-    if (!isFile || shouldSkipName(entry.name, false)) continue;
-    if (out.length >= MAX_SKILL_ENTRY_COUNT) {
-      throw new Error(`技能包含的文件数量超过上限（最多 ${MAX_SKILL_ENTRY_COUNT} 个文件）`);
-    }
-    const relPath = path.relative(rootDir, fullPath).split(path.sep).join("/");
-    const buffer = await fs.readFile(fullPath);
-    out.push({ relPath, buffer });
   }
+}
+
+async function collectDirectoryFiles(rootDir: string, realRoot: string, budget: SkillBudget): Promise<SkillFile[]> {
+  const out: SkillFile[] = [];
+  let pending: string[] = [];
+  const flush = async () => {
+    const batch = pending;
+    pending = [];
+    const files = await settleSkillIO(batch, async (file) => {
+      const handle = await fs.open(file, "r");
+      try {
+        const stat = await handle.stat();
+        if (!stat.isFile()) throw new Error("技能文件在打包期间发生变化，请重试");
+        // 同一事件循环中先预扣预算再读取，并发不会越过解压容量上限。
+        if (stat.size > budget.remainingBytes) throw new Error("个人技能解压体积超过 60MB 限制，请分批分享或精简附件");
+        budget.remainingBytes -= stat.size;
+        const data = Buffer.allocUnsafe(stat.size + 1);
+        let offset = 0;
+        while (offset < data.length) {
+          const { bytesRead } = await handle.read(data, offset, data.length - offset, offset);
+          if (bytesRead === 0) break;
+          offset += bytesRead;
+        }
+        if (offset !== stat.size) throw new Error("技能文件在打包期间发生变化，请重试");
+        return { relPath: path.relative(rootDir, file).split(path.sep).join("/"), buffer: data.subarray(0, offset) };
+      } finally {
+        await handle.close();
+      }
+    });
+    out.push(...files);
+  };
+
+  for await (const file of walkSkillFiles(realRoot, rootDir)) {
+    if (budget.remainingEntries <= 0) {
+      throw new Error(`技能分享包超过 ${MAX_SKILL_ENTRY_COUNT - 1} 个技能文件，请分批分享；单个技能超限时请移走不需要的附件`);
+    }
+    budget.remainingEntries -= 1;
+    pending.push(file);
+    if (pending.length >= SKILL_IO_BATCH_SIZE) await flush();
+  }
+  if (pending.length) await flush();
+  return out;
 }
 
 /** 将一个或多个个人技能打包为 .dyskill ZIP 缓冲区 */
@@ -174,6 +219,7 @@ export async function buildSkillSharePackage(
 
   const zip = new AdmZip();
   const manifestEntries: SkillShareManifestEntry[] = [];
+  const budget = { remainingEntries: MAX_SKILL_ENTRY_COUNT - 1, remainingBytes: MAX_SKILL_UNPACKED_BYTES };
   let templateCount = 0;
   let directoryCount = 0;
   let totalFileCount = 0;
@@ -190,8 +236,12 @@ export async function buildSkillSharePackage(
       if (!realDir) {
         return { ok: false, error: `技能「${name}」所在目录不存在或不可读取` };
       }
-      const files: Array<{ relPath: string; buffer: Buffer }> = [];
-      await collectDirectoryFiles(skillDir, realDir, skillDir, files);
+      let files: SkillFile[];
+      try {
+        files = await collectDirectoryFiles(skillDir, realDir, budget);
+      } catch (error) {
+        return { ok: false, error: String((error as Error)?.message || error) };
+      }
       if (!files.some((file) => file.relPath === "SKILL.md")) {
         return { ok: false, error: `技能「${name}」目录中缺少 SKILL.md` };
       }
@@ -233,7 +283,11 @@ export async function buildSkillSharePackage(
     skills: manifestEntries,
   };
 
-  zip.addFile(SKILL_SHARE_MANIFEST_FILE, Buffer.from(JSON.stringify(manifest, null, 2), "utf8"));
+  const manifestData = Buffer.from(JSON.stringify(manifest, null, 2), "utf8");
+  if (manifestData.length > budget.remainingBytes) {
+    return { ok: false, error: "个人技能解压体积超过 60MB 限制，请分批分享或精简附件" };
+  }
+  zip.addFile(SKILL_SHARE_MANIFEST_FILE, manifestData);
   const buffer = zip.toBuffer();
 
   if (buffer.length > MAX_SKILL_ARCHIVE_BYTES) {
@@ -318,6 +372,65 @@ async function pickAvailableFolder(rootDir: string, baseFolder: string): Promise
   return `${safeBase}-${Date.now()}`;
 }
 
+async function installSkillFiles(
+  installRoot: string,
+  targetDir: string,
+  itemFiles: SkillFile[],
+  originalName: string,
+  finalSkillName: string,
+  isOverwrite: boolean,
+): Promise<void> {
+  const parent = await fs.realpath(path.dirname(targetDir));
+  const realRoot = await fs.realpath(installRoot);
+  if (!isInsideRoot(realRoot, parent)) throw new Error("技能目标目录路径不合法");
+  // 暂存目录与目标同盘，所有文件写完再一次改名发布；发现器不读取暂存目录。
+  const staging = await fs.mkdtemp(path.join(parent, SKILL_IMPORT_STAGE_PREFIX));
+  const next = path.join(staging, "next");
+  const backup = path.join(staging, "previous");
+  let keepBackup = false;
+  try {
+    const directories = new Set([next]);
+    const writes = itemFiles.map(({ relPath, buffer }) => {
+      const outPath = path.resolve(next, relPath);
+      if (!isInsideRoot(next, outPath) || outPath === next) throw new Error("技能文件写入路径越界，已中止导入");
+      directories.add(path.dirname(outPath));
+      const data = relPath === "SKILL.md" && finalSkillName !== originalName
+        ? updateSkillMarkdownName(buffer.toString("utf8"), finalSkillName) : buffer;
+      return { outPath, data };
+    });
+    await forEachSkillIO([...directories], (dir) => fs.mkdir(dir, { recursive: true }));
+    // wx 保证包内相互冲突的目标文件不会因为并发而互相覆盖。
+    await forEachSkillIO(writes, ({ outPath, data }) => fs.writeFile(outPath, data, { flag: "wx" }));
+
+    let movedPrevious = false;
+    if (isOverwrite) {
+      try {
+        await fs.rename(targetDir, backup);
+        movedPrevious = true;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      }
+    } else if (await pathExists(targetDir)) {
+      throw new Error("技能目标目录在导入期间发生变化，请重试");
+    }
+    try {
+      await fs.rename(next, targetDir);
+    } catch (error) {
+      if (movedPrevious) {
+        try {
+          await fs.rename(backup, targetDir);
+        } catch {
+          keepBackup = true;
+          throw new Error(`技能导入未完成，原版本已保留在 ${backup}`);
+        }
+      }
+      throw error;
+    }
+  } finally {
+    if (!keepBackup) await fs.rm(staging, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
 /** 解析 .dyskill 分享包并导入到接收方本地模板与 ~/.agents/skills 目录 */
 export async function unpackAndImportSkillSharePackage(options: {
   buffer: Buffer;
@@ -369,7 +482,17 @@ export async function unpackAndImportSkillSharePackage(options: {
     }
     if (entry.isDirectory) continue;
 
-    const data = entry.getData();
+    const declared = entry.header.size;
+    if (!Number.isSafeInteger(declared) || declared < 0 || declared > MAX_SKILL_UNPACKED_BYTES - totalUnpackedBytes) {
+      return { ok: false, error: "技能分享包解压后体积超出限制，已拒绝导入" };
+    }
+    let data: Buffer;
+    try {
+      data = entry.getData();
+      if (data.length !== declared) return { ok: false, error: "技能分享包条目长度无效，已拒绝导入" };
+    } catch {
+      return { ok: false, error: "技能分享包条目无法解压，已拒绝导入" };
+    }
     totalUnpackedBytes += data.length;
     if (totalUnpackedBytes > MAX_SKILL_UNPACKED_BYTES) {
       return { ok: false, error: "技能分享包解压后体积超出限制，已拒绝导入" };
@@ -502,17 +625,11 @@ export async function unpackAndImportSkillSharePackage(options: {
 
     if (dirExists || nameExists) {
       if (overwriteExisting) {
-        // 若同名文件技能已存在于用户目录的其他子目录，先覆盖或清理同目录
-        if (dirExists) {
-          await fs.rm(directTargetDir, { recursive: true, force: true });
-        } else {
-          const sameNameExisting = existingFileSkills.find((s) => clean(s?.name).toLocaleLowerCase() === originalName.toLocaleLowerCase());
+        if (!dirExists) {
+          const sameNameExisting = existingFileSkills.find((record) => clean(record?.name).toLocaleLowerCase() === originalName.toLocaleLowerCase());
           if (sameNameExisting?.path) {
             const existingDir = path.dirname(path.resolve(sameNameExisting.path));
-            if (isInsideRoot(installRoot, existingDir) && existingDir !== installRoot) {
-              targetDir = existingDir;
-              await fs.rm(targetDir, { recursive: true, force: true });
-            }
+            if (isInsideRoot(installRoot, existingDir) && existingDir !== installRoot) targetDir = existingDir;
           }
         }
         isOverwrite = true;
@@ -527,19 +644,10 @@ export async function unpackAndImportSkillSharePackage(options: {
       }
     }
 
-    await fs.mkdir(targetDir, { recursive: true });
-    for (const file of itemFiles) {
-      const outPath = path.resolve(targetDir, file.relPath);
-      if (!isInsideRoot(targetDir, outPath) || outPath === targetDir) {
-        return { ok: false, error: "技能文件写入路径越界，已中止导入" };
-      }
-      await fs.mkdir(path.dirname(outPath), { recursive: true });
-      if (file.relPath === "SKILL.md" && finalSkillName !== originalName) {
-        const updatedMd = updateSkillMarkdownName(file.buffer.toString("utf8"), finalSkillName);
-        await fs.writeFile(outPath, updatedMd, "utf8");
-      } else {
-        await fs.writeFile(outPath, file.buffer);
-      }
+    try {
+      await installSkillFiles(installRoot, targetDir, itemFiles, originalName, finalSkillName, isOverwrite);
+    } catch (error) {
+      return { ok: false, error: String((error as Error)?.message || error) };
     }
 
     existingFileSkillNames.add(finalSkillName.toLocaleLowerCase());

@@ -75,3 +75,21 @@ test("自定义背景色/透明度/玻璃：派生出的侧栏色与正文色完
     }
   }
 });
+
+test("浮层覆盖正文时使用实色，普通面板仍保留用户设置的透明度", () => {
+  const rule = appearance.match(/html\[data-translucent="true"\] :is\(\s+\.session-menu,[^{}]+\)\s*\{([^}]+)\}/);
+  assert.ok(rule, "会话、项目、主导航菜单必须有实色浮层规则");
+  assert.match(rule[0], /\.selection-quote-bar\b/);
+  assert.match(rule[0], /\.modal-backdrop\s*>\s*:is\(\s*\.settings-dialog\b/);
+  assert.doesNotMatch(rule[0], /\.settings-page\b/);
+  assert.match(rule[1], /background:\s*var\(--card-solid, var\(--card\)\)/);
+  assert.match(rule[1], /backdrop-filter:\s*none/);
+
+  for (const theme of ["light", "dark"]) {
+    for (const glass of [false, true]) {
+      const palette = derivePalette({ background: { lightColor: "#81b4cd", darkColor: "#253b47", transparency: 70 } }, theme, { glass });
+      assert.match(palette["--card"], /,\s*0\.3\)$/);
+      assert.match(palette["--card-solid"], /^rgba\(\d+,\s*\d+,\s*\d+,\s*1\)$/);
+    }
+  }
+});

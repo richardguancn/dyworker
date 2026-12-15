@@ -529,13 +529,18 @@ test("实色卡片派生：--card-solid 恒不透明，供浮层在模糊不可�
 
 test("模型菜单与思考档位对话框：data-translucent 下用实色卡片托底", async () => {
   const css = await fs.readFile(path.join(process.cwd(), "src/appearance/appearance.css"), "utf8");
-  assert.match(css, /html\[data-translucent="true"\]\s*\.model-menu,\s*html\[data-translucent="true"\]\s*\.reasoning-manager\s*\{[^}]*background:\s*var\(--card-solid, var\(--card\)\)/);
+  const rule = css.match(/html\[data-translucent="true"\] :is\([^{}]+\)\s*\{([^}]+)\}/);
+  assert.ok(rule);
+  assert.match(rule[0], /\.model-menu\b/);
+  assert.match(rule[0], /\.reasoning-manager\b/);
+  assert.match(rule[1], /background:\s*var\(--card-solid, var\(--card\)\)/);
 });
 
-test("输入框与悬浮层托底：data-translucent 下输入框/toast/排队卡用加浓卡片色，不再强制透明", async () => {
+test("输入框与悬浮层托底：输入框和排队卡用加浓底色，独立提示浮层用实色", async () => {
   const css = await fs.readFile(path.join(process.cwd(), "src/appearance/appearance.css"), "utf8");
   assert.match(css, /html\[data-translucent="true"\]\s*\.composer-card\s*\{[^}]*background:\s*var\(--card-raised, var\(--card\)\)/);
-  assert.match(css, /html\[data-translucent="true"\]\s*\.status-toast,\s*html\[data-translucent="true"\]\s*\.queue-card\s*\{[^}]*background:\s*var\(--card-raised, var\(--card\)\)/);
+  assert.match(css, /html\[data-translucent="true"\]\s*\.queue-card\s*\{[^}]*background:\s*var\(--card-raised, var\(--card\)\)/);
+  assert.match(css, /html\[data-translucent="true"\]\s*\.status-toast,[^{}]+\{[^}]*background-color:\s*var\(--card-solid, var\(--card\)\)/);
   const rules = [...css.matchAll(/([^{}]+)\{([^{}]+)\}/g)];
   assert.ok(
     !rules.some(([, selector, body]) => selector.includes(".composer-card") && /background:\s*transparent/.test(body)),
