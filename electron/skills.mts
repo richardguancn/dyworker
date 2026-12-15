@@ -70,6 +70,8 @@ export function parseSkillDocument(contents, skillFile, source = "global") {
   };
 }
 
+export const SKILL_IMPORT_STAGE_PREFIX = ".dyworker-skill-import-";
+
 async function collectSkillFiles(root, limit, visited = new Set(), depth = 0) {
   if (depth > 4 || limit.count >= MAX_DISCOVERED_SKILLS) return [];
   let realRoot;
@@ -96,7 +98,7 @@ async function collectSkillFiles(root, limit, visited = new Set(), depth = 0) {
   const files = [];
   for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
     if (limit.count >= MAX_DISCOVERED_SKILLS) break;
-    if (entry.name === "node_modules" || entry.name === ".git") continue;
+    if (entry.name === "node_modules" || entry.name === ".git" || entry.name.startsWith(SKILL_IMPORT_STAGE_PREFIX)) continue;
     const candidate = path.join(root, entry.name);
     if (entry.isDirectory()) {
       files.push(...await collectSkillFiles(candidate, limit, visited, depth + 1));

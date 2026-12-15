@@ -12,6 +12,7 @@ import AdmZip from "adm-zip";
 import { createHost, disposeHost } from "../electron/host/context.mts";
 import { lanShareIpcPlugin } from "../electron/host/plugins/lan-share-ipc.mts";
 import {
+  MAX_SKILL_UNPACKED_BYTES,
   SKILL_SHARE_FORMAT,
   SKILL_SHARE_MANIFEST_FILE,
   SKILL_SHARE_VERSION,
@@ -195,6 +196,19 @@ test("skill-share：文件技能目录打包忽略依赖缓存，导入后可被
   assert.equal(replaced?.description, "同事分享的审计技能");
 });
 
+test("skill-share：打包在读取前检查解压后文件大小", async (t) => {
+  const dir = await mkSandbox(t, "dyw-skill-size-");
+  const file = path.join(dir, "SKILL.md");
+  await fs.writeFile(file, "---\nname: 大技能\ndescription: 大小上限回归\n---\n");
+  const attachment = path.join(dir, "attachment.dat");
+  await fs.writeFile(attachment, "");
+  await fs.truncate(attachment, MAX_SKILL_UNPACKED_BYTES);
+  const result = await buildSkillSharePackage([{ name: "大技能", path: file }]);
+  assert.equal(result.ok, false);
+  assert.match(result.error, /60MB/);
+  assert.equal(result.buffer, undefined);
+});
+
 test("skill-share：拦截包含路径穿越的恶意 zip 包", async (t) => {
   const dataDir = await mkSandbox(t, "dyw-skill-sec-data-");
   const homeDir = await mkSandbox(t, "dyw-skill-sec-home-");
@@ -361,6 +375,15 @@ test("真实双宿主 lanShareIpcPlugin 端到端闭环：局域网分享个人�
     "---\nname: 周度KPI核对\ndescription: 自动核对周度指标\n---\n\n按口径汇总指标。\n",
     "utf8",
   );
+  const referencesDir = path.join(fileSkillDir, "references");
+  await fs.mkdir(referencesDir);
+  for (let index = 0; index < 510; index += 1) {
+    await fs.writeFile(path.join(referencesDir, `reference-${index}.md`), `# Reference ${index}\n`);
+  }
+  await fs.writeFile(path.join(fileSkillDir, ".env.local"), "PRIVATE_FIXTURE=not-for-sharing");
+  await fs.writeFile(path.join(fileSkillDir, ".env.example"), "PRIVATE_FIXTURE=");
+  await fs.mkdir(path.join(fileSkillDir, ".venv"));
+  await fs.writeFile(path.join(fileSkillDir, ".venv", "dependency.txt"), "not for sharing");
   await senderHost.memory.append({
     name: "文档字号",
     category: "用户偏好",
@@ -427,7 +450,14 @@ test("真实双宿主 lanShareIpcPlugin 端到端闭环：局域网分享个人�
 
   const receiverSkills = await receiverHost.skills.read("");
   assert.ok(receiverSkills.some((s) => s.name === "晨会纪要模板" && !s.path));
-  assert.ok(receiverSkills.some((s) => s.name === "周度KPI核对" && Boolean(s.path)));
+  const importedSkill = receiverSkills.find((s) => s.name === "周度KPI核对" && Boolean(s.path));
+  assert.ok(importedSkill);
+  const importedDir = path.dirname(importedSkill.path);
+  assert.equal((await fs.readdir(path.join(importedDir, "references"))).length, 510);
+  assert.equal(await fs.readFile(path.join(importedDir, "references", "reference-509.md"), "utf8"), "# Reference 509\n");
+  assert.equal(await fs.readFile(path.join(importedDir, ".env.example"), "utf8"), "PRIVATE_FIXTURE=");
+  await assert.rejects(fs.access(path.join(importedDir, ".env.local")), { code: "ENOENT" });
+  await assert.rejects(fs.access(path.join(importedDir, ".venv")), { code: "ENOENT" });
   assert.ok(receiverBroadcasts.some((b) => b.ch === "lan-share:imported" && b.payload?.kind === "skill"));
 
   // 2. 分享全部个人记忆
@@ -473,4 +503,30 @@ test("前后端局域网分享技能与记忆源码契约检查", () => {
   assert.match(incomingDialog, /refreshSkills/);
   assert.match(incomingDialog, /refreshMemories/);
   assert.match(settingsDialog, /useLanShareStore\.getState\(\)/);
+});
+
+test("skill-share：暂存写入失败时不覆盖旧技能，不留下可被加载的半成品", async (t) => {
+  const homeDir = await mkSandbox(t, "dyw-skill-staged-import-");
+  const installRoot = path.join(homeDir, ".agents", "skills");
+  const original = path.join(installRoot, "sample");
+  await fs.mkdir(original, { recursive: true });
+  const initial = "---\nname: sample\ndescription: 原版技能\n---\n\n原版内容\n";
+  await fs.writeFile(path.join(original, "SKILL.md"), initial);
+  const zip = new AdmZip();
+  zip.addFile(SKILL_SHARE_MANIFEST_FILE, Buffer.from(JSON.stringify({
+    format: SKILL_SHARE_FORMAT, version: SKILL_SHARE_VERSION,
+    skills: [{ mode: "directory", name: "sample", folderName: "sample", entryPrefix: "skills/1-sample" }],
+  })));
+  zip.addFile("skills/1-sample/SKILL.md", Buffer.from("---\nname: sample\ndescription: 新版技能\n---\n\n新内容\n"));
+  // 同一个名称不能既是普通文件又是目录。
+  zip.addFile("skills/1-sample/references", Buffer.from("plain file"));
+  zip.addFile("skills/1-sample/references/doc.md", Buffer.from("an attachment"));
+  const result = await unpackAndImportSkillSharePackage({
+    buffer: zip.toBuffer(), homeDir, overwriteExisting: true,
+    skillsService: { readStored: async () => [], append: async () => {}, update: async () => {} },
+  });
+  assert.equal(result.ok, false);
+  assert.equal(await fs.readFile(path.join(original, "SKILL.md"), "utf8"), initial);
+  assert.deepEqual(await fs.readdir(installRoot), ["sample"]);
+  assert.deepEqual((await discoverFileSkills({ homeDir })).map((skill) => skill.name), ["sample"]);
 });
