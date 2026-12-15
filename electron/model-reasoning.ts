@@ -1,5 +1,7 @@
 // 浏览器与主进程共用的模型思考配置。保持无 Node/Electron 依赖。
 // 来源与模型限制见 docs/research/reasoning-effort-2026-10-12.md。
+import { isOfficialDeepSeekFlash } from './deepseek-flash.ts';
+
 export type ReasoningKind = 'deepseek' | 'kimi' | 'glm' | 'qwen' | 'qwen-local' | 'minimax' | 'doubao' | 'standard';
 export interface ReasoningOverride {
   endpoint: string;
@@ -108,6 +110,10 @@ function getBuiltinReasoningConfig({ endpoint = '', provider, model = '' }: {
   });
   switch (id) {
     case 'deepseek':
+      if (isOfficialDeepSeekFlash(endpoint, name)) {
+        return config('deepseek', ['off', 'low', 'high', 'max'], 'high', '默认使用高。支持关闭思考、低、高、最高。',
+          { none: 'off', ...Object.fromEntries(deepseekMapping.map(item => [item.requested, item.actual])) });
+      }
       return config('deepseek', ['low', 'high', 'max'], 'high', '思考默认开启，支持低、高、最高三档，默认使用高。',
         Object.fromEntries(deepseekMapping.map(item => [item.requested, item.actual])));
     case 'kimi':

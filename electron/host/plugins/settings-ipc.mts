@@ -45,7 +45,7 @@ export function settingsIpcPlugin(deps) {
   const apiKey = String(payload?.apiKey || "").trim();
   if (!endpoint || !model) return { ok: false, error: "请先填写服务地址和模型名称" };
   // 模型名可能带 [1M]/[256K] 上下文后缀，请求前剥离
-  const bareModel = bareModelName(model);
+  const bareModel = bareModelName(model, endpoint);
   // DeepSeek 官方根地址自动补全为 /responses；Responses API 与 Chat Completions 请求体不同
   const target = normalizeModelEndpoint(endpoint);
   const responsesApi = isResponsesEndpoint(target);

@@ -49,7 +49,11 @@ export function toProviderMessages(messages: any[], options: any = {}) {
       }
       return [];
     }) : text || (calls.length ? null : '');
+    const scope = message.source?.replayState?.response?.dywFlashScope;
     return { role: message.role, content,
+      ...(scope && message.role === 'assistant' ? {
+        dywFlashScope: message.source?.provider === 'dyworker' && message.source?.model === options.targetModel ? scope : 'foreign',
+      } : {}),
       ...(reasoning ? { reasoning_content: reasoning } : {}),
       ...(calls.length ? { tool_calls: calls.map(call => ({ id: call.id, type: 'function',
         function: { name: call.name, arguments: typeof call.arguments === 'string' ? call.arguments : JSON.stringify(call.arguments) } })) } : {}),
@@ -67,7 +71,7 @@ export async function* generateWithDyworker(settings: any, request: any, options
       maxBytes: 4 * 1024 * 1024 }, request.signal);
     images.set(ref.attachmentId, version);
   }
-  const messages = toProviderMessages(request.messages || [], { ...options, images });
+  const messages = toProviderMessages(request.messages || [], { ...options, images, targetModel: settings.model });
   if (request.system) messages.unshift({ role: 'system', content: request.system });
   let usage: any;
   const tools = request.tools?.length ? request.tools.map(tool => ({ type: 'function', function: tool })) : false;
@@ -178,7 +182,9 @@ export async function* generateWithDyworker(settings: any, request: any, options
     yield { type: 'block-end', index: textIndex, block: { type: 'text', text: currentText } };
   }
 
-  for (const call of result.tool_calls || []) {
+  // Flash 输出截断时，即使部分参数看似合法，也不让 DSH 先收到可执行块。
+  const executableCalls = result.dywFlashScope && result.truncated ? [] : result.tool_calls;
+  for (const call of executableCalls || []) {
     const callIndex = index++;
     yield { type: 'block-start', index: callIndex, blockType: 'tool-call' };
     const args = call.function?.arguments || '{}';
@@ -192,5 +198,6 @@ export async function* generateWithDyworker(settings: any, request: any, options
     ...(usageExtras.cacheRead !== undefined ? { cacheReadTokens: usageExtras.cacheRead } : {}),
     ...(usageExtras.cacheWrite !== undefined ? { cacheWriteTokens: usageExtras.cacheWrite } : {}),
     ...(usageExtras.reasoning !== undefined ? { reasoningTokens: usageExtras.reasoning } : {}) } };
-  yield { type: 'finish', reason: { kind: result.truncated ? 'max-tokens' : result.tool_calls?.length ? 'tool-calls' : 'stop' } };
+  yield { type: 'finish', reason: { kind: result.truncated ? 'max-tokens' : result.tool_calls?.length ? 'tool-calls' : 'stop' },
+    ...(result.dywFlashScope ? { replayState: { response: { dywFlashScope: result.dywFlashScope } } } : {}) };
 }

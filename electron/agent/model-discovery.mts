@@ -1,4 +1,5 @@
 // 模型端点规范化和服务能力查询。
+import { deepSeekWireModel } from "../deepseek-flash.ts";
 
 
 // DeepSeek 官方 Responses API 的 base_url 是 https://api.deepseek.com（不带路径），
@@ -31,10 +32,10 @@ export function isResponsesEndpoint(endpoint) {
 
 // 模型名上下文覆盖语法：k3[1M]、Qwen3.8-27B[256K]、model[131072]（与渲染端 parseModelContextOverride 一致）。
 // 方括号后缀只用于本地上下文管理；发给服务端的请求一律剥离后缀，避免服务端识别不了模型名。
-export function bareModelName(model) {
+export function bareModelName(model, endpoint = "") {
   const raw = String(model || "").trim();
   const match = raw.match(/^(.*?)\s*\[([0-9]+(?:\.[0-9]+)?)\s*([kKmM])?\]$/);
-  return match ? match[1].trim() : raw;
+  return deepSeekWireModel(endpoint, match ? match[1].trim() : raw);
 }
 
 // 服务器自报的上下文上限探测：OpenAI 兼容服务的 GET /models 通常带 max_model_len / context_length 等字段。
@@ -70,7 +71,7 @@ function modelsUrlFromEndpoint(endpoint) {
 
 export async function probeServerContextLimit({ endpoint, model, apiKey = "", fetchImpl = fetch }) {
   const url = modelsUrlFromEndpoint(endpoint);
-  const name = bareModelName(model);
+  const name = bareModelName(model, endpoint);
   if (!url || !name) return null;
   const key = `${url}\n${name}`;
   if (serverContextLimitCache.has(key)) return serverContextLimitCache.get(key);

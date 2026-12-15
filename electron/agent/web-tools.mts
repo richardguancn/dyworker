@@ -1,5 +1,7 @@
 // 公开网页访问、搜索与结果解析。
 import net from "node:net";
+import { isOfficialDeepSeekFlash } from "../deepseek-flash.ts";
+import { bareModelName } from "./model-discovery.mts";
 import { deepseekAnthropicBaseUrl,detectProvider,glmToolBaseUrl,qwenResponsesUrl,searchDeepseekNative,searchGlmNative,searchQwenNative } from "../providers.mts";
 
 
@@ -232,6 +234,7 @@ export async function webSearch(fetchImpl, query, limit = 10, options = {} as an
       const items = await searchDeepseekNative(fetchImpl, {
         baseUrl: isDeepseekEndpoint ? deepseekAnthropicBaseUrl(options.endpoint) : undefined,
         apiKey: deepseekKey,
+        deepseekFlash: isOfficialDeepSeekFlash(options.endpoint, bareModelName(options.model)),
         query: trimmed,
         maxResults: limit,
       });

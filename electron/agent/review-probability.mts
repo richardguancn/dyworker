@@ -52,7 +52,7 @@ export async function requestProbabilityReview({ settings, policy, reviewText, f
   if (!policyText.endsWith(DETAILED_OUTPUT)) return null;
   const binaryPolicy = policyText.slice(0, -DETAILED_OUTPUT.length).trimEnd();
   const endpoint = normalizeModelEndpoint(settings.endpoint);
-  const model = bareModelName(settings.model);
+  const model = bareModelName(settings.model, endpoint);
   const key = createHash('sha256').update(JSON.stringify([endpoint,model,settings.apiKey || ''])).digest('hex');
   if ((unsupported.get(key) || 0) > Date.now()) return null;
   const markUnsupported = () => {
