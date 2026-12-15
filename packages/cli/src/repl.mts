@@ -1,3 +1,4 @@
+import { CLI_VERSION } from "./version.mts";
 import { spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import { existsSync, promises as fs } from "node:fs";
@@ -307,7 +308,7 @@ export async function runRepl(options: ReplOptions): Promise<number> {
   };
 
   const printBanner = () => {
-    stdout.write(`\n${c.bold("DYWorker CLI (dyw)")} ${c.dim("v0.4.1")}\n`);
+    stdout.write(`\n${c.bold("DYWorker CLI (dyw)")} ${c.dim(`v${CLI_VERSION}`)}\n`);
     stdout.write(`${c.dim("工作区：")}${path.resolve(options.workspacePath)}\n`);
     stdout.write(
       `${c.dim("模型：")}${currentModel || "未配置"}${currentEffort ? ` (${currentEffort})` : ""}  ${c.dim("审批：")}${currentMode}  ${c.dim("引擎：")}${currentRuntime}  ${c.dim("会话：")}${session.id}\n`,

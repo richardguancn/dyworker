@@ -102,7 +102,7 @@ export function normalizeQqEvent(event, botId = "") {
 
 // ---- 客户端 ----
 
-export function createQqBotClient({ appId, appSecret, mediaDir = "", fetchImpl = fetch, webSocketImpl = globalThis.WebSocket, onMessage = () => { }, onStatus = () => { }, now = () => Date.now(), timeoutMs = 30_000 } = {} as any) {
+export function createQqBotClient({ appId, appSecret, privateTextOnly = false, mediaDir = "", fetchImpl = fetch, webSocketImpl = globalThis.WebSocket, onMessage = () => { }, onStatus = () => { }, now = () => Date.now(), timeoutMs = 30_000 } = {} as any) {
   if (!appId || !appSecret) throw new QqBotError("QQ 渠道缺少 appId 或 appSecret");
   let token = "";
   let tokenExpiresAt = 0;
@@ -230,7 +230,7 @@ export function createQqBotClient({ appId, appSecret, mediaDir = "", fetchImpl =
       if (heartbeatTimer) clearInterval(heartbeatTimer);
       heartbeatTimer = setInterval(() => send({ op: 1, d: lastSeq }), interval);
       if (sessionId) send({ op: 6, d: { token: `QQBot ${token}`, session_id: sessionId, seq: lastSeq } });
-      else send({ op: 2, d: { token: `QQBot ${token}`, intents: INTENTS, shard: [0, 1], properties: {} } });
+      else send({ op: 2, d: { token: `QQBot ${token}`, intents: privateTextOnly ? (1 << 25) : INTENTS, shard: [0, 1], properties: {} } });
       return;
     }
     if (event.op === 11) return; // heartbeat ack
@@ -257,6 +257,22 @@ export function createQqBotClient({ appId, appSecret, mediaDir = "", fetchImpl =
     if (event.t === "RESUMED") {
       reconnectAttempts = 0;
       setStatus("online");
+      return;
+    }
+    // CLI 不接受群、频道私信或附件；在附件下载和桌面队列之前截断。
+    if (privateTextOnly) {
+      const data = event.d;
+      const author = data?.author?.user_openid || data?.author?.id;
+      if (event.t !== "C2C_MESSAGE_CREATE" || !author || typeof author !== "string" || author === botId ||
+          data.group_openid || data.channel_id || data.attachments?.length ||
+          typeof data.content !== "string" || typeof data.id !== "string") return;
+      const time = data.timestamp;
+      const sentAt = /^\d{10}$/.test(String(time)) ? Number(time) * 1000
+        : /^\d{13}$/.test(String(time)) ? Number(time) : Date.parse(time);
+      void Promise.resolve(onMessage({
+        channel: "qq", chatType: "dm", userId: author, chatId: author,
+        text: data.content, messageId: data.id, sentAt,
+      })).catch(() => {});
       return;
     }
     const message = normalizeQqEvent(event, botId);
@@ -333,6 +349,10 @@ export function createQqBotClient({ appId, appSecret, mediaDir = "", fetchImpl =
       const url = String(gateway.url || "");
       if (!url) throw new QqBotError("QQ 网关地址为空");
       if (!webSocketImpl) throw new QqBotError("当前环境没有 WebSocket 支持");
+      if (stopped) return;
+      if (privateTextOnly && !/^wss:\/\/(?:[a-z0-9-]+\.)+qq\.com\//i.test(url + "/")) {
+        throw new QqBotError("QQ 网关地址无效");
+      }
       ws = new webSocketImpl(url);
       ws.onopen = () => { };
       ws.onmessage = (message) => handleEvent(message.data);
@@ -373,7 +393,7 @@ export function createQqBotClient({ appId, appSecret, mediaDir = "", fetchImpl =
         // msg_id 过期(用户太久没发消息)时被动回复会失败 → 去掉消息引用重发一次。
         // 仅限拿到了明确业务拒绝（HTTP 错误响应）的情况；超时/网络错误状态未知，
         // 重发会让同一段内容在 QQ 里重复显示，宁可报失败。
-        if (chat.messageId && !error?.unsafeToRetry) {
+        if (!privateTextOnly && chat.messageId && !error?.unsafeToRetry) {
           await api(path, { method: "POST", body: { content: chunk, msg_type: 0, msg_seq: seq + 1 } })
             .then(() => { msgSeqByChat.set(chat.chatId, seq + 1); })
             .catch(() => {
@@ -512,7 +532,7 @@ export function createQqBotClient({ appId, appSecret, mediaDir = "", fetchImpl =
       } catch (error: any) {
         // msg_id 过期(用户太久没发消息)时被动回复会失败 → 去掉消息引用重发一次（与 sendText 一致）。
         // 超时/网络错误状态未知（媒体可能已投递），绝不重发。
-        if (chat.messageId && !error?.unsafeToRetry) {
+        if (!privateTextOnly && chat.messageId && !error?.unsafeToRetry) {
           const retryBody: any = { ...body, msg_seq: seq + 1 };
           delete retryBody.msg_id;
           await api(messagePath, { method: "POST", body: retryBody })

@@ -1,6 +1,6 @@
 {
   "name": "@dyworker/cli",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "description": "DYWorker 无头命令行工具（dyw）—— 本地及服务器 AI 办公与自动化助手",
   "license": "MIT",
   "type": "module",

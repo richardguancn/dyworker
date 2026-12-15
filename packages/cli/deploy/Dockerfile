@@ -9,11 +9,10 @@ COPY bin ./bin
 COPY dist ./dist
 
 ENV DYWORKER_HOME=/data/dyworker
-RUN mkdir -p /data/dyworker /workspace
+RUN install -d -m 0700 -o node -g node /data/dyworker /workspace
+USER node
 WORKDIR /workspace
 
-EXPOSE 4318
-HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-  CMD node -e "fetch('http://127.0.0.1:4318/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+# 默认只建立出站渠道连接，不对外发布可执行任务的 HTTP API。
 ENTRYPOINT ["node", "/app/bin/dyw.mjs"]
-CMD ["serve", "--host", "0.0.0.0", "--port", "4318", "--scheduler"]
+CMD ["channel", "run"]

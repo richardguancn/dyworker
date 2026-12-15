@@ -1,3 +1,4 @@
+import { CLI_VERSION } from "./version.mts";
 import crypto from "node:crypto";
 import { promises as fs } from "node:fs";
 import path from "node:path";
@@ -458,7 +459,7 @@ export async function executeAgentTurn(options: ExecuteTurnOptions): Promise<Exe
   const atifCollector = options.atifOut
     ? createAtifCollector({
         sessionId: options.session.id,
-        agentVersion: "0.4.1",
+        agentVersion: CLI_VERSION,
         modelName: effectiveSettings.model,
         runtime: effectiveRuntime,
         prompt: composedPrompt,

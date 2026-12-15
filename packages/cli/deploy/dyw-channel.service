@@ -1,0 +1,32 @@
+[Unit]
+Description=DYWorker CLI private chat channels (outbound only)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=dyworker
+Group=dyworker
+StateDirectory=dyworker
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/dyworker
+Environment=DYWORKER_HOME=/var/lib/dyworker
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+EnvironmentFile=-/etc/dyworker/channel.env
+ExecStart=/usr/bin/env dyw channel run
+Restart=always
+RestartSec=10
+TimeoutStopSec=20
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target

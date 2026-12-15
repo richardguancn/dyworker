@@ -1,3 +1,4 @@
+import { CLI_VERSION } from "../version.mts";
 import path from "node:path";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
@@ -15,7 +16,7 @@ export function createDyworkerMcpServer(
 ) {
   const server = new McpServer({
     name: "dyworker",
-    version: "0.4.1",
+    version: CLI_VERSION,
   });
 
   server.registerTool(

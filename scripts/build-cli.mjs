@@ -3,7 +3,7 @@
 // 确保打包产物脱离桌面壳与仓库源码即可通过 node / npm pack 自包含运行。
 import { spawnSync } from "node:child_process";
 import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
-import { builtinModules } from "node:module";
+import { isBuiltin } from "node:module";
 import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
@@ -74,7 +74,6 @@ if (missing.length) {
   process.exit(1);
 }
 
-const builtins = new Set([...builtinModules, ...builtinModules.map((m) => `node:${m}`)]);
 const staticElectronImports = [];
 const externalImports = new Set();
 
@@ -94,7 +93,7 @@ function scanJs(dir) {
       }
       for (const m of content.matchAll(/(?:^|[\n;])\s*(?:import|export)\s+(?:[\s\S]*?\s+from\s+)?["']([^"']+)["']/g)) {
         const spec = m[1];
-        if (spec.startsWith(".") || spec.startsWith("/") || builtins.has(spec)) continue;
+        if (spec.startsWith(".") || spec.startsWith("/") || isBuiltin(spec)) continue;
         externalImports.add(extractPackageName(spec));
       }
     }

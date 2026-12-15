@@ -475,6 +475,7 @@ export function createFeishuClient({
   mediaDir = "",
   fetchImpl = fetch,
   webSocketImpl = globalThis.WebSocket,
+  privateTextOnly = false,
   onMessage = () => {},
   onStatus = () => {},
   now = () => Date.now(),
@@ -673,6 +674,20 @@ export function createFeishuClient({
     }
   }
 
+  function receivePrivateText(payload: any) {
+    const { sender, message } = payload?.event || {};
+    if (payload?.header?.app_id !== cleanAppId || payload.header.event_type !== "im.message.receive_v1" ||
+        sender?.sender_type !== "user" || !sender.sender_id?.open_id || message?.chat_type !== "p2p" ||
+        !message.chat_id || message.message_type !== "text" || typeof message.content !== "string") return;
+    let text: unknown;
+    try { text = JSON.parse(message.content)?.text; } catch { return; }
+    if (typeof text !== "string") return;
+    void Promise.resolve(onMessage({
+      channel: "feishu", chatType: "dm", userId: sender.sender_id.open_id, chatId: message.chat_id,
+      messageId: message.message_id, text, sentAt: Number(message.create_time),
+    })).catch(() => {});
+  }
+
   function handleFrameData(rawData: any) {
     const startMs = now();
     let frame: PbFrame;
@@ -680,6 +695,7 @@ export function createFeishuClient({
       if (typeof rawData === "string") {
         // 兼容测试直接注入 JSON 字符串的情况
         const parsed = JSON.parse(rawData);
+        if (privateTextOnly) return receivePrivateText(parsed);
         const normalized = normalizeFeishuEvent(parsed);
         if (normalized) {
           emitChain = emitChain.then(async () => {
@@ -731,6 +747,7 @@ export function createFeishuClient({
       return;
     }
 
+    if (privateTextOnly) return receivePrivateText(parsedEvent);
     const message = normalizeFeishuEvent(parsedEvent);
     if (message) {
       emitChain = emitChain
@@ -819,6 +836,10 @@ export function createFeishuClient({
         ? Number(clientConfig.PingInterval) * 1000
         : 120_000;
 
+      if (stopped) return;
+      if (privateTextOnly && !/^wss:\/\/(?:[a-z0-9-]+\.)+feishu\.cn\//i.test(url + "/")) {
+        throw new FeishuChannelError("飞书网关地址无效");
+      }
       const socket = new webSocketImpl(url);
       ws = socket;
       try {
@@ -862,7 +883,7 @@ export function createFeishuClient({
         });
         return;
       } catch (error: any) {
-        if (error?.unsafeToRetry || !chatId) throw error;
+        if (privateTextOnly || error?.unsafeToRetry || !chatId) throw error;
         // 原消息可能已被撤回或超时，回退到主动向会话发送
       }
     }

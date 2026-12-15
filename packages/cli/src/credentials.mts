@@ -214,7 +214,7 @@ function findDesktopProfile(desktopSettings: any, target: string) {
   );
 }
 
-function mergeChannelsConfig(desktopChannels: any, cliChannels: CliChannelCredentials | undefined, env: Record<string, string | undefined>) {
+export function mergeChannelsConfig(desktopChannels: any, cliChannels: CliChannelCredentials | undefined, env: Record<string, string | undefined>) {
   const base = desktopChannels && typeof desktopChannels === "object" ? desktopChannels : {};
   const qqBase = { ...(base.qq || {}), ...(cliChannels?.qq || {}) };
   if (env.DYWORKER_QQ_APP_ID || env.DYWORKER_QQ_APP_SECRET) {
