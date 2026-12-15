@@ -24,6 +24,7 @@ import { detectInstalledPackageName, hostCordisDir, hostPackageDir, installPacka
 import { runtimeImportsOf, runtimePackageName } from "./plugin-runtime-deps.mts";
 import { pluginModuleUrl, resolvePluginModule, refreshPluginModules, registerPluginModules } from "./plugin-module-cache.mts";
 import { DshPluginBridge } from "./dsh-runtime/bridge.mts";
+import { pluginClientRevision } from "./plugin-client-revision.mts";
 import { DSH_VERSION, DSH_BASELINE, isDshPackage } from "./dsh-runtime/baseline.mts";
 import { transactPluginProfile } from "./plugin-transaction.mts";
 import { collectProfilePackages, restoreMissingProfilePackages } from './profile-preservation.mts';
@@ -993,9 +994,7 @@ export class PluginHostService extends Service {
   }
 
   clientRevision(file: string) {
-    // 文件大小、保留的 mtime 均可能相同（连续保存、覆盖安装）；文件替换和原位写入也要换代。
-    const stat = statSync(file, { bigint: true });
-    return `${stat.ino}-${stat.ctimeNs}-${stat.mtimeNs}-${stat.size}`;
+    return pluginClientRevision(file);
   }
   async clientResourceFile(owner: string, fileName: string, revision?: string) {
     if (fileName !== "client.js" && !/^client\.[A-Za-z0-9][A-Za-z0-9._-]*\.js$/.test(fileName)) throw new Error("插件资源名不合法");
