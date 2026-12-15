@@ -1,3 +1,4 @@
+import { CLI_VERSION } from "./version.mts";
 import path from "node:path";
 import process from "node:process";
 import { EXIT_CODES, parseCliArgs, renderHelpText } from "./args.mts";
@@ -28,7 +29,7 @@ import { resolveUserDataDir } from "./paths.mts";
 import { runRepl } from "./repl.mts";
 import { executeAgentTurn, readPipedStdin, resolveOrCreateSession } from "./session-runner.mts";
 
-export const CLI_VERSION = "0.4.1";
+export { CLI_VERSION };
 
 export interface RunCliIo {
   env?: Record<string, string | undefined>;
@@ -73,6 +74,10 @@ export async function runCli(argv: string[], io: RunCliIo = {}): Promise<number>
     && Boolean((stdout as any).isTTY);
 
   // 轻量管理命令不启动完整 Cordis 宿主，响应更快且零副作用
+  if (parsed.command === "channel") {
+    const { runChannelCommand } = await import("./commands/channel.mts");
+    return await runChannelCommand(parsed, { userDataDir, env, stdout, stderr, fetchImpl: io.fetchImpl });
+  }
   if (parsed.command === "auth") {
     return await runAuthCommand(parsed, { userDataDir, env, stdout, stderr, stdin });
   }

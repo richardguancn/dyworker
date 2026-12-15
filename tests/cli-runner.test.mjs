@@ -1022,3 +1022,47 @@ test("executeAgentTurn 对空回复自动重试成功，持续空回复返回非
   assert.equal(out2.text(), "");
   assert.match(err2.text(), /错误：.*空回复/);
 });
+
+test("CLI spinner keeps colored multiline commands on one transient row and never animates redirected stderr", async (t) => {
+  const oldTerm = process.env.TERM;
+  process.env.TERM = "xterm-256color";
+  t.after(() => {
+    if (oldTerm === undefined) delete process.env.TERM;
+    else process.env.TERM = oldTerm;
+  });
+  const title = "运行命令：python3 - <<'EOF'\nimport re\n" + "宽".repeat(120) + "\nEOF";
+  const start = { type: "activity", activity: { id: "one", kind: "shell", title } };
+  const done = { type: "activity-update", id: "one", status: "success" };
+  const pause = () => new Promise((resolve) => setTimeout(resolve, 220));
+  const make = (columns, tty) => {
+    const output = [];
+    const terminal = { isTTY: tty, columns, write: (text) => output.push(text) };
+    return { terminal, output, renderer: createCliRenderer({ format: "text", color: true, isTTY: true, stderr: terminal }) };
+  };
+  const { terminal, output, renderer } = make(80, true);
+  try {
+    renderer.handleEvent(start);
+    await pause();
+    terminal.columns = 3;
+    await pause();
+    renderer.handleEvent(done);
+    const frames = output.filter((chunk) => chunk.startsWith("\r\x1b[K") && chunk.length > 4);
+    assert.ok(frames.some((chunk) => chunk.includes("执行中…")));
+    assert.ok(frames.some((chunk) => /^[\u2800-\u28ff]$/u.test(chunk.slice(4).replace(/\x1b\[[0-9;]*m/g, ""))));
+    assert.ok(frames.every((chunk) => !/[\r\n]/.test(chunk.slice(4)) && !chunk.includes("import re")));
+    assert.equal(output.filter((chunk) => chunk.includes(title)).length, 1);
+    assert.equal(output.at(-1), "\r\x1b[K");
+    const clearedLength = output.length;
+    await pause();
+    assert.equal(output.length, clearedLength);
+  } finally { renderer.stopSpinner(); }
+
+  const redirected = make(80, false);
+  try {
+    redirected.renderer.handleEvent(start);
+    await pause();
+    redirected.renderer.handleEvent(done);
+    assert.equal(redirected.output.length, 1);
+    assert.ok(redirected.output[0].includes(title));
+  } finally { redirected.renderer.stopSpinner(); }
+});

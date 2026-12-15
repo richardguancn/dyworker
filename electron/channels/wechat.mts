@@ -78,9 +78,9 @@ export async function fetchWechatQrStatus({ baseUrl = DEFAULT_BASE_URL, qrcode, 
 }
 
 // 完整扫码登录流程:onQr(qrUrl) 回调展示二维码;成功返回 { token, userId, baseUrl }
-export async function runWechatQrLogin({ baseUrl = DEFAULT_BASE_URL, fetchImpl = fetch, onQr = () => { }, onScan = () => { }, isCancelled = () => false, now = () => Date.now() } = {} as any) {
+export async function runWechatQrLogin({ baseUrl = DEFAULT_BASE_URL, fetchImpl = fetch, renderQr = createWechatQrImage, onQr = () => { }, onScan = () => { }, isCancelled = () => false, now = () => Date.now() } = {} as any) {
   let { qrcode, qrUrl } = await fetchWechatQrCode({ baseUrl, fetchImpl });
-  onQr(await createWechatQrImage(qrUrl));
+  onQr(await renderQr(qrUrl));
   let refreshCount = 1;
   let scanNotified = false;
   const deadline = now() + QR_LOGIN_TIMEOUT_MS;
@@ -105,7 +105,7 @@ export async function runWechatQrLogin({ baseUrl = DEFAULT_BASE_URL, fetchImpl =
       const refreshed = await fetchWechatQrCode({ baseUrl, fetchImpl });
       qrcode = refreshed.qrcode;
       scanNotified = false;
-      onQr(await createWechatQrImage(refreshed.qrUrl));
+      onQr(await renderQr(refreshed.qrUrl));
       continue;
     }
     if (status.status === "confirmed") {
@@ -127,7 +127,7 @@ async function defaultCreateBot(options) {
   return new Bot(options);
 }
 
-export function createWechatChannel({ token = "", userId = "", baseUrl = "", stateRoot = "", mediaDir = "", fetchImpl = fetch, createBotImpl = defaultCreateBot, onMessage = () => { }, onStatus = () => { }, onLogin = async () => { }, onSessionExpired = async () => { } } = {} as any) {
+export function createWechatChannel({ privateTextOnly = false, token = "", userId = "", baseUrl = "", stateRoot = "", mediaDir = "", fetchImpl = fetch, createBotImpl = defaultCreateBot, onMessage = () => { }, onStatus = () => { }, onLogin = async () => { }, onSessionExpired = async () => { } } = {} as any) {
   // 空字符串不算配置:凭据缺失时也要落到默认通道地址
   const effectiveBaseUrl = String(baseUrl || "").trim() || DEFAULT_BASE_URL;
   let bot = null;
@@ -146,11 +146,26 @@ export function createWechatChannel({ token = "", userId = "", baseUrl = "", sta
       token: credentials.token,
       userId: credentials.userId,
       baseUrl: String(credentials.baseUrl || "").trim() || effectiveBaseUrl,
-      ...(stateRoot ? { stateRoot } : {}),
+      ...(privateTextOnly ? { stateRoot: "", debug: false } : stateRoot ? { stateRoot } : {}),
     });
     bot.on("message", (ctx) => {
       const message = ctx?.message || {};
       const chatId = String(ctx.fromUserId);
+      if (privateTextOnly) {
+        // SDK 把同一入口中的群消息也映射成普通消息。只认原始 iLink 单聊文本，
+        // 保留原事件的回复上下文，不能用另一个事件覆盖后的 context_token。
+        const raw = ctx.rawMessage;
+        if (!raw || raw.group_id || raw.message_type !== 1 || raw.item_list?.length !== 1 ||
+            raw.item_list[0]?.type !== 1 || raw.item_list[0]?.ref_msg || !raw.from_user_id ||
+            raw.from_user_id !== chatId || chatId !== credentials.userId || !raw.context_token ||
+            message.kind !== "text" || typeof message.text !== "string" || !message.id) return;
+        void Promise.resolve(onMessage({
+          channel: "wechat", chatType: "dm", chatId, userId: chatId, text: message.text,
+          messageId: String(message.id), sentAt: Number(message.createdAtMs),
+          replyText: (text: string) => ctx.reply(text),
+        })).catch(() => {});
+        return;
+      }
       lastContextByChat.set(chatId, ctx);
       if (message.kind === "text" && String(message.text || "").trim()) {
         onMessage({
@@ -300,7 +315,8 @@ export function createWechatChannel({ token = "", userId = "", baseUrl = "", sta
     reloginTask = (async () => {
       // 先清落盘凭据,否则应用重启后会拿同一个死 token 再撞一次 errcode -14
       await onSessionExpired().catch(() => { });
-      await startLogin("微信登录已过期，请重新扫码");
+      if (privateTextOnly) setStatus("expired");
+      else await startLogin("微信登录已过期，请重新扫码");
     })().finally(() => { reloginTask = null; });
   }
 
@@ -335,6 +351,7 @@ export function createWechatChannel({ token = "", userId = "", baseUrl = "", sta
         await startWithCredentials({ token, userId, baseUrl });
         return;
       }
+      if (privateTextOnly) throw new WechatChannelError("请先在本机授权微信");
       loginTask = startLogin();
       await loginTask;
     },
@@ -347,6 +364,10 @@ export function createWechatChannel({ token = "", userId = "", baseUrl = "", sta
       setStatus("disabled");
     },
     async sendText(chat, text) {
+      if (privateTextOnly) {
+        for (const chunk of chunkText(text)) await chat.replyText(chunk);
+        return;
+      }
       const ctx = lastContextByChat.get(String(chat.chatId));
       if (!ctx) throw new WechatChannelError("没有可回复的微信会话,请对方先发一条消息");
       for (const chunk of chunkText(text)) {

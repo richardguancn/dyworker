@@ -1,3 +1,4 @@
+import { CLI_VERSION } from "./version.mts";
 export const EXIT_CODES = {
   OK: 0,
   ERROR: 1,
@@ -57,6 +58,7 @@ const KNOWN_COMMANDS = new Set([
   "exec",
   "run",
   "auth",
+  "channel",
   "config",
   "doctor",
   "models",
@@ -146,6 +148,7 @@ const BOOLEAN_COMMAND_FLAGS = new Set([
   "--default",
   "--allow-writes",
   "--disable",
+  "--qr",
 ]);
 
 export function parseCliArgs(argv: string[]): ParsedCliArgs {
@@ -398,7 +401,7 @@ export function parseCliArgs(argv: string[]): ParsedCliArgs {
 }
 
 export function renderHelpText(): string {
-  return `DYWorker CLI (dyw) v0.4.1 — 本地与服务器 AI 办公及自动化助手
+  return `DYWorker CLI (dyw) v${CLI_VERSION} — 本地与服务器 AI 办公及自动化助手
 
 用法：
   dyw [选项]                          进入交互式终端会话（REPL）
@@ -439,6 +442,10 @@ export function renderHelpText(): string {
 
 子命令：
   auth login | status | logout | channel <qq|feishu|wechat|remove>
+  auth channel wechat --qr            在本机交互终端扫码授权微信 ClawBot
+  channel run | status                启动纯渠道服务（不监听端口）或查看配置和绑定
+  channel bind | unbind <qq|feishu|wechat>
+  channel confirm <渠道> <回执码>      本机核对私聊回执，完成双向配对
   config list | get | set | unset | path      管理 CLI 配置与查看共享数据目录路径
   models [--remote] [--json]          查看已配置档案及拉取远端可用模型
   doctor [--probe] [--json]           诊断环境、凭据来源、模型连通性、Python/Office 与 MCP

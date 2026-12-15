@@ -1,5 +1,7 @@
 # `@dyworker/cli` (`dyw`)
 
+[微信、QQ、飞书绑定与安全边界](#042微信qq飞书私聊) · [Linux 后台常驻](#linux-常驻部署)
+
 DYWorker 无头命令行工具（`dyw`），面向本地终端、自动化脚本、CI/CD 流水线以及无图形界面的服务器常驻运行，与桌面端共享任务引擎、长期记忆、常驻规则、定时计划、会话存档与安全审计体系。CLI 可使用自己保存或安装的技能，也会发现当前工作区的技能。公文起草、会议纪要等内置办公模板和精选插件包由桌面端提供。
 
 ## 环境要求
@@ -73,8 +75,74 @@ cat notes.txt | dyw exec "提取关键字段" --output-schema schema.json --outp
   - OpenAI 兼容接口：`GET /v1/models`、`POST /v1/chat/completions`（支持非流式、SSE 流式、`system` 指令与多轮消息历史）
 - **stdio MCP Server**：`dyw mcp-serve`
 
-## 服务器部署模板
+## 0.4.2：微信、QQ、飞书私聊
 
-仓库自带 Docker 与 Linux `systemd` 部署模板：
-- [deploy/Dockerfile](deploy/Dockerfile)
-- [deploy/dyw-serve.service](deploy/dyw-serve.service)
+**升级注意**：旧版 `serve --channels` 的聊天任务、文件、审批、群聊入口不再接收消息。旧桌面配置、会话和本地记忆不会自动导入新渠道。新服务只使用 CLI 凭据或明确设置的渠道环境变量；默认不运行。独立的 HTTP API 仍可操作工作区，不要把它或它的令牌交给聊天平台。
+
+### 配置、启动与绑定
+
+所有命令要使用同一个系统用户和 `DYWORKER_HOME`。每个渠道只能配一个机器人和一个私聊身份。先选需要的渠道配置即可，不用把三个都配好。
+
+```bash
+# 在自己的交互终端执行，不要把密钥写到命令行或聊天里
+dyw auth channel wechat --qr     # 微信 ClawBot：扫码后在手机上确认
+dyw auth channel qq              # 输入 QQ 机器人 App ID / App Secret
+dyw auth channel feishu          # 输入飞书应用 App ID / App Secret
+dyw channel status               # 显示 CLI 凭据和配对状态，不代表平台在线
+dyw channel run                  # 仅出站连接，无 HTTP 监听；前台用 Ctrl+C 退出
+```
+
+另开同一机器的终端，示例以飞书为例：
+
+1. 执行 `dyw channel bind feishu`，在 5 分钟内将输出的 `/bind …` 私聊发送给该机器人。不要转发或发到群里。
+2. 机器人只回复一次回执。**只执行本人在目标机器人私聊中收到的** `dyw channel confirm feishu …`，不要代别人确认。过期或发错时重新执行 bind，旧码立即失效。绑定码和回执只存摘要。
+3. 私聊发送 `/status`，收到版本和在线状态即表明收发成功。微信、QQ 分别替换为 `wechat`、`qq`。
+4. 丢失设备、账号异常或换机器人时，在可信终端执行 `dyw channel unbind feishu`，立即撤销绑定、废弃待确认码并清除该渠道记忆。需要停用时还要移除环境变量、执行 `dyw auth channel remove feishu` 并重启服务。不要只删除凭据后又恢复；凭据本身不是配对记录。轮换凭据后重新解绑、启动并配对。
+
+平台条件：
+
+- [微信 ClawBot / iLink](https://github.com/Tencent/openclaw-weixin)：复用项目已有的第三方 `weixin-clawbot` SDK，需安装可选依赖及支持该流程的账号。只接受 `https://ilinkai.weixin.qq.com`，不读取微信客户端或其他程序凭据；暂不支持跳转其他主机、需要二次验证码等扫码分支。另可使用已授权的 `DYWORKER_WECHAT_TOKEN` 和 `DYWORKER_WECHAT_USER_ID`。微信账号可用性与第三方接入权限以平台为准；不是企业微信。
+- [QQ 开放平台](https://bot.q.qq.com/wiki/develop/api-v2/dev-prepare/interface-framework/event-emit.html)：为机器人开通 WebSocket 事件和 C2C 收发，使用有权限的测试账号；不处理群消息、频道私信或 Webhook。
+- [飞书开放平台](https://open.feishu.cn/document/server-docs/im-v1/message/events/receive)：启用机器人，选择长连接，订阅 `im.message.receive_v1`，开通接收单聊和回复消息所需权限，发布到相应可见范围。仅处理 `p2p` 文本。
+- 机器人应专用，不要同时在桌面或其他实例中连接同一账号。连接故障看服务日志的渠道状态；网络断线由适配器重连，凭据过期需本人重新授权并重启。
+
+### 可以远程做什么
+
+| 私聊输入 | 作用 |
+| --- | --- |
+| `/status` | 查询此 CLI 的版本与在线状态 |
+| `/remember 周报格式是三段式` | 仅在当前绑定下记住一条普通文本 |
+| `/recall 周报` | 检索最近 5 条匹配记忆；省略关键词则列最近 5 条 |
+| `/forget 1` | 按编号删除一条自己的记忆 |
+| `/ask 把这段话精简一下：……` | 可选的单轮纯文本问答。默认关闭，不使用本地 Agent、记忆或工具 |
+
+私聊记忆保存在 `$DYWORKER_HOME/cli-private/channels.sqlite`，与本地 `dyw memory add|list|search|remove`、桌面记忆互相隔离，重启保留。每个绑定最多 100 条，每条 300 字。目录/数据库在 Unix 上分别为 0700/0600，内容**不做应用层加密**。密钥检测只能拦截部分常见格式，不要发送密码、验证码或机密资料。
+
+如需问答，须由管理员在服务环境单独设置 `DYWORKER_CHANNEL_CHAT=1`、`DYWORKER_CHANNEL_CHAT_URL`（可信的 HTTPS OpenAI 兼容完整 chat/completions 地址）、`DYWORKER_CHANNEL_MODEL`、`DYWORKER_CHANNEL_API_KEY`。只把 `/ask` 后的文本发往指定模型，可能有费用。模型返回的工具请求不会执行；不解析 `@路径`、下载附件、代批、运行 Shell、MCP 或电脑操作。即使本地设置了 full-access 也不会放宽聊天权限。每个私聊每分钟最多处理 30 条消息，其中问答最多 5 条。超过 5 分钟、身份不完整、重复或超限的消息将被忽略，请保持服务器时钟同步。
+
+## Linux 常驻部署
+
+推荐使用独立的非 root 服务用户，只运行 [dyw-channel.service](deploy/dyw-channel.service)，机器上预先为该用户提供 PATH 可见的 Node.js ≥ 22.18 和 `dyw`。服务设置了 ProtectHome，不能依赖个人目录下的 nvm。以下命令由管理员在已经安装软件包的机器上执行，**不是安装 CLI 时自动执行**。复制模板时从包目录运行：
+
+```bash
+# 首次部署，已存在的账号和目录沿用即可
+sudo useradd --system --user-group --home-dir /var/lib/dyworker --shell /usr/sbin/nologin dyworker
+sudo install -d -o dyworker -g dyworker -m 0700 /var/lib/dyworker
+sudo install -m 0644 deploy/dyw-channel.service /etc/systemd/system/dyw-channel.service
+# 以同一个服务用户写入 CLI 凭据，其他渠道按需添加
+sudo -u dyworker env DYWORKER_HOME=/var/lib/dyworker dyw auth channel feishu
+sudo systemctl daemon-reload
+sudo systemctl enable --now dyw-channel
+sudo -u dyworker env DYWORKER_HOME=/var/lib/dyworker dyw channel bind feishu
+# 收到本人私聊回执后，同样以 sudo -u dyworker env DYWORKER_HOME=/var/lib/dyworker 为前缀执行 confirm
+sudo systemctl status dyw-channel
+sudo journalctl -u dyw-channel -n 40 --no-pager
+# 停用：sudo systemctl disable --now dyw-channel
+```
+
+模板包含重启恢复、单实例锁、SIGTERM 停机和权限收紧。可选 `/etc/dyworker/channel.env` 须仅由管理员维护（root 0600），建议仅放独立问答配置；如用环境变量提供机器人凭据，执行 bind/confirm/status 的管理命令也必须带相同环境。不要把密钥写进 unit、脚本、仓库或镜像。
+
+另外可选：
+
+- [Dockerfile](deploy/Dockerfile)：先在仓库根目录执行 `npm run build:cli`，再从 `packages/cli` 构建镜像。默认非 root、无暴露端口。使用 `--restart unless-stopped`，持久化 `/data/dyworker`（须允许容器内 node 用户独占写入），用受保护的 `--env-file` 配置渠道。用 `docker exec -it <容器名> node /app/bin/dyw.mjs channel bind qq` 等命令配对。
+- [dyw-serve.service](deploy/dyw-serve.service)：独立 HTTP API 与计划任务，需另建 `dyworker-api` 服务用户及可写工作区 `/srv/dyworker/workspace`，并在 root 0600 的 `/etc/dyworker/serve.env` 中设置至少 32 字符的随机 `DYWORKER_SERVE_TOKEN`。默认不启用渠道。必须合并使用时，`serve --channels` 只允许回环地址且要求同等长度令牌；不能再对同一数据目录启动 `channel run`。

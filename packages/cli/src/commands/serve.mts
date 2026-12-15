@@ -1,17 +1,16 @@
+import { CLI_VERSION } from "../version.mts";
 import crypto from "node:crypto";
 import { promises as fs } from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { isSafePublicUrl } from "../../../../electron/agent/web-tools.mts";
 import { isLoopbackHostname } from "../../../../electron/browser-cdp-external.mts";
-import { createChannelManager, MAX_MEDIA_BYTES } from "../../../../electron/channels/manager.mts";
+import { MAX_MEDIA_BYTES } from "../../../../electron/channels/manager.mts";
 import {
   CHANNEL_MEDIA_EXTENSIONS,
-  channelMediaToolDefinitions,
   mediaKindForExtension,
   verifyChannelMediaPath,
 } from "../../../../electron/channels/media-tools.mts";
-import { formatChannelApproval } from "../../../../electron/channels/shared.mts";
 import { findSensitiveReference } from "../../../../electron/host/plugins/sensitive-path-guard.mts";
 import { UNATTENDED_PENDING_TIMEOUT_MS } from "../../../../electron/host/services/inbox.mts";
 import { readLocalImageForModel } from "../../../../electron/local-image.mts";
@@ -273,6 +272,7 @@ export interface ServeAppOptions {
   corsOrigin?: string;
   enableScheduler?: boolean;
   enableChannels?: boolean;
+  channelEnv?: Record<string, string | undefined>;
   maxRetainedRuns?: number;
   fetchImpl?: typeof fetch;
   webhookFetchImpl?: typeof fetch;
@@ -294,6 +294,10 @@ export async function createServeApp(options: ServeAppOptions) {
     throw new Error(
       `安全限制：监听非回环地址（${listenHost}）必须通过 --token 或 DYWORKER_SERVE_TOKEN 配置访问令牌；如确需无鉴权启动请加 --allow-insecure-no-auth`,
     );
+  }
+
+  if (options.enableChannels && (!isLoopbackHostname(listenHost) || token.length < 32 || options.allowInsecureNoAuth)) {
+    throw new Error("serve --channels 仅限回环地址并需至少 32 字符访问令牌。无需 HTTP 时请改用 dyw channel run。");
   }
 
   const { ctx } = options.host;
@@ -828,142 +832,6 @@ export async function createServeApp(options: ServeAppOptions) {
     await ctx.scheduler.start();
   }
 
-  if (options.enableChannels) {
-    const chatsFile = path.join(options.host.userDataDir, "channel-chats.json");
-    const readChats = async () => {
-      try {
-        return JSON.parse(await fs.readFile(chatsFile, "utf8"));
-      } catch {
-        return {};
-      }
-    };
-    const writeChats = async (chats: any) => {
-      await fs.mkdir(path.dirname(chatsFile), { recursive: true });
-      await fs.writeFile(chatsFile, JSON.stringify(chats, null, 2), "utf8");
-    };
-    channelManager = createChannelManager({
-      readChats,
-      writeChats,
-      defaultWorkspace: () => path.resolve(options.defaultWorkspacePath),
-      mediaDir: path.join(options.host.userDataDir, "channel-media"),
-      wechatStateRoot: path.join(options.host.userDataDir, "wechat-state"),
-      onRunTask: async ({ channel, chat, text, media, chatRecord, reply, replyMedia, registerPending, clearPending }: any) => {
-        const ws = path.resolve(String(chatRecord.workspacePath || options.defaultWorkspacePath));
-        const { session } = await resolveOrCreateSession(ctx, ws, {
-          resumeId: chatRecord.sessionId,
-          settings: options.host.runtimeConfig.settings,
-        }).catch(() =>
-          resolveOrCreateSession(ctx, ws, { settings: options.host.runtimeConfig.settings }),
-        );
-        chatRecord.sessionId = session.id;
-        const { promptText, content: userContent } = await buildChannelUserContent(String(text || ""), media);
-        const runId = crypto.randomUUID();
-        const record: RunRecord = {
-          runId,
-          sessionId: session.id,
-          workspacePath: ws,
-          prompt: promptText,
-          status: "queued",
-          createdAt: new Date().toISOString(),
-          events: [],
-          subscribers: new Set(),
-          abortController: new AbortController(),
-        };
-        runs.set(runId, record);
-        const pendingMedia: any[] = [];
-        await enqueueForWorkspace(ws, async () => {
-          const config = await options.host.refreshConfig();
-          const routeExtraTool = createChannelExtraToolRouter({
-            host: options.host,
-            settings: config.settings,
-            workspacePath: ws,
-            sessionId: session.id,
-            runId,
-            signal: record.abortController.signal,
-            channel: String(channel || ""),
-            channelUserId: String(chat?.userId || ""),
-            pendingMedia,
-          });
-          const result = await ctx.agent.run({
-            runId,
-            settings: config.settings,
-            workspacePath: ws,
-            sessionId: session.id,
-            approvalMode: config.settings.approvalMode || "reviewer",
-            prompt: promptText,
-            workingContext: session.workingContext || "",
-            conversation: [...restoredConversation(session.messages || []), { role: "user", content: userContent }],
-            isChannel: true,
-            auditExtras: { channel },
-            extraTools: channelMediaToolDefinitions().filter((t: any) => t?.function?.name === "send_media"),
-            onExtraTool: routeExtraTool,
-            signal: record.abortController.signal,
-            isCancelled: () => shuttingDown || record.abortController.signal.aborted,
-            ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
-            requestApproval: async (action: any) => {
-              const pending = ctx.inbox.create({
-                kind: "approval",
-                sessionId: session.id,
-                tool: action.kind,
-                title: `${channel}:${chat?.chatId || ""} 申请：${action.title || action.kind}`,
-                details: action.details,
-                impact: action.impact,
-              });
-              registerPending?.({ itemId: pending.itemId, kind: "approval" });
-              await reply?.(formatChannelApproval(action)).catch(() => {});
-              const resolution = await ctx.inbox.awaitWithTimeout(pending, "审批等待超时，已自动取消");
-              clearPending?.();
-              return Boolean(resolution?.ok);
-            },
-          });
-          const replyText = taskResultText(result, "", "没有产出结果");
-          if (pendingMedia.length && typeof replyMedia === "function") {
-            const parts = [
-              { type: "text", text: replyText },
-              ...pendingMedia.map((m) => ({
-                type: "media",
-                kind: m.kind,
-                filePath: m.filePath,
-                fileName: m.fileName,
-                ...(m.caption ? { caption: m.caption } : {}),
-              })),
-            ];
-            await replyMedia(parts).catch(async () => {
-              await reply?.(replyText).catch(() => {});
-            });
-          } else {
-            await reply?.(replyText).catch(() => {});
-          }
-          await ctx.sessions.replace({
-            ...session,
-            workspacePath: ws,
-            updatedAt: new Date().toISOString(),
-            messages: [
-              ...(session.messages || []),
-              { role: "user", content: promptText, createdAt: record.createdAt },
-              { role: "assistant", content: replyText, createdAt: new Date().toISOString(), taskStatus: result?.status },
-            ],
-          });
-          await ctx.sessions.flush();
-        });
-      },
-      onResolvePending: async ({ pending, replyText }: any) => {
-        if (!pending?.itemId) return false;
-        const normalized = String(replyText || "").trim().toLowerCase();
-        if (pending.kind === "approval") {
-          const approved = ["y", "yes", "1", "允许", "同意"].includes(normalized);
-          const denied = ["n", "no", "0", "拒绝", "取消"].includes(normalized);
-          if (!approved && !denied) return false;
-          await ctx.inbox.resolve(pending.itemId, { approved, via: "channel" });
-          return true;
-        }
-        await ctx.inbox.resolve(pending.itemId, { answer: replyText, via: "channel" });
-        return true;
-      },
-    });
-    await channelManager.reconcile(options.host.runtimeConfig.settings?.channels || {});
-  }
-
   const server = http.createServer(async (req, res) => {
     const json = (statusCode: number, body: any) => sendJson(res, statusCode, body, req, corsOrigin);
     try {
@@ -981,7 +849,7 @@ export async function createServeApp(options: ServeAppOptions) {
       if (method === "GET" && pathname === "/health") {
         json(200, {
           ok: true,
-          version: "0.4.1",
+          version: CLI_VERSION,
           scheduler: Boolean(options.enableScheduler),
           channels: Boolean(options.enableChannels),
           activeRuns: [...runs.values()].filter((r) => r.status === "running" || r.status === "queued").length,
@@ -1419,6 +1287,17 @@ export async function createServeApp(options: ServeAppOptions) {
     server.listen(port, listenHost);
   });
 
+  if (options.enableChannels) {
+    try {
+      const { startDirectChannels } = await import("../remote/service.mts");
+      channelManager = await startDirectChannels({
+        userDataDir: options.host.userDataDir, env: options.channelEnv || process.env, stderr, fetchImpl: options.fetchImpl,
+      });
+    } catch (error) {
+      await stop();
+      throw error;
+    }
+  }
   const addr = server.address();
   const actualPort = typeof addr === "object" && addr ? addr.port : port;
   const baseUrl = `http://${listenHost}:${actualPort}`;
@@ -1488,6 +1367,7 @@ export async function runServeCommand(
     corsOrigin,
     enableScheduler: Boolean(parsed.commandFlags.scheduler),
     enableChannels: Boolean(parsed.commandFlags.channels),
+    channelEnv: options.env,
     fetchImpl: options.fetchImpl,
     stderr,
   });

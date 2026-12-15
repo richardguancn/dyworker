@@ -95,9 +95,11 @@ export function createCliRenderer(options: CliRendererOptions) {
   const stderr = options.stderr || process.stderr;
   const colorEnabled = options.color && options.format === "text";
   const c = createColorizer(colorEnabled);
+  const terminal = stderr as NodeJS.WriteStream;
   const enableSpinner = Boolean(
     options.format === "text"
-      && (options.isTTY ?? Boolean((stderr as any).isTTY))
+      && terminal.isTTY && options.isTTY !== false
+      && process.env.TERM !== "dumb"
       && colorEnabled,
   );
   let printedAssistantLength = 0;
@@ -127,22 +129,36 @@ export function createCliRenderer(options: CliRendererOptions) {
   const spinnerFrames = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
   let spinnerTimer: ReturnType<typeof setInterval> | null = null;
   let spinnerFrame = 0;
-  let spinnerText = "";
+  // 状态行只用固定文案。命令和 heredoc 可以多行或很长，不得进入循环重绘。
+  const spinnerLabels = { thinking: "模型推理中…", reasoning: "正在思考…", running: "执行中…" } as const;
+  let spinnerState: keyof typeof spinnerLabels = "running";
+  let spinnerPainted = false;
 
   function clearSpinnerLine() {
-    if (!spinnerText) return;
+    if (!spinnerPainted) return;
     stderr.write("\r\x1b[K");
-    spinnerText = "";
+    spinnerPainted = false;
   }
 
-  function startSpinner(label: string) {
+  function startSpinner(state: keyof typeof spinnerLabels) {
     if (!enableSpinner) return;
-    spinnerText = label;
+    spinnerState = state;
     if (spinnerTimer) return;
     spinnerTimer = setInterval(() => {
+      const columns = terminal.columns;
+      if (!Number.isInteger(columns) || columns < 2) {
+        clearSpinnerLine();
+        return;
+      }
       const frame = spinnerFrames[spinnerFrame % spinnerFrames.length];
       spinnerFrame += 1;
-      stderr.write(`\r\x1b[K${c.cyan(frame)} ${c.dim(spinnerText)}`);
+      // 中文字符与省略号按最多两列估算，并留一列避免触发终端自动换行。
+      const label = spinnerLabels[spinnerState];
+      const content = columns > 2 + label.length * 2
+        ? `${c.cyan(frame)} ${c.dim(label)}`
+        : c.cyan(columns === 2 ? "." : frame);
+      stderr.write(`\r\x1b[K${content}`);
+      spinnerPainted = true;
     }, 90);
     spinnerTimer.unref?.();
   }
@@ -232,7 +248,7 @@ export function createCliRenderer(options: CliRendererOptions) {
       }
       if (options.format === "text" && text && !lastReasoningPrinted && !startedNewLineForText) {
         lastReasoningPrinted = true;
-        if (enableSpinner) startSpinner("正在思考…");
+        if (enableSpinner) startSpinner("reasoning");
         else stderr.write(`${c.dim("… 正在思考")}\n`);
       }
       return;
@@ -267,7 +283,7 @@ export function createCliRenderer(options: CliRendererOptions) {
     if (event.type === "activity" && event.activity) {
       const act = event.activity;
       if (act.kind === "thinking") {
-        if (enableSpinner && !startedNewLineForText) startSpinner("模型推理中…");
+        if (enableSpinner && !startedNewLineForText) startSpinner("thinking");
         return;
       }
       if (act.id && act.title) activityTitles.set(act.id, act.title);
@@ -287,7 +303,7 @@ export function createCliRenderer(options: CliRendererOptions) {
           startedNewLineForText = false;
         }
         stderr.write(`${c.cyan("▸")} ${act.title}${act.detail ? c.dim(` (${String(act.detail).slice(0, 80)})`) : ""}\n`);
-        if (enableSpinner) startSpinner(`执行中：${act.title}`);
+        if (enableSpinner) startSpinner("running");
       }
       return;
     }

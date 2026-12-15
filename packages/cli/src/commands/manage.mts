@@ -366,7 +366,7 @@ export function runCompletionCommand(
   stderr: NodeJS.WritableStream = process.stderr,
 ): number {
   const shell = String(parsed.positionals[0] || "bash").trim().toLowerCase();
-  const commands = "exec run auth config doctor models sessions skill memory rules hooks schedule plugin mcp audit completion upgrade serve mcp-serve";
+  const commands = "exec run auth channel config doctor models sessions skill memory rules hooks schedule plugin mcp audit completion upgrade serve mcp-serve";
 
   if (shell === "bash") {
     stdout.write(`_dyw_completions() {\n  local cur="\${COMP_WORDS[COMP_CWORD]}"\n  if [[ \${COMP_CWORD} -eq 1 ]]; then\n    COMPREPLY=( $(compgen -W "${commands}" -- "$cur") )\n  fi\n}\ncomplete -F _dyw_completions dyw\n`);

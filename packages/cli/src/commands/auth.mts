@@ -174,10 +174,10 @@ export async function runAuthCommand(
     if (first === "qq" || first === "feishu") {
       let appId = String(parsed.commandFlags["app-id"] || "").trim();
       let appSecret = String(parsed.commandFlags["app-secret"] || "").trim();
-      if (!appId && isInteractive) {
+      if (!appId && isInteractive && enabled) {
         appId = await readPlainPrompt(`请输入 ${first} App ID: `, stdin, stderr);
       }
-      if (!appSecret && isInteractive) {
+      if (!appSecret && isInteractive && enabled) {
         appSecret = await readSecretMasked(`请输入 ${first} App Secret（输入将隐藏）: `, stdin, stderr);
       }
       if (!appId && !appSecret && !parsed.commandFlags.disable) {
@@ -203,11 +203,40 @@ export async function runAuthCommand(
       return EXIT_CODES.OK;
     }
 
+    // 仅本机 TTY 可扫码，二维码不得写入重定向输出、JSON 或后台日志。
+    if (parsed.commandFlags.qr) {
+      if (!isInteractive || !(stderr as any).isTTY || jsonOut || !enabled || parsed.flags.baseUrl ||
+          parsed.commandFlags.token || parsed.commandFlags["user-id"]) {
+        stderr.write("请在交互终端单独执行 dyw auth channel wechat --qr。\n");
+        return EXIT_CODES.USAGE;
+      }
+      try {
+        const { runWechatQrLogin } = await import("../../../../electron/channels/wechat.mts");
+        const { default: qr } = await import("qrcode");
+        const { isWechatBase } = await import("../remote/service.mts");
+        const result = await runWechatQrLogin({
+          fetchImpl: (url: string, init: RequestInit = {}) => fetch(url, { ...init, redirect: "error" }),
+          renderQr: (value: string) => qr.toString(value, { type: "terminal", small: true }),
+          onQr: (text: string) => stderr.write("请本人使用微信扫码授权 ClawBot，不要转发：\n" + text + "\n"),
+          onScan: () => stderr.write("已扫码，请在手机上确认。\n"),
+        });
+        if (!isWechatBase(result.baseUrl)) throw new Error();
+        await saveCliCredential(context.userDataDir, { channels: { wechat: { enabled: true, ...result } } });
+        stdout.write("微信授权已保存。请启动渠道服务，并通过 dyw channel bind wechat 单独绑定。\n");
+        return EXIT_CODES.OK;
+      } catch {
+        stderr.write("微信授权未完成。请检查账号是否支持当前 ClawBot 登录流程。\n");
+        return EXIT_CODES.ERROR;
+      }
+    }
     // wechat
     let token = String(parsed.commandFlags.token || "").trim();
-    const userId = String(parsed.commandFlags["user-id"] || "").trim();
+    let userId = String(parsed.commandFlags["user-id"] || "").trim();
+    if (!token && !userId && isInteractive && enabled) {
+      userId = await readPlainPrompt("请输入微信 iLink User ID（或用 --qr 扫码）: ", stdin, stderr);
+    }
     const baseUrl = String(parsed.commandFlags["base-url"] || parsed.flags.baseUrl || "").trim();
-    if (!token && isInteractive) {
+    if (!token && isInteractive && enabled) {
       token = await readSecretMasked("请输入微信 Bot Token（输入将隐藏）: ", stdin, stderr);
     }
     if (!token && !userId && !parsed.commandFlags.disable) {
