@@ -17,6 +17,7 @@ import { resolvePanelShortcut,type PanelShortcut } from "../electron/panel-short
 import { settingsForSession } from "../electron/session-model.mts";
 import { t } from "./i18n";
 import { AppDialogs } from "./app/AppDialogs";
+import { GlobalStatusToasts } from "./app/GlobalStatusToasts";
 import { ShellChrome } from "./app/ShellLayout";
 import { Sidebar } from "./app/Sidebar";
 import type { ChannelStreamRef,ChannelStreamRuns } from "./channelStream";
@@ -1339,6 +1340,18 @@ export function App() {
 
   return (
     <>
+    <GlobalStatusToasts
+      error={error || activeSessionError}
+      notice={notice || activeSessionNotice}
+      dismissError={() => {
+        setError("");
+        if (activeSession?.id) clearSessionError(activeSession.id);
+      }}
+      dismissNotice={() => {
+        setNotice("");
+        if (activeSession?.id) clearSessionNotice(activeSession.id);
+      }}
+    />
     {/* 外观背景装饰层：背景色 → 背景图 → 遮罩，pointer-events/aria-hidden 保证不占交互 */}
     <PluginSlotView slot="shell.overlay" hideEmpty />
     {dshChildHistory && <DshChildHistory target={dshChildHistory} onClose={closeDshChildHistory} />}
@@ -1593,11 +1606,6 @@ export function App() {
         setError={setError}
         setComposerDockNode={setComposerDockNode}
         error={error}
-        activeSessionError={activeSessionError}
-        activeSessionNotice={activeSessionNotice}
-        notice={notice}
-        clearSessionError={clearSessionError}
-        clearSessionNotice={clearSessionNotice}
         activeSleeping={activeSleeping}
         activeQueuedMessages={activeQueuedMessages}
         resumeSleepingTask={resumeSleepingTask}

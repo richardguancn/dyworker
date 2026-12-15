@@ -310,9 +310,11 @@ html .reference-layout:is(.platform-win32, .platform-linux).sidebar-collapsed { 
 }
 .reference-layout .queue-card-row { min-height: 34px; padding: 3px 4px; gap: 10px; }
 /* 图片和正文共用消息列，数量较多时换行，操作列保持完整。 */
-.queue-card-content { display: flex; flex: 1; min-width: 0; flex-direction: column; gap: 5px; }
-.queue-card-images { display: flex; min-width: 0; flex-wrap: wrap; gap: 5px; }
-.queue-card-images .attachment-thumb-wrap { display: flex; flex: 0 0 40px; width: 40px; height: 36px; overflow: hidden; border: 1px solid var(--border); border-radius: 7px; }
+.queue-card-content { display: flex; flex: 1; min-width: 0; align-items: center; gap: 8px; }
+.queue-card-images { display: flex; flex: 0 1 auto; min-width: 32px; max-width: 42%; overflow-x: auto; gap: 4px; scrollbar-width: thin; }
+.queue-card-text:has(+ .queue-card-images) { flex: 0 1 auto; }
+.queue-card-images:only-child { max-width: 100%; }
+.queue-card-images .attachment-thumb-wrap { display: flex; flex: 0 0 32px; width: 32px; height: 28px; overflow: hidden; border: 1px solid var(--border); border-radius: 7px; }
 .queue-card-images .attachment-preview-image { width: 100%; height: 100%; object-fit: cover; cursor: zoom-in; }
 .queue-card-images .attachment-image-status { width: 100%; padding: 2px; font-size: 9px; line-height: 1.4; overflow-wrap: anywhere; }
 .queue-card-images .attachment-preview-image:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
