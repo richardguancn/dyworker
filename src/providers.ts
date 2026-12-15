@@ -1,3 +1,4 @@
+import { DEEPSEEK_FLASH } from '../electron/deepseek-flash.ts';
 import {
   parseModelContextOverride,
   resolveModelContextLimit,
@@ -22,10 +23,10 @@ export const providerPresets: ProviderPreset[] = [
     id: "deepseek",
     name: "DeepSeek（深度求索）",
     endpoint: "https://api.deepseek.com/responses",
-    models: ["deepseek-v4-flash", "deepseek-v4-pro", "deepseek-v4-flash-vision-exp"],
-    defaultModel: "deepseek-v4-flash",
+    models: [DEEPSEEK_FLASH, "deepseek-v4-pro", "deepseek-v4-flash", "deepseek-v4-flash-vision-exp"],
+    defaultModel: DEEPSEEK_FLASH,
     keyHint: "platform.deepseek.com 申请",
-    contextLimits: { "deepseek-v4-flash": 1048576, "deepseek-v4-pro": 1048576, "deepseek-v4-flash-vision-exp": 1048576 },
+    contextLimits: { [DEEPSEEK_FLASH]: 1048576, "deepseek-v4-flash": 1048576, "deepseek-v4-pro": 1048576, "deepseek-v4-flash-vision-exp": 1048576 },
     defaultContextLimit: 1048576,
   },
   {

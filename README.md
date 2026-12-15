@@ -50,9 +50,13 @@ DYWorker 是一款本地运行的 AI 工作助手。选择一个文件夹作为�
 
 ### 🔌 开放模型接入
 
-兼容常见的 **OpenAI Chat Completions 和 Responses API**，已内置 DeepSeek V4 Flash 和 V4 Pro，支持多套模型配置自由切换——DeepSeek、通义、智谱，或是单位内网自建的模型服务，填上地址和密钥就能用。密钥通过**系统安全存储加密保存**，绝不明文落盘。
+兼容常见的 **OpenAI Chat Completions 和 Responses API**，已内置 DeepSeek V4.1 Flash 和 V4 Pro，支持多套模型配置自由切换——DeepSeek、通义、智谱，或是单位内网自建的模型服务，填上地址和密钥就能用。密钥通过**系统安全存储加密保存**，绝不明文落盘。
 
-DeepSeek V4 Flash 或 V4 Pro 选择后也可以处理图片：在模型设置中填写一个支持图片的 OpenAI 兼容视觉服务地址、模型名称和密钥。DYWorker 会先让视觉服务把图片转换成描述，再交给 DeepSeek 继续分析；原图不会直接发送给纯文字接口。
+DeepSeek 官方预设使用 `deepseek-flash`（[2026-12-14 更新至 V4.1-Flash-1214](https://api-docs.deepseek.com/zh-cn/news/news261214/)）。这是滚动模型名，不锁定快照。CLI 同样可设置 `DYWORKER_BASE_URL=https://api.deepseek.com/responses` 和 `DYWORKER_MODEL=deepseek-flash`。官方地址下输入 `deepseek-flash-1214` 或 `deepseek-v4.1-flash-1214` 会自动使用 `deepseek-flash`，第三方网关使用原部署名。支持 1M 上下文、关闭思考或低/高/最高三档（默认高）。[并行工具调用](https://api-docs.deepseek.com/zh-cn/guides/responses_api/)由模型自动决定。独立只读调用可并行，需审批的操作仍走原有流程。
+
+官方 Flash 的附件图片和已授权的 [Computer Use](https://api-docs.deepseek.com/zh-cn/guides/computer_use/) 截图会直接随请求发给 DeepSeek，不需额外视觉服务，也不会自动开启桌面控制。[官方旧别名](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/)虽然已由新模型承接，但 DYWorker 不改旧档案的参数或图片去向：`deepseek-v4-flash` 和 V4 Pro 仍默认走外部视觉服务，`deepseek-v4-flash-vision-exp` 仍默认原生。要使用新适配，请主动选 `deepseek-flash`。显式 1017 名称和第三方部署名原样保留，实际是否可调用由服务商决定。
+
+本次适配使用模拟接口和本机临时工作区验证请求格式、工具续轮及异常处理；未用真实密钥调用付费接口，也未做手机或真实桌面操作验收。
 
 ![多套模型配置](docs/screenshots/09-model-config.png)
 
@@ -121,7 +125,7 @@ npm run dev:electron
 npm run dev
 ```
 
-首次启动时先选择“通用身份”或“政府单位”，之后打开“设置 → 模型服务”，选择服务商并填写服务地址、模型名称和密钥，点击“保存并使用”。回到首页，点击“新建任务”并选择项目文件夹，就可以描述目标；使用 DeepSeek V4 Flash 或 V4 Pro 看图时，再按设置页提示补充视觉服务信息。身份可以在“设置 → 助手身份”中修改。
+首次启动时先选择“通用身份”或“政府单位”，之后打开“设置 → 模型服务”，选择服务商并填写服务地址、模型名称和密钥，点击“保存并使用”。回到首页，点击“新建任务”并选择项目文件夹，就可以描述目标；使用 DeepSeek V4 Pro 看图时，再按设置页提示补充视觉服务信息。身份可以在“设置 → 助手身份”中修改。
 
 ## 打包发布
 

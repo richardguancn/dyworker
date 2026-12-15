@@ -13,6 +13,8 @@
 // 后续为 DeepSeek / 通义等厂商扩展原生能力时，在本文件按同样的
 // detectProvider + 能力定义 + 执行函数的模式追加。
 
+import { DEEPSEEK_FLASH } from './deepseek-flash.ts';
+
 // Kimi 官方 12 个 Formula 工具（URI 列表可硬编码；function.name 需运行时 GET /tools 获取，
 // 不要硬编码名字——官方声明才是一致性来源）
 export const KIMI_FORMULA_URIS = Object.freeze([
@@ -150,7 +152,7 @@ export async function searchQwenNative(fetchImpl, { apiKey, model, query, maxRes
 // 参考 deepseek-ai/deepseek-harness 的 dsh-web-search-deepseek 实现：
 // 搜索本质是额外发一次带服务端搜索工具的 Messages 请求，搜索在 DeepSeek 服务端执行，
 // 本地只解析 web_search_tool_result 块；摘要不在结果项里，而在 text 块的 citations[].cited_text，
-// 需按 url 拼回。每次搜索计一次模型调用（deepseek-v4-flash）+ 服务端搜索工具费用。
+// 需按 url 拼回。搜索结果参与模型的上下文计量。
 export const DEEPSEEK_ANTHROPIC_BASE_URL = "https://api.deepseek.com/anthropic/v1";
 export const DEEPSEEK_SEARCH_MODEL = "deepseek-v4-flash";
 const DEEPSEEK_SEARCH_MAX_USES = 5;
@@ -168,7 +170,7 @@ export function deepseekAnthropicBaseUrl(endpoint) {
 
 // 执行一次 DeepSeek 原生搜索，返回归一化结果数组 [{ title, url, snippet, publishedAt }]。
 // 没有 web_search_tool_result 块视为错误（说明未触发服务端搜索），由调用方回退其他后端。
-export async function searchDeepseekNative(fetchImpl, { apiKey, query, maxResults = 10, signal = null, baseUrl = DEEPSEEK_ANTHROPIC_BASE_URL }) {
+export async function searchDeepseekNative(fetchImpl, { apiKey, query, maxResults = 10, signal = null, baseUrl = DEEPSEEK_ANTHROPIC_BASE_URL, deepseekFlash = false }) {
   const response = await fetchImpl(`${baseUrl}/messages`, {
     method: "POST",
     redirect: "error",
@@ -181,7 +183,7 @@ export async function searchDeepseekNative(fetchImpl, { apiKey, query, maxResult
       "anthropic-version": DEEPSEEK_API_VERSION,
     },
     body: JSON.stringify({
-      model: DEEPSEEK_SEARCH_MODEL,
+      model: deepseekFlash ? DEEPSEEK_FLASH : DEEPSEEK_SEARCH_MODEL,
       max_tokens: DEEPSEEK_SEARCH_MAX_TOKENS,
       messages: [{ role: "user", content: [{ type: "text", text: `Perform a web search for the query: ${query}` }] }],
       tools: [{ type: "web_search_20250305", name: "web_search", max_uses: DEEPSEEK_SEARCH_MAX_USES }],

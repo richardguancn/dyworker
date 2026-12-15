@@ -250,6 +250,7 @@ export async function runAgent({
         appendConversationMessage({
           role: m.role,
           content: m.content || "",
+          ...(m.dywFlashScope ? { dywFlashScope: m.dywFlashScope } : {}),
           ...(m.reasoning_content ? { reasoning_content: m.reasoning_content } : {}),
           ...(Array.isArray(m.tool_calls) && m.tool_calls.length ? { tool_calls: m.tool_calls } : {}),
           ...(m.role === "tool" && m.tool_call_id ? { tool_call_id: m.tool_call_id } : {}),
@@ -260,6 +261,7 @@ export async function runAgent({
     if (message.role === "user" || message.role === "assistant" || message.role === "tool") {
       const entry: any = { role: message.role, content: Array.isArray(message.content) ? message.content : messageText(message) };
       if (message.role === "assistant") {
+        if (message.dywFlashScope) entry.dywFlashScope = message.dywFlashScope;
         if (message.reasoning_content) entry.reasoning_content = message.reasoning_content;
         if (Array.isArray(message.tool_calls) && message.tool_calls.length) entry.tool_calls = message.tool_calls;
       }
@@ -825,6 +827,7 @@ export async function runAgent({
     const rawExecuted = executionMessages.map((msg) => ({
       role: msg.role,
       content: msg.content ?? "",
+      ...(msg.dywFlashScope ? { dywFlashScope: msg.dywFlashScope } : {}),
       ...(msg.reasoning_content ? { reasoning_content: msg.reasoning_content } : {}),
       ...(Array.isArray(msg.tool_calls) && msg.tool_calls.length ? { tool_calls: msg.tool_calls } : {}),
       ...(msg.role === "tool" && msg.tool_call_id ? { tool_call_id: msg.tool_call_id } : {}),
@@ -1138,6 +1141,7 @@ export async function runAgent({
         content: messageText(modelMessage) || null,
         tool_calls: modelMessage.tool_calls,
       };
+      if (modelMessage.dywFlashScope) assistantEntry.dywFlashScope = modelMessage.dywFlashScope;
       if (modelMessage.reasoning_content) {
         assistantEntry.reasoning_content = modelMessage.reasoning_content;
       }

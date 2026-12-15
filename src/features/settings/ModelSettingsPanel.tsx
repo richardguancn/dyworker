@@ -197,7 +197,8 @@ export function ModelSettingsPanel({
             onChange={(event) => applyModel(event.target.value)}
           />
           <datalist id="preset-models">
-            {modelChoices.map((item) => <option key={item.id} value={item.id} />)}
+            {modelChoices.map((item) => <option key={item.id} value={item.id}
+              label={providerId === "deepseek" && item.id === "deepseek-flash" ? "DeepSeek V4.1-Flash-1214" : undefined} />)}
           </datalist>
         </label>
         {modelsFetching ? <p className="dialog-note">正在获取该密钥可用的模型…</p> : null}
@@ -303,7 +304,7 @@ export function ModelSettingsPanel({
         {visionConfig.mode === "native" ? (
           <p className="dialog-note">
             {providerId === "deepseek"
-              ? t("model.visionNativeDeepseekNote", "当前按原生图片模式发送：附件图片会原样随请求发送给 DeepSeek，无需配置外部视觉服务。图片仅允许出现在用户消息中，支持 JPEG / PNG / GIF / WebP。")
+              ? t("model.visionNativeDeepseekNote", "附件和已授权的工具截图会直接发送给 DeepSeek，无需外部视觉服务。支持 JPEG / PNG / GIF / WebP。")
               : t("model.visionNativeNote", "当前按原生图片模式发送：附件图片会以 image_url 原样随请求发送给当前模型，无需配置外部视觉服务。若该模型不支持图片，可在上方改为“使用外部视觉服务”。")}
           </p>
         ) : (<>

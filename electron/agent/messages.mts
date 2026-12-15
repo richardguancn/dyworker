@@ -561,6 +561,7 @@ export function prepareAgentConversationEntries(
       out.push({
         role: m.role,
         content: m.content || "",
+        ...(m.dywFlashScope ? { dywFlashScope: m.dywFlashScope } : {}),
         ...(m.reasoning_content ? { reasoning_content: m.reasoning_content } : {}),
         ...(Array.isArray(m.tool_calls) && m.tool_calls.length ? { tool_calls: m.tool_calls } : {}),
         ...(m.role === "tool" && m.tool_call_id ? { tool_call_id: m.tool_call_id } : {}),
@@ -598,6 +599,7 @@ export function prepareAgentConversationEntries(
     content: resolvedContent,
   };
   if (message?.role === "assistant") {
+    if (message.dywFlashScope) entry.dywFlashScope = message.dywFlashScope;
     const reasoning = String(message?.reasoning || message?.reasoning_content || "").trim();
     if (reasoning) entry.reasoning_content = reasoning;
     if (Array.isArray(message?.tool_calls) && message.tool_calls.length) {

@@ -1,5 +1,7 @@
 // 统一模型请求入口。
+import { createHash } from "node:crypto";
 import { createModelStreamParser } from '../model-stream.mts';
+import { isOfficialDeepSeekFlash } from "../deepseek-flash.ts";
 import { detectProvider } from "../providers.mts";
 import { adaptToolsForModel } from '../tool-schema.mts';
 import { adaptMessagesForModel } from "./messages.mts";
@@ -25,6 +27,29 @@ function extractTextPiece(value: unknown): string {
   return out;
 }
 
+// Flash 的连续思考仅属于原来的接口与模型。旧记录没有来源时也不猜测。
+// 不改变工作台历史；跨界时只保留正文和已完成操作，配对换掉供应商的调用 ID。
+function scopedHistory(messages, scope: string) {
+  if (!scope && !messages.some(message => message?.dywFlashScope)) return messages;
+  const ids = new Map();
+  let sequence = 0;
+  return messages.map(message => {
+    if (message.role === "tool" && ids.has(message.tool_call_id)) {
+      return { role: "tool", tool_call_id: ids.get(message.tool_call_id), content: message.content };
+    }
+    if (message.role !== "assistant") return message;
+    ids.clear();
+    const { dywFlashScope, ...copy } = message;
+    if ((dywFlashScope || "") === scope) return copy;
+    const calls = message.tool_calls?.map(call => {
+      const id = "call_history_" + (++sequence);
+      ids.set(call.id, id);
+      return { id, type: call.type, function: { name: call.function?.name, arguments: call.function?.arguments } };
+    });
+    return { role: "assistant", content: message.content, ...(calls?.length ? { tool_calls: calls } : {}) };
+  });
+}
+
 // 优先流式（SSE），端点不支持时回退普通响应；onText 回调收到逐步累积的正文
 // tools 可整体覆盖工具列表（子代理需要裁掉 dispatch_agent，防止无限递归派发）
 // onTransport(mode) 回报实际使用的传输方式："sse"（流式）或 "json"（端点不支持流式时的回退）
@@ -36,14 +61,17 @@ export async function requestModel({ settings, messages, fetchImpl, signal = nul
   // tools === false 表示完全不带工具（用于上下文压缩等纯文本请求），避免端点对空 tools 数组报错
   const effectiveEndpoint = normalizeModelEndpoint(settings.endpoint);
   const responsesApi = isResponsesEndpoint(effectiveEndpoint);
+  // 上下文后缀和 1214 发布标签只用于本地展示；官方调用沿用 deepseek-flash。
+  const apiModel = bareModelName(settings.model, effectiveEndpoint);
+  const deepseekFlash = isOfficialDeepSeekFlash(effectiveEndpoint, apiModel);
+  const scope = deepseekFlash ? createHash("sha256").update(JSON.stringify([effectiveEndpoint, apiModel])).digest("hex") : "";
+  if (deepseekFlash) signal?.throwIfAborted();
   const sanitizedMessages = isDeepSeekNativeVisionModel(settings)
-    ? validateImagesForNativeVisionModel(messages)
+    ? validateImagesForNativeVisionModel(messages, { deepseekFlash, responsesApi })
     : messages;
   const rewrittenMessages = await rewriteImagesForTextModel({ settings, messages: sanitizedMessages, fetchImpl, signal });
-  const modelMessages = adaptMessagesForModel(rewrittenMessages, settings);
+  const modelMessages = scopedHistory(adaptMessagesForModel(rewrittenMessages, settings), scope);
   const selectedTools = tools === false ? false : adaptToolsForModel(tools || toolDefinitionsWith(extraTools, settings), settings);
-  // 模型名可能带上下文覆盖后缀（如 k3[1M]），发给服务端前剥离
-  const apiModel = bareModelName(settings.model);
   // 推理强度参数：按厂商官方 API 文档映射（档位由设置界面限定，见 reasoningRequestParams 注释）
   const providerId = detectProvider(settings.endpoint);
   const reasoningParams = reasoningRequestParams({ provider: providerId, effort: settings.reasoningEffort, model: settings.model, endpoint: settings.endpoint, overrides: settings.reasoningOverrides });
@@ -51,6 +79,7 @@ export async function requestModel({ settings, messages, fetchImpl, signal = nul
     ? responsesPayload({
         model: apiModel,
         messages: modelMessages,
+        deepseekFlash,
         tools: tools === false ? false : selectedTools,
         stream: false,
         reasoning: responsesReasoningParams({ provider: providerId, effort: settings.reasoningEffort, model: settings.model, endpoint: settings.endpoint, overrides: settings.reasoningOverrides }),
@@ -96,20 +125,38 @@ export async function requestModel({ settings, messages, fetchImpl, signal = nul
       : { ...basePayload, stream: true, stream_options: { include_usage: true } };
     response = await postModel(streamPayload);
   } catch (error: any) {
-    if (error?.contentFiltered || /content_filter|considered high risk|data_inspection_failed|risk_control/i.test(error?.message || "")) {
+    // 官方 Flash 明确支持 SSE，不把参数、历史或权限错误当作不支持流式而原样重发。
+    if (deepseekFlash || error?.contentFiltered || /content_filter|considered high risk|data_inspection_failed|risk_control/i.test(error?.message || "")) {
       throw error;
     }
     if (error?.status !== 400 && error?.status !== 404 && error?.status !== 422) throw error;
     response = await postModel(basePayload);
   }
 
+  // 1214 默认能一次生成多条调用。先校验整批 ID，再交给现有的只读并行/写入串行与审批流程。
+  const checked = (message) => {
+    if (deepseekFlash && !message.truncated && message.tool_calls?.length) {
+      const ids = new Set();
+      for (const call of message.tool_calls) {
+        if (typeof call?.id !== "string" || !call.id.trim() || ids.has(call.id)) {
+          throw new Error("DeepSeek 返回的并行工具调用 ID 缺失或重复，本批未执行");
+        }
+        ids.add(call.id);
+      }
+    }
+    if (deepseekFlash) {
+      signal?.throwIfAborted();
+      return { ...message, dywFlashScope: scope };
+    }
+    return message;
+  };
   const contentType = response.headers?.get?.("content-type") || "";
   if (!contentType.includes("text/event-stream") || !response.body?.getReader) {
     onTransport?.("json");
     const result = await parseModelJson(response, "模型服务");
     if (responsesApi) {
       if (result?.usage) onUsage?.(normalizedUsage(result.usage, true));
-      return messageFromResponses(result);
+      return checked(messageFromResponses(result, { deepseekFlash }));
     }
     const message = result?.choices?.[0]?.message;
     if (!message || typeof message !== "object") throw new Error("模型服务没有返回结果");
@@ -121,11 +168,11 @@ export async function requestModel({ settings, messages, fetchImpl, signal = nul
     }
     if (result?.usage) onUsage?.(result.usage);
     if (result?.choices?.[0]?.finish_reason === "length") message.truncated = true;
-    return message;
+    return checked(message);
   }
 
   onTransport?.("sse");
-  if (responsesApi) return readResponsesStream(response, { onText, onUsage, idleTimeoutMs, onReasoning, signal });
+  if (responsesApi) return checked(await readResponsesStream(response, { onText, onUsage, idleTimeoutMs, onReasoning, signal, deepseekFlash }));
   const reader = response.body.getReader();
   const idleWatch = watchStreamIdle(reader, idleTimeoutMs, signal);
   const decoder = new TextDecoder();
@@ -261,11 +308,17 @@ export async function requestModel({ settings, messages, fetchImpl, signal = nul
     throw modelTransportError("模型流式响应意外中断，未收到终止事件", "MODEL_STREAM_INTERRUPTED");
   }
 
+  if (deepseekFlash && toolCalls.size && finishReason !== "tool_calls" && finishReason !== "length") {
+    throw new Error("DeepSeek 未确认工具调用，本批未执行");
+  }
   if (usage) onUsage?.(usage);
   const message: any = { role: "assistant", content: content || refusal || null };
   if (reasoning) message.reasoning_content = reasoning;
-  const calls = [...toolCalls.values()].filter((call) => call.function.name);
+  // 交错增量的到达顺序未必是调用顺序；按 Chat index 还原，避免串行操作错序。
+  const calls = (deepseekFlash
+    ? [...toolCalls.entries()].sort(([a], [b]) => Number(a) - Number(b)).map(([, call]) => call)
+    : [...toolCalls.values()]).filter((call) => call.function.name);
   if (calls.length) message.tool_calls = calls;
   if (finishReason === "length") message.truncated = true;
-  return message;
+  return checked(message);
 }

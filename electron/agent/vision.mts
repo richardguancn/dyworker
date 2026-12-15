@@ -10,9 +10,8 @@ function messagesHaveImages(messages) {
     && message.content.some((part) => part?.type === "image_url" || part?.type === "input_image"));
 }
 
-// 官方视觉模型的图片位置限制与 DeepSeek 文档一致：仅 user / developer 消息允许图片；
-// tool 角色会被转换为 function_call_output，其 output 中也允许图片。
-// system / assistant 消息中的图片会被服务端拒绝（400），本地先拦下并给出明确提示。
+// 非官方旧视觉部署不变。官方 Flash 允许 system、user 和工具截图；
+// Responses 还可使用 developer。assistant 图片会导致 400。
 const DEEPSEEK_VISION_IMAGE_ROLES = new Set(["user", "developer", "tool"]);
 
 export function imagePartFromContent(part) {
@@ -21,13 +20,12 @@ export function imagePartFromContent(part) {
   return false;
 }
 
-// 返回处理后的消息数组：把非白名单角色（assistant/system 等）消息里的图片块从模型输入中剥离，
-// 并给出提示。DeepSeek 视觉模型只允许 user / developer 消息携带图片，直接抛错会让整轮任务失败；
-// 这里改为「去掉图片块、保留文字」的温和处理，UI 上历史消息的图片仍正常显示，不发送给模型。
-export function validateImagesForNativeVisionModel(messages) {
+// 仅处理临时请求副本，保留 UI 历史。不要把不受支持的角色提升成用户指令。
+export function validateImagesForNativeVisionModel(messages, { deepseekFlash = false, responsesApi = false } = {}) {
+  const roles = deepseekFlash ? new Set(["user", "system", "tool", ...(responsesApi ? ["developer"] : [])]) : DEEPSEEK_VISION_IMAGE_ROLES;
   const result = [];
   for (const message of messages || []) {
-    if (!Array.isArray(message?.content) || DEEPSEEK_VISION_IMAGE_ROLES.has(message.role)) {
+    if (!Array.isArray(message?.content) || roles.has(message.role)) {
       result.push(message);
       continue;
     }
@@ -40,7 +38,7 @@ export function validateImagesForNativeVisionModel(messages) {
     result.push({ ...message, content: sanitized });
     console.warn(
       `[vision] 已从 ${String(message.role || "未知角色")} 消息中移除 ${message.content.filter(imagePartFromContent).length} 个图片块：`
-      + `DeepSeek 视觉模型仅允许在 user / developer 消息中传入图片，assistant/system 消息中的图片会被服务端拒绝（400）。`,
+      + `当前 DeepSeek 接口不支持该消息角色携带图片。`,
     );
   }
   return result;
@@ -157,7 +155,7 @@ async function describeImageForTextModel({ settings, endpoint, model, imageUrl, 
     fetchImpl,
     signal,
     payload: {
-      model,
+      model: bareModelName(model, endpoint),
       messages: [
         {
           role: "system",

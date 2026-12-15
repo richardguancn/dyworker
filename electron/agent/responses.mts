@@ -4,33 +4,33 @@ import { messageText } from "./messages.mts";
 import { modelTransportError,watchStreamIdle } from "./model-transport.mts";
 import { MODEL_IDLE_TIMEOUT_MS } from "./shared.mts";
 
-function responsesContent(role, content) {
+function responsesContent(role, content, deepseekFlash = false) {
   if (!Array.isArray(content)) return content;
   return content.map((part) => {
     if (part?.type === "text") {
       return { type: role === "assistant" ? "output_text" : "input_text", text: String(part.text || "") };
     }
     if (part?.type === "image_url" || part?.type === "input_image") {
-      // DeepSeek 视觉模型（Responses API）只允许 user / developer 消息携带图片；
-      // assistant / system 消息里的图片块会被服务端拒绝（400），降级为文本占位，避免请求失败。
-      if (role === "assistant" || role === "system") {
+      // Flash 允许 system 的图片，但不允许 assistant；非 Flash 沿用原有保守策略。
+      if (role === "assistant" || (role === "system" && !deepseekFlash)) {
         return { type: role === "assistant" ? "output_text" : "input_text", text: "[图片已省略：该消息角色不支持携带图片]" };
       }
       const imageUrl = typeof part.image_url === "string" ? part.image_url : part.image_url?.url;
-      return { type: "input_image", image_url: String(imageUrl || ""), ...(part.image_url?.detail ? { detail: part.image_url.detail } : {}) };
+      const detail = part.image_url?.detail ?? (deepseekFlash ? part.detail : undefined);
+      return { type: "input_image", image_url: String(imageUrl || ""), ...(detail ? { detail } : {}) };
     }
     return part;
   });
 }
 
-export function responsesInput(messages) {
+export function responsesInput(messages, { deepseekFlash = false, replayReasoning = false } = {}) {
   const input = [];
   for (const message of messages || []) {
     if (message?.role === "tool") {
       // function_call_output 的 output 支持字符串或内容块列表；
       // 含图片时保留数组结构，与 DeepSeek 视觉模型的 Responses API 对齐。
       const output = Array.isArray(message.content)
-        ? responsesContent("user", message.content)
+        ? responsesContent("user", message.content, deepseekFlash)
         : messageText(message);
       input.push({
         type: "function_call_output",
@@ -40,9 +40,14 @@ export function responsesInput(messages) {
       continue;
     }
     if (!["user", "assistant", "system", "developer"].includes(message?.role)) continue;
+    // DeepSeek Responses 无状态；工具上下文要把明文 reasoning item 放在对应的 assistant /
+    // function_call 之前。不要混入正文，不向其他供应商或纯文本压缩请求发送。
+    if (replayReasoning && message.role === "assistant" && typeof message.reasoning_content === "string" && message.reasoning_content) {
+      input.push({ type: "reasoning", content: [{ type: "reasoning_text", text: message.reasoning_content }] });
+    }
     const content = message.content;
     if ((typeof content === "string" && content) || (Array.isArray(content) && content.length)) {
-      input.push({ role: message.role, content: responsesContent(message.role, content) });
+      input.push({ role: message.role, content: responsesContent(message.role, content, deepseekFlash) });
     }
     if (message.role === "assistant") {
       for (const call of Array.isArray(message.tool_calls) ? message.tool_calls : []) {
@@ -154,7 +159,7 @@ function extractResponseReasoningText(item) {
   return parts.join("\n");
 }
 
-export function messageFromResponses(result) {
+export function messageFromResponses(result, { deepseekFlash = false } = {}) {
   if (result?.error) {
     throw new Error(`模型服务返回错误：${result.error.message || JSON.stringify(result.error)}`);
   }
@@ -182,7 +187,7 @@ export function messageFromResponses(result) {
     }
     if (item?.type === "function_call" && item.name) {
       toolCalls.push({
-        id: String(item.call_id || item.id || `call-${toolCalls.length}`),
+        id: String(item.call_id || (deepseekFlash ? "" : item.id || `call-${toolCalls.length}`)),
         type: "function",
         function: { name: String(item.name), arguments: String(item.arguments || "") },
       });
@@ -200,8 +205,9 @@ export function messageFromResponses(result) {
   return message;
 }
 
-export function responsesPayload({ model, messages, tools, stream, reasoning }) {
-  const payload: any = { model, input: responsesInput(messages), stream };
+export function responsesPayload({ model, messages, tools, stream, reasoning, deepseekFlash = false }) {
+  const input = responsesInput(messages, { deepseekFlash, replayReasoning: deepseekFlash && tools?.length > 0 });
+  const payload: any = { model, input, stream };
   if (reasoning) payload.reasoning = reasoning;
   if (tools !== false) {
     payload.tools = responsesTools(tools);
@@ -210,7 +216,7 @@ export function responsesPayload({ model, messages, tools, stream, reasoning }) 
   return payload;
 }
 
-export async function readResponsesStream(response, { onText, onUsage, idleTimeoutMs = MODEL_IDLE_TIMEOUT_MS, onReasoning = null, signal = null }) {
+export async function readResponsesStream(response, { onText, onUsage, idleTimeoutMs = MODEL_IDLE_TIMEOUT_MS, onReasoning = null, signal = null, deepseekFlash = false }) {
   const reader = response.body.getReader();
   const idleWatch = watchStreamIdle(reader, idleTimeoutMs, signal);
   const decoder = new TextDecoder();
@@ -221,8 +227,12 @@ export async function readResponsesStream(response, { onText, onUsage, idleTimeo
   let failure = null;
   const toolCalls = new Map();
   const outputIndexToToolKey = new Map<string, string>();
+  const confirmedCalls = new Set<string>();
 
   const toolKey = (event, item) => {
+    // 交错增量可能只有 item_id，开头或结束 item 才给 call_id。按 output_index
+    // 合并同一个工具，不能把两种 ID 当作两次调用。
+    if (deepseekFlash && event?.output_index !== undefined) return String(event.output_index);
     const explicit = item?.id || event?.item_id || item?.call_id;
     if (explicit) return String(explicit);
     if (event?.output_index !== undefined) {
@@ -233,15 +243,16 @@ export async function readResponsesStream(response, { onText, onUsage, idleTimeo
   const storeTool = (event, item, replaceArguments = false) => {
     if (item?.type !== "function_call" && !event?.type?.startsWith("response.function_call_arguments.")) return;
     const key = toolKey(event, item);
+    if (deepseekFlash && replaceArguments) confirmedCalls.add(key);
     if (event?.output_index !== undefined) {
       outputIndexToToolKey.set(String(event.output_index), key);
     }
     const current = toolCalls.get(key) || {
-      id: String(item?.call_id || item?.id || ""),
+      id: String(item?.call_id || (!deepseekFlash && item?.id) || ""),
       type: "function",
       function: { name: String(item?.name || ""), arguments: "" },
     };
-    if (item?.call_id || item?.id) current.id = String(item.call_id || item.id);
+    if (item?.call_id || (!deepseekFlash && item?.id)) current.id = String(item.call_id || item.id);
     if (item?.name) current.function.name = String(item.name);
     if (item?.arguments !== undefined) {
       current.function.arguments = replaceArguments ? String(item.arguments || "") : current.function.arguments + String(item.arguments || "");
@@ -304,6 +315,7 @@ export async function readResponsesStream(response, { onText, onUsage, idleTimeo
       storeTool(event, { type: "function_call", arguments: event.arguments }, true);
     } else if (["response.completed", "response.incomplete"].includes(event.type)) {
       terminalResponse = event.response || null;
+      if (deepseekFlash && event.type === "response.incomplete") terminalResponse = { ...terminalResponse, status: "incomplete" };
     } else if (event.type === "response.failed") {
       failure = event.response?.error || event.error || { message: "模型生成失败" };
       terminalResponse = event.response || null;
@@ -339,12 +351,17 @@ export async function readResponsesStream(response, { onText, onUsage, idleTimeo
   if (failure) throw new Error(`模型生成失败：${failure.message || JSON.stringify(failure)}`);
   if (terminalResponse) {
     if (terminalResponse.usage) onUsage?.(normalizedUsage(terminalResponse.usage, true));
-    const message = messageFromResponses(terminalResponse);
+    const message = messageFromResponses(terminalResponse, { deepseekFlash });
     // 个别实现终态 response 不含输出文本、思考或工具调用时，用流式增量兜底，避免已收到的内容丢失
     if (!message.content && (content || refusal)) message.content = content || refusal;
     if (!message.reasoning_content && reasoning) message.reasoning_content = reasoning;
     if (!message.tool_calls?.length) {
-      const calls = [...toolCalls.values()].filter((call) => call.function.name);
+      if (deepseekFlash && !message.truncated && confirmedCalls.size !== toolCalls.size) {
+        throw new Error("DeepSeek 未确认全部工具调用，本批未执行");
+      }
+      const calls = (deepseekFlash
+        ? [...toolCalls.entries()].sort(([a], [b]) => Number(a) - Number(b)).map(([, call]) => call)
+        : [...toolCalls.values()]).filter((call) => call.function.name);
       if (calls.length) message.tool_calls = calls;
     }
     return message;
