@@ -1,5 +1,5 @@
 // 输入区 dock：从 ConversationPane 抽出的 <div className="composer-dock"> 整段
-// （状态提示 toast、待发送列表、目标横幅、项目栏、粘贴折叠、注释条、附件条、
+// （待发送列表、目标横幅、项目栏、粘贴折叠、注释条、附件条、
 // 输入框与镜像层、工具栏、模型/审批菜单、语音与发送按钮、回到底部按钮）。
 // 状态与回调由 App 经 ConversationPane 传入。
 import { useEffect, useRef, useState } from "react";
@@ -25,8 +25,7 @@ import { useSessionStore } from "../../state/sessionStore";
 import type { ConversationPaneProps } from "./ConversationPane";
 
 export type ComposerDockProps = Pick<ConversationPaneProps,
-  | "setComposerDockNode" | "error" | "activeSessionError" | "setError" | "clearSessionError"
-  | "notice" | "activeSessionNotice" | "setNotice" | "clearSessionNotice"
+  | "setComposerDockNode" | "setNotice"
   | "activeSession" | "activeId" | "activeSleeping" | "activeTaskRunning" | "activeScheduledRun"
   | "activeQueuedMessages" | "resumeSleepingTask" | "cancelSleepingTask"
   | "runQueuedMessageNow" | "removeQueuedMessage" | "setQueueMenuRunId" | "queueMenuRunId"
@@ -57,8 +56,7 @@ export type ComposerDockProps = Pick<ConversationPaneProps,
 export function ComposerDock(props: ComposerDockProps) {
   const [locale] = useLocale();
   const {
-    setComposerDockNode, error, activeSessionError, setError, clearSessionError,
-    notice, activeSessionNotice, setNotice, clearSessionNotice,
+    setComposerDockNode, setNotice,
     activeSession, activeId, activeSleeping, activeTaskRunning, activeScheduledRun,
     activeQueuedMessages, resumeSleepingTask, cancelSleepingTask,
     runQueuedMessageNow, removeQueuedMessage, setQueueMenuRunId, queueMenuRunId,
@@ -135,41 +133,7 @@ export function ComposerDock(props: ComposerDockProps) {
 
   return (
         <div className="composer-dock" ref={setComposerDockNode}>
-          {(error || activeSessionError) && (
-            <div className="status-toast error" role="alert">
-              <span className="status-toast-text">{error || activeSessionError}</span>
-              <button
-                type="button"
-                className="status-toast-dismiss"
-                onClick={() => {
-                  setError("");
-                  if (activeSession?.id) clearSessionError(activeSession.id);
-                }}
-                title="关闭提示"
-                aria-label="关闭提示"
-              >
-                ×
-              </button>
-            </div>
-          )}
-          {(notice || activeSessionNotice) && (
-            <div className="status-toast" role="status">
-              <span className="status-toast-text">{notice || activeSessionNotice}</span>
-              <button
-                type="button"
-                className="status-toast-dismiss"
-                onClick={() => {
-                  setNotice("");
-                  if (activeSession?.id) clearSessionNotice(activeSession.id);
-                }}
-                title={t("common.closeHint", "关闭提示")}
-                aria-label={t("common.closeHint", "关闭提示")}
-              >
-                ×
-              </button>
-            </div>
-          )}
-          {/* 排队消息在输入框后方叠放；挂起提示仍独立展示。 */}
+          {/* 待发消息与挂起提示保持原有交互，与全局 Toast 无布局耦合。 */}
           {(activeSleeping || (activeTaskRunning && activeQueuedMessages.length > 0)) && (
             <div className="composer-pending" aria-label="待发送列表">
               {activeSleeping && (
@@ -229,9 +193,10 @@ export function ComposerDock(props: ComposerDockProps) {
                           className="queue-card-steer"
                           onClick={() => void runQueuedMessageNow(entry)}
                           title={t("composer.queuedRunNowHint", "停下当前任务，立即执行这条消息")}
+                          aria-label={t("composer.queuedRunNow", "立即执行")}
                         >
                           <CornerDownRight size={15} aria-hidden="true" />
-                          {t("composer.queuedRunNow", "立即执行")}
+                          <span className="queue-card-steer-label">{t("composer.queuedRunNow", "立即执行")}</span>
                         </button>
                         <button
                           type="button"

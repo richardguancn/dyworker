@@ -395,13 +395,24 @@
   cursor: wait;
 }
 
+.global-status-toasts {
+  position: fixed;
+  z-index: 10100;
+  inset-block-start: calc(var(--titlebar-height, 48px) + 10px);
+  inset-inline: 16px;
+  display: grid;
+  justify-items: center;
+  gap: 6px;
+  pointer-events: none;
+}
+
 .status-toast {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  max-width: min(620px, calc(100% - 64px));
-  margin-bottom: 10px;
+  max-width: min(620px, 100%);
+  box-sizing: border-box;
   padding: 8px 10px 8px 12px;
   border: 1px solid var(--border);
   border-radius: 10px;
@@ -413,10 +424,14 @@
   pointer-events: auto;
 }
 
+.status-toast-icon { flex: none; }
+
 .status-toast-text {
   flex: 1;
   min-width: 0;
-  word-break: break-word;
+  overflow-wrap: anywhere;
+  max-height: min(22vh, 160px);
+  overflow: auto;
 }
 
 .status-toast-dismiss {

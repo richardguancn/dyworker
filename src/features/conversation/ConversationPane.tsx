@@ -177,11 +177,6 @@ export interface ConversationPaneProps {
 
   setComposerDockNode: Dispatch<SetStateAction<HTMLDivElement | null>>;
   error: string;
-  activeSessionError: string;
-  activeSessionNotice: string;
-  notice: string;
-  clearSessionError: (sessionId: string) => void;
-  clearSessionNotice: (sessionId: string) => void;
 
   activeSleeping: PendingWakeRecord | undefined;
   activeQueuedMessages: Array<{ message: ChatMessage; messageIndex: number }>;
