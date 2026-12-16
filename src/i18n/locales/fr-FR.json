@@ -646,6 +646,8 @@
   "identity.governmentDesc": "Traite et exporte selon les normes officielles de documents.",
   "usage.clearRecords": "Effacer l'historique",
   "skills.skillhubDesc": "Service de recherche et d'installation de compétences",
+  "hooks.verifiedStep": "Vérifier les modifications (expérimental)",
+  "hooks.verifiedStepHint": "DeepSeek Flash 1214 officiel uniquement. Le modèle peut vérifier un contrôle après un clic ou une saisie, sans modifier les autorisations ni répéter l’action. À partir de la prochaine tâche.",
   "hooks.standingRules": "Toujours autorisé (Ignorer la confirmation pour les actions fréquentes)",
   "hooks.actionAllow": "Autoriser",
   "hooks.actionBlock": "Bloquer",

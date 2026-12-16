@@ -449,6 +449,7 @@ export function deserializeSettings(stored, secretStorage) {
     lanShare: normalizeLanShareSettings(source.lanShare),
     pluginCustomizations: normalizePluginCustomizations(source.pluginCustomizations),
     fullCdpAccess: source.fullCdpAccess === true,
+    verifiedDesktopSteps: source.verifiedDesktopSteps === true,
     locale: String(source.locale || "").trim() || undefined,
   };
 }
@@ -514,6 +515,7 @@ export function serializeSettings(settings, secretStorage) {
     lanShare: normalizeLanShareSettings(settings?.lanShare),
     pluginCustomizations: normalizePluginCustomizations(settings?.pluginCustomizations),
     fullCdpAccess: settings?.fullCdpAccess === true,
+    verifiedDesktopSteps: settings?.verifiedDesktopSteps === true,
   };
   const currentSecret = encryptSecret(normalized.apiKey, secretStorage);
   const visionSecret = encryptSecret(normalized.visionApiKey, secretStorage);
@@ -580,6 +582,7 @@ export function serializeSettings(settings, secretStorage) {
     lanShare: normalized.lanShare,
     pluginCustomizations: normalized.pluginCustomizations,
     fullCdpAccess: normalized.fullCdpAccess,
+    verifiedDesktopSteps: normalized.verifiedDesktopSteps,
     encrypted: currentSecret.encrypted,
     apiKey: currentSecret.value,
     profileStoreVersion: 1,

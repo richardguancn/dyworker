@@ -648,6 +648,8 @@
   "identity.governmentDesc": "依国家标准公文格式处理与导出。",
   "usage.clearRecords": "清空记录",
   "skills.skillhubDesc": "面向中国用户的技能搜索与安装服务",
+  "hooks.verifiedStep": "操作后核对控件（试验）",
+  "hooks.verifiedStepHint": "仅官方 DeepSeek Flash 1214。模型可在单击或填写字段后自动读回控件状态，不改变审批，不自动重试。下次任务生效。",
   "hooks.standingRules": "免问授权（常用操作不再重复提示）",
   "hooks.actionAllow": "允许",
   "hooks.actionBlock": "阻止",

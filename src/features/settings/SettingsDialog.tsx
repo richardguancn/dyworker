@@ -79,7 +79,7 @@ export const getSettingsNav = (): { groupId: SettingsNavGroupId; group: string; 
   { groupId: "advanced", group: t("nav.group.advanced", "高级设置"), items: [
     { id: "usage", label: t("nav.usage.label", "用量明细"), icon: BarChart3, order: 10 },
     { id: "telemetry", label: t("nav.telemetry.label", "通知反馈"), icon: Bell, keywords: ["统计", "运营", "消息", "公告", "日活", "遥测", "telemetry"], order: 20 },
-    { id: "hooks", label: t("nav.hooks.label", "安全授权"), icon: ShieldAlert, keywords: ["权限", "钩子", "规则", "审计", "CDP", "Browser Use", "Chrome DevTools", "浏览器"], order: 30 },
+    { id: "hooks", label: t("nav.hooks.label", "安全授权"), icon: ShieldAlert, keywords: ["权限", "钩子", "规则", "审计", "CDP", "Browser Use", "Chrome DevTools", "浏览器", "Computer Use", "控件", "读回"], order: 30 },
   ] },
 ];
 
@@ -236,6 +236,7 @@ export function SettingsDialog({
       skillLibraries: value.skillLibraries,
       approvalMode: value.approvalMode,
       fullCdpAccess: value.fullCdpAccess,
+      verifiedDesktopSteps: value.verifiedDesktopSteps,
       reasoningOverrides: value.reasoningOverrides,
       visionOverrides: value.visionOverrides,
       contextLimitOverrides: value.contextLimitOverrides,
@@ -790,6 +791,7 @@ export function SettingsDialog({
         skillLibraries: latest.skillLibraries,
         approvalMode: latest.approvalMode,
         fullCdpAccess: latest.fullCdpAccess,
+        verifiedDesktopSteps: latest.verifiedDesktopSteps,
         telemetry: latest.telemetry,
         preventSleep: latest.preventSleep,
         updateUrl: latest.updateUrl,

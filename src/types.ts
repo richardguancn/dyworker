@@ -790,6 +790,7 @@ export interface ProviderSettings {
   pluginCustomizations?: Record<string, PluginCustomization>;
   // 是否在已连接的 Browser Use 会话中启用完整 Chrome DevTools Protocol (CDP) 访问权限，默认关闭
   fullCdpAccess: boolean;
+  verifiedDesktopSteps: boolean;
 }
 
 export interface PluginCustomization {

@@ -34,6 +34,7 @@ import { buildReviewContext,delegatedReviewContext,isStatefulUiOperation,readRev
 import { ApprovalNeedsReview, pendingApprovalDecision, reviewerDenialMessage, reviewerRevisionMessage, reviewTaskAction } from "./approval-policy.mts";
 import { resolveAssistantDelivery } from "./assistant-delivery.ts";
 import { authoringSkill } from "./authoring-skills.ts";
+import { supportsVerifiedStepModel, withVerifiedSteps } from "./desktop/verified-step.mts";
 import { computerUseAction,isComputerUseTool } from "./computer-use.mts";
 import { compressImageBufferForModel,readLocalImageForModel } from "./local-image.mts";
 import { selectWikiPages } from "./memory-wiki.mts";
@@ -569,6 +570,8 @@ export async function runAgent({
   };
 
   // 子代理不派发 dispatch_agent，防止无限递归；审批串行化，避免并行子任务同时弹多个确认
+  // 子代理可使用不同模型，不能继承主模型专属的读回参数。
+  if (!supportsVerifiedStepModel(settings)) extraTools = withVerifiedSteps(extraTools, false);
   const mcpDiscovery = prepareMcpDiscovery(extraTools);
   const availableTools = toolDefinitionsWith(mcpDiscovery.initial, settings)
     .filter((tool) => {
@@ -1204,6 +1207,9 @@ export async function runAgent({
         }
         if (pluginRevision != null && name.startsWith("plugin__") && !extraToolNames.has(name)) {
           return { message: { role: 'tool', tool_call_id: toolCall.id, content: "插件工具已停用、卸载或更新。请检查当前工具清单。" } };
+        }
+        if (isComputerUseTool(name) && Object.hasOwn(args, "verify_after") && !toolSchemas.get(name)?.properties?.verify_after) {
+          return { message: { role: "tool", tool_call_id: toolCall.id, content: "失败\n当前任务未启用控件读回参数，未执行操作。" } };
         }
         const schemaProblems = validateToolArguments(toolSchemas.get(name), args);
         if (schemaProblems.length) {

@@ -646,6 +646,8 @@
   "identity.governmentDesc": "依國家標準公文格式處理與匯出。",
   "usage.clearRecords": "清除記錄",
   "skills.skillhubDesc": "面向中文用戶的技能搜尋與安裝服務",
+  "hooks.verifiedStep": "操作後核對控制項（實驗）",
+  "hooks.verifiedStepHint": "僅限官方 DeepSeek Flash 1214。模型可在按一下或填寫欄位後自動讀回控制項狀態。不變更核准規則，不自動重試。下次工作生效。",
   "hooks.standingRules": "免問授權（常用操作不再重複提示）",
   "hooks.actionAllow": "允許",
   "hooks.actionBlock": "阻止",

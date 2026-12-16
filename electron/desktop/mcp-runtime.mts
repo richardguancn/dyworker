@@ -1,5 +1,6 @@
 // 从桌面入口拆出的工具服务器连接与调用。
 import { COMPUTER_USE_SERVER_ID,discoverComputerUseServer,isComputerUseTool } from "../computer-use.mts";
+import { useVerifiedSteps, withVerifiedSteps } from "./verified-step.mts";
 import { createComputerUseRuntime } from "./computer-use-runtime.mts";
 import { createLinuxOcclusionChecker } from "./linux-screen-check.mts";
 import { resolveMcpServer } from "../mcp-config.mts";
@@ -9,6 +10,7 @@ import { estimateTextTokens } from "../agent/messages.mts";
 
 export function createMcpRuntime(deps: {
   mcpShuttingDown: boolean;
+  computerUseRuntime?: ReturnType<typeof createComputerUseRuntime>;
   resourcesPath?: string;
   isScreenLocked?: () => boolean;
   getMainWindow?: () => { isDestroyed?: () => boolean; isVisible?: () => boolean; isMinimized?: () => boolean; isFocused?: () => boolean; getBounds?: () => { x: number; y: number; width: number; height: number } } | undefined;
@@ -19,7 +21,7 @@ export function createMcpRuntime(deps: {
 
 const mcpClients = new Map();
 const mcpClientConnections = new Map();
-const computerUse = createComputerUseRuntime(discoverComputerUseServer({ resourcesPath: deps.resourcesPath }), undefined, {
+const computerUse = deps.computerUseRuntime ?? createComputerUseRuntime(discoverComputerUseServer({ resourcesPath: deps.resourcesPath }), undefined, {
   isScreenLocked: deps.isScreenLocked,
   ...(process.platform === "linux" ? {
     inspectOcclusion: createLinuxOcclusionChecker({
@@ -104,7 +106,7 @@ function sanitizeMcpInputSchema(schema) {
 }
 
 async function mcpExtraTools(settings) {
-  const extra = [...await computerUse.definitions()];
+  const extra = withVerifiedSteps(await computerUse.definitions(), useVerifiedSteps(settings));
   for (const server of mcpServersOf(settings)) {
     try {
       const client = await getMcpClient(server);
@@ -130,7 +132,7 @@ async function mcpExtraTools(settings) {
 }
 
 async function callMcpTool(settings, fullName, args, context = {} as any) {
-  if (isComputerUseTool(fullName)) return computerUse.call(fullName, args, context);
+  if (isComputerUseTool(fullName)) return computerUse.call(fullName, args, { ...context, verifiedSteps: useVerifiedSteps(settings) });
   const { signal } = context;
   const rest = fullName.slice(5);
   for (const server of mcpServersOf(settings)) {

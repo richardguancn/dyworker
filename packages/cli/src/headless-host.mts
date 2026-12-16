@@ -8,6 +8,7 @@ import { createExternalBrowserAgent } from "../../../electron/browser-cdp-extern
 import { browserToolDefinitions } from "../../../electron/browser.mts";
 import { FEISHU_DOC_TOOL_NAMES, handleFeishuDocTool } from "../../../electron/channels/feishu-docs.mts";
 import { COMPUTER_USE_SERVER_ID, isComputerUseTool } from "../../../electron/computer-use.mts";
+import { useVerifiedSteps, withVerifiedSteps } from "../../../electron/desktop/verified-step.mts";
 import { createComputerUseRuntime } from "../../../electron/desktop/computer-use-runtime.mts";
 import { resolveMcpServer } from "../../../electron/mcp-config.mts";
 import { HttpMcpClient } from "../../../electron/mcp-http.mts";
@@ -335,6 +336,9 @@ export async function createHeadlessHost(options: HeadlessHostOptions): Promise<
           sessionId: currentRun.sessionId,
           runId: currentRun.runId,
           signal: toolSignal,
+          review: context.review === true, reviewAction: context.reviewAction,
+          interfaceImagesSupported: context.interfaceImagesSupported,
+          verifiedSteps: useVerifiedSteps(settings, env),
         });
       }
       if (ctx.tools.owns(name)) {
@@ -405,7 +409,7 @@ export async function createHeadlessHost(options: HeadlessHostOptions): Promise<
       hasPendingWakeForSession: (sessionId: string) => ctx.scheduler.hasPendingForSession(sessionId),
       registerWake: (wake: any) => ctx.scheduler.registerWake(wake),
       mcpExtraTools: async (settings: any) => {
-        const cuDefs = computerUseRuntime ? await computerUseRuntime.definitions() : [];
+        const cuDefs = computerUseRuntime ? withVerifiedSteps(await computerUseRuntime.definitions(), useVerifiedSteps(settings, env)) : [];
         const userMcpDefs = await mcp.extraTools(settings);
         return [...cuDefs, ...userMcpDefs];
       },
