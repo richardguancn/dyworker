@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { EventEmitter, once } from "node:events";
 import { execFileSync, spawn } from "node:child_process";
-import { mkdtemp, readFile, rm, stat, writeFile, readdir } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat, writeFile, readdir, realpath, mkdir, chmod, symlink } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -14,6 +14,7 @@ import { CLI_VERSION, runCli } from "../packages/cli/src/index.mts";
 import { createServeApp } from "../packages/cli/src/commands/serve.mts";
 import { openDirectStore } from "../packages/cli/src/remote/state.mts";
 import { startDirectChannels } from "../packages/cli/src/remote/service.mts";
+import { readWorkspace, socketFilter, sandboxArgs } from "../packages/cli/src/remote/workspace.mts";
 
 const bin = fileURLToPath(new URL("../packages/cli/bin/dyw.mjs", import.meta.url));
 const scratch = async (t) => {
@@ -259,10 +260,140 @@ test("真实 dyw channel run：隔离假网关，进程收到 SIGTERM 正常退�
     const done = once(child, "exit");
     child.stderr.on("data", (chunk) => {
       log += chunk;
-      if (log.includes("纯渠道服务已启动") && !child.killed) child.kill("SIGTERM");
+      if (log.includes("渠道服务已启动") && !child.killed) child.kill("SIGTERM");
     });
     assert.deepEqual(await done, [0, null], log);
     assert.match(log, /transport-closed/);
     assert.doesNotMatch(log, /only-for-test|fixture|无头服务已启动/);
   }
+});
+
+test("远程工作区独立授权：旧绑定保留，固定任务、取消、输出白名单、撤销及 CLI 模型复用", async (t) => {
+  const home = await scratch(t);
+  const root = await realpath(await scratch(t));
+  const replies = [], requests = [], executed = [], completed = [];
+  let receive;
+  const service = await startDirectChannels({
+    env: fixtureEnv, userDataDir: home, stderr: { write() {} },
+    clients: { qq: ({ onMessage }) => {
+      receive = onMessage;
+      return { async start() {}, async stop() {}, async sendText(_msg, text) { replies.push(text); } };
+    } },
+    fetchImpl: async (url, init) => {
+      requests.push([String(url), init]);
+      return Response.json({ choices: [{ message: { content: "复用成功" } }] });
+    },
+    taskRunner(project, task, signal) {
+      executed.push({ project: project.root, argv: task.argv });
+      if (task.argv[0].endsWith("printf")) return Promise.resolve({ code: 0, output: "synthetic preview" });
+      if (task.argv[0].endsWith("true")) return Promise.resolve({ code: 0, output: "must not share" });
+      return new Promise((resolve) => signal.addEventListener("abort", () => {
+        completed.push("aborted");
+        resolve({ code: null, output: "late reply" });
+      }, { once: true }));
+    },
+  });
+  t.after(() => service.stopAll());
+  let n = 0;
+  const send = async (text, overrides) => {
+    const before = replies.length;
+    await receive(message(text, "w-" + ++n, overrides));
+    return replies[before];
+  };
+  const pair = async () => {
+    const { code } = await call(home, ["channel", "bind", "qq"], fixtureEnv);
+    await call(home, ["channel", "confirm", "qq", receipt(await send("/bind " + code))], fixtureEnv);
+  };
+  await pair();
+  await send("/remember 保留此记忆");
+  const filename = path.join(home, "cli-private", "workspaces.json");
+  const config = { qq: { projects: { demo: { root, tasks: {
+    test: { argv: ["/usr/bin/sleep", "3"], timeoutSeconds: 5 },
+    report: { argv: ["/usr/bin/printf", "test"], shareOutput: true },
+    result: { argv: ["/usr/bin/true"] },
+  } } }, modelProfile: "@default" } };
+  await writeFile(filename, JSON.stringify(config), { mode: 0o600 });
+  await writeFile(path.join(home, "cli-credentials.json"), JSON.stringify({
+    defaultProfile: "prod-model", profiles: { "prod-model": { endpoint: "https://model.invalid/v1", model: "existing", apiKey: "fixture-key" } },
+  }), { mode: 0o600 });
+  assert.match(await send("/projects"), /未授权/);
+  assert.match(await send("/ask 初次测试"), /尚未开启/);
+  assert.equal(requests.length, 0);
+  await call(home, ["channel", "workspace-enable", "qq"], fixtureEnv);
+  assert.match(await send("/status"), /已开启远程工作区/);
+  assert.match(await send("/tasks demo"), /test、report、result/);
+  assert.equal(await send("/run demo test", { userId: "intruder" }), undefined);
+  assert.match(await send("/run demo test ; uname"), /不能附加命令/);
+  assert.match(await send("/run demo deploy"), /未授权/);
+  assert.equal(executed.length, 0);
+  assert.equal(await send("/ask 模型测试"), "复用成功");
+  const [[url, init]] = requests;
+  assert.equal(url, "https://model.invalid/v1/chat/completions");
+  assert.equal(init.headers.Authorization, "Bearer fixture-key");
+  assert.doesNotMatch(init.body, /保留此记忆|tools/);
+  assert.equal(JSON.parse(init.body).model, "existing");
+  const submit = async (task) => (await send("/run demo " + task)).match(/任务编号 ([0-9a-f]{12})/)[1];
+  const report = await submit("report");
+  await delay(80);
+  assert.match(await send("/job " + report), /完成\nsynthetic preview/);
+  const result = await submit("result");
+  await delay(80);
+  assert.doesNotMatch(await send("/job " + result), /must not share/);
+  const job = await submit("test");
+  await delay(80);
+  assert.match(await send("/run demo test"), /已有任务/);
+  assert.match(await send("/cancel " + job), /取消中/);
+  assert.match(await send("/job " + job), /已取消/);
+  assert.deepEqual(completed, ["aborted"]);
+  const revokeJob = await submit("test");
+  await delay(80);
+  await call(home, ["channel", "workspace-disable", "qq"], fixtureEnv);
+  for (let i = 0; completed.length < 2 && i < 30; i++) await delay(60);
+  assert.equal(completed.length, 2);
+  assert.match(await send("/job " + revokeJob), /未授权/);
+  await call(home, ["channel", "workspace-enable", "qq"], fixtureEnv);
+  assert.match(await send("/job " + report), /没有找到/);
+  config.qq.projects.demo.tasks.test.argv[1] = "4";
+  await writeFile(filename, JSON.stringify(config));
+  assert.match(await send("/projects"), /未授权/);
+  await call(home, ["channel", "workspace-enable", "qq"], fixtureEnv);
+  assert.match(await send("/recall"), /保留此记忆/);
+  await call(home, ["channel", "unbind", "qq"], fixtureEnv);
+  await pair();
+  assert.match(await send("/projects"), /未授权/);
+  assert.deepEqual(executed.filter((v) => v.argv[0].endsWith("sleep")), [
+    { project: root, argv: ["/usr/bin/sleep", "3"] }, { project: root, argv: ["/usr/bin/sleep", "3"] },
+  ]);
+});
+
+test("策略拒绝宽权限、符号链接与宿主根；沙箱 argv 与 socket 过滤器固定", async (t) => {
+  const home = await scratch(t);
+  const root = await realpath(await scratch(t));
+  const dir = path.join(home, "cli-private");
+  const file = path.join(dir, "workspaces.json");
+  await mkdir(dir, { mode: 0o700 });
+  const entry = (folder, argv = ["/usr/bin/true"]) => ({ qq: { projects: { demo: { root: folder, tasks: { test: { argv } } } } } });
+  await writeFile(file, JSON.stringify(entry("/")), { mode: 0o600 });
+  assert.throws(() => readWorkspace(home, "qq"));
+  await writeFile(file, JSON.stringify(entry(root, ["/usr/bin/../foo"])));
+  assert.throws(() => readWorkspace(home, "qq"));
+  await symlink(root, path.join(home, "alias"));
+  await writeFile(file, JSON.stringify(entry(path.join(home, "alias"))));
+  assert.throws(() => readWorkspace(home, "qq"), /符号链接/);
+  await writeFile(file, JSON.stringify(entry(root)));
+  await chmod(file, 0o644);
+  assert.throws(() => readWorkspace(home, "qq"), /0600/);
+  await chmod(file, 0o600);
+  const p = readWorkspace(home, "qq").policy.projects.demo;
+  const args = sandboxArgs(p, p.tasks.test);
+  for (const flag of ["--unshare-all", "--unshare-user", "--disable-userns", "--clearenv", "--seccomp", "--die-with-parent"]) assert.ok(args.includes(flag));
+  assert.deepEqual(args.slice(args.indexOf("/workspace") - 2, args.indexOf("/workspace") + 1), ["--ro-bind", root, "/workspace"]);
+  assert.deepEqual(args.slice(-2), ["--", "/usr/bin/true"]);
+  for (const [arch, socket, connect] of [["x64", 41, 42], ["arm64", 198, 203]]) {
+    const filter = socketFilter(arch);
+    assert.equal(filter.readUInt32LE(5 * 8 + 4), socket);
+    assert.equal(filter.readUInt32LE(6 * 8 + 4), connect);
+    assert.equal(filter.readUInt32LE(7 * 8 + 4), 425);
+  }
+  assert.throws(() => socketFilter("ia32"));
 });

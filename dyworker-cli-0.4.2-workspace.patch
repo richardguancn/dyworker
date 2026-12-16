@@ -1,0 +1,751 @@
+diff --git a/packages/cli/README.md b/packages/cli/README.md
+index 24006e8..c63af20 100644
+--- a/packages/cli/README.md
++++ b/packages/cli/README.md
+@@ -120,6 +120,36 @@ dyw channel run                  # 仅出站连接，无 HTTP 监听；前台用
+ 
+ 如需问答，须由管理员在服务环境单独设置 `DYWORKER_CHANNEL_CHAT=1`、`DYWORKER_CHANNEL_CHAT_URL`（可信的 HTTPS OpenAI 兼容完整 chat/completions 地址）、`DYWORKER_CHANNEL_MODEL`、`DYWORKER_CHANNEL_API_KEY`。只把 `/ask` 后的文本发往指定模型，可能有费用。模型返回的工具请求不会执行；不解析 `@路径`、下载附件、代批、运行 Shell、MCP 或电脑操作。即使本地设置了 full-access 也不会放宽聊天权限。每个私聊每分钟最多处理 30 条消息，其中问答最多 5 条。超过 5 分钟、身份不完整、重复或超限的消息将被忽略，请保持服务器时钟同步。
+ 
++### 可选：远程工作区（发任务，不开放远程 Shell）
++
++现有绑定可继续使用。开启工作区需要**在服务账号的本机终端**授予当前绑定权限。未开通、换绑或修改策略后，不接受远程任务。Linux x86-64 / ARM64 任务需要非 root 服务账号和系统 `/usr/bin/bwrap`（[bubblewrap](https://github.com/containers/bubblewrap)，需支持用户命名空间、`--disable-userns` 和 `--seccomp`）；沙箱启动失败不会降级到宿主机执行。其他平台可单独使用模型复用，不运行项目任务。
++
++先由管理员准备专用的项目副本或已脱敏的日志目录，推荐放在 `/srv`。目录及其父级不应由第三方改写，不要放凭据、生产数据、宿主机挂载或个人文件；远程任务能读该目录内的全部文件，而不是只读示例中写到的文件。脚本和测试依赖从可信来源预置，不在任务中联网安装。把下面示例保存到实际 `DYWORKER_HOME` 的 `cli-private/workspaces.json`（目录 0700、文件 0600、属主为运行 CLI 的账号）。替换示例目录和任务为你实际要授权的内容。
++
++```json
++{
++  "qq": {
++    "modelProfile": "@default",
++    "projects": {
++      "demo": {
++        "root": "/srv/dyworker-workspaces/demo",
++        "tasks": {
++          "test": { "argv": ["/usr/bin/node", "--test", "tests/smoke.test.mjs"], "timeoutSeconds": 120 },
++          "logs": { "argv": ["/usr/bin/tail", "-n", "8", "public.log"], "timeoutSeconds": 10, "shareOutput": true },
++          "report": { "argv": ["/usr/bin/node", "scripts/public-report.mjs"], "timeoutSeconds": 30, "shareOutput": true }
++        }
++      }
++    }
++  }
++}
++```
++
++- 在本机执行 `dyw channel workspace-enable qq`。之后在 QQ 发 `/projects`、`/tasks demo`、`/run demo test`，用返回的编号发 `/job 编号` 或 `/cancel 编号`。飞书和微信可使用各自独立的同格式策略。只支持固定任务，聊天不能追加命令、参数、文件路径或批准请求。
++- 项目在沙箱内只读映射到 `/workspace`，可写临时目录为 `/tmp`，没有服务端环境变量和网络。测试如要写缓存，应指定到 `/tmp`。每个绑定同时 1 个任务，服务全局同时 2 个；默认 120 秒，上限 600 秒。编号和结果只保留在当前服务进程内，重启后不自动重跑。
++- 默认只回传状态，不回传任何命令输出。只有任务设置 `shareOutput: true` 才把最多 1050 字的标准输出发给绑定私聊。**不会自动脱敏**，只给确定可发到第三方聊天平台的日志或报告任务开启；错误输出不会回传。用 `journalctl -u dyw-channel` 可看本地派发、结束、撤销记录。
++- `modelProfile: "@default"` 复用同一账号用 `dyw auth login` 保存的默认模型，也可写明确的配置名；不重新填写密钥。只支持保存了模型、密钥及可信 HTTPS Chat Completions 端点的 CLI 凭据；不会读桌面模型、会话或历史，也不会把工作区数据发给模型。只复用模型时用 `"projects": {}`；只派任务可去掉 `modelProfile`。未授权复用时，旧版单独配置的 `/ask` 行为不变。
++- `dyw channel workspace-disable qq` 撤销工作区权限和本次 CLI 模型复用，保留 QQ 绑定和记忆；运行中任务发现撤销后终止。修改策略后须在本机重新执行 `workspace-enable`；不要把生产访问、删除、部署或任意 Shell 注入模板。
++
+ ## Linux 常驻部署
+ 
+ 推荐使用独立的非 root 服务用户，只运行 [dyw-channel.service](deploy/dyw-channel.service)，机器上预先为该用户提供 PATH 可见的 Node.js ≥ 22.18 和 `dyw`。服务设置了 ProtectHome，不能依赖个人目录下的 nvm。以下命令由管理员在已经安装软件包的机器上执行，**不是安装 CLI 时自动执行**。复制模板时从包目录运行：
+diff --git a/packages/cli/deploy/dyw-channel.service b/packages/cli/deploy/dyw-channel.service
+index 0b42859..f85ec1b 100644
+--- a/packages/cli/deploy/dyw-channel.service
++++ b/packages/cli/deploy/dyw-channel.service
+@@ -27,6 +27,9 @@ ProtectKernelModules=yes
+ ProtectControlGroups=yes
+ CapabilityBoundingSet=
+ RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
++# 限定整个服务（包括可选的远程工作区），按机器情况调整。
++TasksMax=128
++MemoryMax=2G
+ 
+ [Install]
+ WantedBy=multi-user.target
+diff --git a/packages/cli/src/args.mts b/packages/cli/src/args.mts
+index 264a631..cf3c405 100644
+--- a/packages/cli/src/args.mts
++++ b/packages/cli/src/args.mts
+@@ -446,6 +446,7 @@ export function renderHelpText(): string {
+   channel run | status                启动纯渠道服务（不监听端口）或查看配置和绑定
+   channel bind | unbind <qq|feishu|wechat>
+   channel confirm <渠道> <回执码>      本机核对私聊回执，完成双向配对
++  channel workspace-enable | workspace-disable <渠道>   在本机授权或撤销远程工作区
+   config list | get | set | unset | path      管理 CLI 配置与查看共享数据目录路径
+   models [--remote] [--json]          查看已配置档案及拉取远端可用模型
+   doctor [--probe] [--json]           诊断环境、凭据来源、模型连通性、Python/Office 与 MCP
+diff --git a/packages/cli/src/commands/channel.mts b/packages/cli/src/commands/channel.mts
+index 9b101b0..c76e636 100644
+--- a/packages/cli/src/commands/channel.mts
++++ b/packages/cli/src/commands/channel.mts
+@@ -1,8 +1,10 @@
+ import { EXIT_CODES, type ParsedCliArgs } from "../args.mts";
+-import { channelAccounts, startDirectChannels } from "../remote/service.mts";
++import { channelAccounts, cliWorkspaceModel, startDirectChannels } from "../remote/service.mts";
+ import { channelIds, openDirectStore, type Channel } from "../remote/state.mts";
+ 
+-const usage = "用法：dyw channel run | status | bind <渠道> | confirm <渠道> <回执码> | unbind <渠道>（微信 wechat / qq / feishu）";
++import { policyFile, readWorkspace } from "../remote/workspace.mts";
++
++const usage = "用法：dyw channel run | status | bind <渠道> | confirm <渠道> <回执码> | unbind <渠道> | workspace-enable <渠道> | workspace-disable <渠道>（微信 wechat / qq / feishu）";
+ 
+ export async function runChannelCommand(parsed: ParsedCliArgs, context: {
+   userDataDir: string; env: Record<string, string | undefined>;
+@@ -15,7 +17,7 @@ export async function runChannelCommand(parsed: ParsedCliArgs, context: {
+   const json = parsed.flags.outputFormat === "json";
+   const output = (data: unknown, message: string) => stdout.write((json ? JSON.stringify(data) : message) + "\n");
+   if ((["run", "status"].includes(action) ? parsed.positionals.length !== 0 :
+-      !["bind", "confirm", "unbind"].includes(action) || !channelIds.includes(id) ||
++      !["bind", "confirm", "unbind", "workspace-enable", "workspace-disable"].includes(action) || !channelIds.includes(id) ||
+       parsed.positionals.length !== (action === "confirm" ? 2 : 1)) ||
+       Object.keys(parsed.commandFlags).length !== 0) {
+     stderr.write(usage + "\n");
+@@ -33,7 +35,7 @@ export async function runChannelCommand(parsed: ParsedCliArgs, context: {
+           };
+           process.once("SIGINT", stop);
+           process.once("SIGTERM", stop);
+-          stderr.write("[channel] 纯渠道服务已启动，不监听 HTTP 端口。按 Ctrl+C 停止。\n");
++          stderr.write("[channel] 渠道服务已启动，不监听 HTTP 端口。按 Ctrl+C 停止。\n");
+         });
+       } finally { await service.stopAll(); }
+       return EXIT_CODES.OK;
+@@ -43,10 +45,34 @@ export async function runChannelCommand(parsed: ParsedCliArgs, context: {
+     try {
+       if (action === "status") {
+         const labels = { "different-account": "旧账号（需先解绑）", bound: "已绑定", confirm: "待本机确认", pending: "待私聊绑定", expired: "配对已过期", unbound: "未绑定" };
+-        const rows = accounts.map(({ id, enabled, ready, bot }) => ({
+-          channel: id, enabled, ready, pairing: db.status(id, bot),
+-        }));
+-        output(rows, rows.map((r) => r.channel + "：" + (!r.enabled ? "未启用" : r.ready ? "已配置" : "配置不完整") + " · " + labels[r.pairing]).join("\n"));
++        const rows = accounts.map(({ id, enabled, ready, bot }) => {
++          const grant = ready && db.workspaceGrant(id, bot);
++          let workspace = "off";
++          if (grant) {
++            try { workspace = readWorkspace(home, id)?.digest === grant.digest ? "enabled" : "needs-authorization"; }
++            catch { workspace = "invalid-config"; }
++          }
++          return { channel: id, enabled, ready, pairing: db.status(id, bot), workspace };
++        });
++        const workspaceLabels: Record<string, string> = { off: "工作区未开启", enabled: "工作区已授权",
++          "needs-authorization": "工作区配置已变更，需重新授权", "invalid-config": "工作区配置无效" };
++        output(rows, rows.map((r) => r.channel + "：" + (!r.enabled ? "未启用" : r.ready ? "已配置" : "配置不完整")
++          + " · " + labels[r.pairing] + (r.ready ? " · " + workspaceLabels[r.workspace] : "")).join("\n"));
++      } else if (action === "workspace-enable") {
++        const account = accounts.find((item) => item.id === id && item.ready);
++        if (!account) throw new Error("请先配置此渠道。");
++        const entry = readWorkspace(home, id);
++        if (!entry) throw new Error("请先在 " + policyFile(home) + " 配置对应渠道的远程工作区。");
++        if (entry.policy.modelProfile && !await cliWorkspaceModel(home, entry.policy.modelProfile)) {
++          throw new Error("指定的 CLI 模型无可用的 HTTPS Chat Completions 凭据，请先 dyw auth login。");
++        }
++        db.enableWorkspace(id, account.bot, entry.digest);
++        const projects = Object.keys(entry.policy.projects);
++        output({ channel: id, workspace: true, projects, modelProfile: entry.policy.modelProfile },
++          id + " 已授权当前绑定使用远程工作区：" + (projects.join("、") || "仅复用模型") + "。");
++      } else if (action === "workspace-disable") {
++        db.disableWorkspace(id);
++        output({ channel: id, workspace: false }, id + " 已撤销远程工作区及 CLI 模型复用权限，保留配对。");
+       } else if (action === "unbind") {
+         db.unbind(id);
+         output({ channel: id, pairing: "unbound" }, id + " 已撤销配对并清除对应私聊记忆。");
+diff --git a/packages/cli/src/remote/service.mts b/packages/cli/src/remote/service.mts
+index 3dca3af..fd785d8 100644
+--- a/packages/cli/src/remote/service.mts
++++ b/packages/cli/src/remote/service.mts
+@@ -1,6 +1,7 @@
+ import { createFeishuClient } from "../../../../electron/channels/feishu.mts";
+ import { createQqBotClient } from "../../../../electron/channels/qq-bot.mts";
+ import { createWechatChannel } from "../../../../electron/channels/wechat.mts";
++import { createWorkspaceJobs, readWorkspace, type TaskRunner } from "./workspace.mts";
+ import { mergeChannelsConfig, readCliCredentials } from "../credentials.mts";
+ import {
+   channelIds, fingerprint, lockReceiver, openDirectStore, type Channel, type DirectText,
+@@ -13,7 +14,7 @@ export function isWechatBase(value?: string) {
+   return !value || /^https:\/\/ilinkai\.weixin\.qq\.com\/?$/.test(value);
+ }
+ 
+-// 不继承任何桌面版机器人或模型配置。轮换机器人凭据后，旧服务不能继续使用旧授权。
++// 不继承桌面机器人配置。轮换机器人凭据后，旧服务不能继续使用旧授权。
+ export async function channelAccounts(home: string, env: Env) {
+   const config = mergeChannelsConfig({}, (await readCliCredentials(home)).channels, env);
+   return channelIds.map((id) => {
+@@ -41,6 +42,28 @@ function chatConfig(env: Env) {
+   return { key, model, url };
+ }
+ 
++export async function cliWorkspaceModel(home: string, profile: string) {
++  const credentials = await readCliCredentials(home);
++  const keyName = profile === "@default" ? credentials.defaultProfile : profile;
++  const selected = keyName
++    ? credentials.profiles && Object.hasOwn(credentials.profiles, keyName) ? credentials.profiles[keyName] : null
++    : credentials;
++  const value = selected?.endpoint;
++  const model = selected?.model;
++  const key = selected?.apiKey;
++  if (typeof value !== "string" || typeof key !== "string" || !key.trim() ||
++      typeof model !== "string" || !model.trim()) return null;
++  const url = URL.parse(value.trim());
++  if (!url || url.protocol !== "https:" || url.username || url.password || url.search || url.hash) return null;
++  const pathname = url.pathname.replace(/\/+$/, "");
++  if (pathname === "") url.pathname = "/v1/chat/completions";
++  else if (!pathname.endsWith("/chat/completions")) {
++    if (!/\/v[1-9]\d*(?:beta\d*)?$/.test(pathname)) return null;
++    url.pathname = pathname + "/chat/completions";
++  } else url.pathname = pathname;
++  return { url, model: model.trim(), key: key.trim() };
++}
++
+ async function ask(
+   question: string, config: ReturnType<typeof chatConfig>, fetchImpl: typeof fetch, signal: AbortSignal,
+ ) {
+@@ -80,7 +103,7 @@ async function ask(
+ 
+ export async function startDirectChannels(options: {
+   userDataDir: string; env: Env; stderr: NodeJS.WritableStream; fetchImpl?: typeof fetch;
+-  clients?: Partial<typeof factories>;
++  clients?: Partial<typeof factories>; taskRunner?: TaskRunner;
+ }) {
+   const { userDataDir: home, env, stderr } = options;
+   const enabled = (await channelAccounts(home, env)).filter((item) => item.enabled);
+@@ -98,12 +121,22 @@ export async function startDirectChannels(options: {
+   const release = lockReceiver(home);
+   let db: ReturnType<typeof openDirectStore>;
+   let stopped = false;
++  const current = async (id: Channel, bot: string) => (await channelAccounts(home, env))
++    .some((account) => account.id === id && account.ready && account.bot === bot);
++  const authorize = async (owner: { channel: Channel; bot: string; peer: string; session: string; epoch: string }, digest: string) => {
++    if (stopped || !await current(owner.channel, owner.bot) || stopped ||
++        !db.matches(owner.channel, owner.bot, owner)) return false;
++    const grant = db.workspaceGrant(owner.channel, owner.bot);
++    return grant?.epoch === owner.epoch && grant.digest === digest &&
++      readWorkspace(home, owner.channel)?.digest === digest;
++  };
++  const jobs = createWorkspaceJobs(home, authorize, (event) => stderr.write("[workspace] " + event + "\\n"), options.taskRunner);
+ 
+   async function stopAll() {
+     if (stopped) return;
+     stopped = true;
+     controller.abort();
+-    await Promise.allSettled([...adapters.values()].map((adapter) => adapter.stop()));
++    await Promise.allSettled([jobs.stop(), ...[...adapters.values()].map((adapter) => adapter.stop())]);
+     try { db?.close(); } finally { release(); }
+   }
+ 
+@@ -112,20 +145,39 @@ export async function startDirectChannels(options: {
+     for (const { id, bot, credentials } of enabled) {
+       // 对单个渠道保持有界并发；未经授权的私聊不会写入本地会话或收件箱。
+       let active = 0;
+-      const current = async () => (await channelAccounts(home, env)).some((account) => account.id === id && account.ready && account.bot === bot);
+       const onMessage = async (msg: DirectText) => {
+         if (stopped || active >= 8) return;
+         active++;
+         try {
+-          if (!await current() || stopped) return;
++          if (!await current(id, bot) || stopped) return;
+           const result = db.accept(id, bot, msg);
+           if (!result) return;
+           let reply = result.text;
++          const grant = result.session && db.workspaceGrant(id, bot);
++          const owner = grant && result.session ? { channel: id, bot, peer: result.peer, session: result.session, epoch: grant.epoch } : null;
++          let scoped = false;
++          if (result.workspace) {
++            scoped = Boolean(owner && grant && await authorize(owner, grant.digest).catch(() => false));
++            reply = scoped && owner ? await jobs.handle(result.workspace, owner) : "未授权远程工作区，请在服务器终端开启。";
++          }
+           if (result.question) {
+-            reply = await ask(result.question, config, request, controller.signal)
+-              .catch(() => "问答暂不可用，未执行工具或自动重试。");
++            const authorized = owner && grant && await authorize(owner, grant.digest).catch(() => false);
++            const profile = authorized ? readWorkspace(home, id)?.policy.modelProfile : undefined;
++            scoped = Boolean(profile);
++            const chat = profile ? await cliWorkspaceModel(home, profile) : config;
++            if (scoped && owner && grant && !await authorize(owner, grant.digest).catch(() => false)) return;
++            reply = profile && !chat ? "授权的 CLI 模型不可用：请在服务账号下检查 dyw auth login 和 HTTPS Chat Completions 端点。"
++              : await ask(result.question, chat, request, controller.signal).catch(() => "问答暂不可用，未执行工具或自动重试。");
++          }
++          if (owner && grant && (msg.text.trim() === "/status" || reply?.startsWith("可用：/status")) &&
++              await authorize(owner, grant.digest).catch(() => false)) {
++            scoped = true;
++            reply = msg.text.trim() === "/status"
++              ? result.text?.replace("未开放服务器工具。", "已开启远程工作区。发 /projects 查看已授权项目。")
++              : "发 /projects 查看工作区，/ask 问题 可问答；仍可用 /status、/remember、/recall、/forget。";
+           }
+-          if (!reply || !await current() || stopped || !db.matches(id, bot, result)) return;
++          if (!reply || !await current(id, bot) || stopped || !db.matches(id, bot, result) ||
++              (scoped && owner && grant && !await authorize(owner, grant.digest).catch(() => false))) return;
+           await adapters.get(id)?.sendText(msg, reply);
+         } catch {
+           if (!stopped) stderr.write("[channel] " + id + " 消息处理失败，未记录正文。\n");
+diff --git a/packages/cli/src/remote/state.mts b/packages/cli/src/remote/state.mts
+index 42215ed..f913070 100644
+--- a/packages/cli/src/remote/state.mts
++++ b/packages/cli/src/remote/state.mts
+@@ -12,7 +12,7 @@ export type DirectText = {
+   channel: Channel; userId: string; chatId: string; chatType: string;
+   text: string; messageId: string; sentAt: number; media?: unknown;
+ };
+-export type Reply = { peer: string; session?: string; text?: string; question?: string; confirming?: boolean };
++export type Reply = { peer: string; session?: string; text?: string; question?: string; workspace?: string; confirming?: boolean };
+ 
+ export function fingerprint(...parts: string[]) {
+   return createHash("sha256").update(JSON.stringify(parts)).digest("hex");
+@@ -62,6 +62,9 @@ export function openDirectStore(home: string, now = Date.now) {
+       channel TEXT PRIMARY KEY, bot TEXT NOT NULL, challenge TEXT, receipt TEXT,
+       peer TEXT, expires INTEGER, bound TEXT, since INTEGER
+     );
++    CREATE TABLE IF NOT EXISTS workspace_grants(
++      channel TEXT PRIMARY KEY, binding TEXT NOT NULL, digest TEXT NOT NULL, epoch TEXT NOT NULL
++    );
+     CREATE TABLE IF NOT EXISTS notes(
+       id INTEGER PRIMARY KEY AUTOINCREMENT, owner TEXT NOT NULL, content TEXT NOT NULL
+     );
+@@ -113,6 +116,21 @@ export function openDirectStore(home: string, now = Date.now) {
+   return {
+     close() { db.close(); },
+     matches,
++    workspaceGrant(channel: Channel, bot: string) {
++      const grant = db.prepare("SELECT g.digest, g.epoch FROM workspace_grants g JOIN pairs p ON p.channel=g.channel AND p.bound=g.binding WHERE g.channel=? AND p.bot=?").get(channel, bot);
++      return grant ? { digest: String(grant.digest), epoch: String(grant.epoch) } : null;
++    },
++    enableWorkspace(channel: Channel, bot: string, digest: string) {
++      return write(() => {
++        const record = get(channel);
++        if (!record?.bound || record.bot !== bot) throw new Error("请先绑定并确认此渠道。");
++        db.prepare("INSERT OR REPLACE INTO workspace_grants(channel,binding,digest,epoch) VALUES(?,?,?,?)")
++          .run(channel, record.bound, digest, nonce());
++      });
++    },
++    disableWorkspace(channel: Channel) {
++      db.prepare("DELETE FROM workspace_grants WHERE channel=?").run(channel);
++    },
+     status(channel: Channel, bot: string) {
+       const record = get(channel);
+       if (!record) return "unbound";
+@@ -139,6 +157,7 @@ export function openDirectStore(home: string, now = Date.now) {
+     unbind(channel: Channel) {
+       write(() => {
+         db.prepare("DELETE FROM notes WHERE owner=(SELECT bound FROM pairs WHERE channel=?)").run(channel);
++        db.prepare("DELETE FROM workspace_grants WHERE channel=?").run(channel);
+         db.prepare("DELETE FROM pairs WHERE channel=?").run(channel);
+       });
+     },
+@@ -177,6 +196,7 @@ export function openDirectStore(home: string, now = Date.now) {
+           if (secretLike.test(question)) return { peer, session, text: "请移除敏感信息再提问。" };
+           return { peer, session, question };
+         }
++        if (/^\/(?:projects|tasks|run|job|cancel)(?:\s|$)/.test(text)) return { peer, session, workspace: text };
+         return { peer, session, text: notes(session, text) };
+       });
+     },
+diff --git a/packages/cli/src/remote/workspace.mts b/packages/cli/src/remote/workspace.mts
+new file mode 100644
+index 0000000..d1702b1
+--- /dev/null
++++ b/packages/cli/src/remote/workspace.mts
+@@ -0,0 +1,252 @@
++import { spawn } from "node:child_process";
++import { randomBytes } from "node:crypto";
++import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpathSync } from "node:fs";
++import os from "node:os";
++import path from "node:path";
++import type { Writable } from "node:stream";
++import { channelIds, fingerprint, type Channel } from "./state.mts";
++
++const id = /^[a-z][a-z0-9_-]{0,31}$/;
++const name = "[a-z][a-z0-9_-]{0,31}";
++const BWRAP = "/usr/bin/bwrap";
++type Task = { argv: string[]; timeoutSeconds: number; shareOutput?: boolean };
++type Project = { root: string; tasks: Record<string, Task> };
++type Policy = { projects: Record<string, Project>; modelProfile?: string };
++type Owner = { channel: Channel; bot: string; session: string; peer: string; epoch: string };
++type TaskResult = { code: number | null; output: string };
++export type TaskRunner = (project: Project, task: Task, signal: AbortSignal) => Promise<TaskResult>;
++const plain = (v: unknown): v is Record<string, unknown> => Boolean(v && typeof v === "object" && !Array.isArray(v));
++const owns = (o: object, k: string) => Object.hasOwn(o, k);
++const field = (o: Record<string, unknown>, k: string) => owns(o, k) ? o[k] : undefined;
++const subset = (o: object, keys: string[]) => Object.keys(o).every((k) => keys.includes(k));
++const under = (p: string, child: string) => child === p || child.startsWith(p + path.sep);
++
++export function policyFile(home: string) {
++  return path.join(home, "cli-private", "workspaces.json");
++}
++
++function checkedRoot(root: string, home: string) {
++  if (!path.isAbsolute(root) || path.normalize(root) !== root || root === "/") throw new Error("项目路径必须是独立的绝对目录。");
++  const actual = realpathSync(root);
++  const userHome = os.homedir();
++  const base = realpathSync(home);
++  if (actual !== root || !lstatSync(actual).isDirectory() ||
++      under(root, base) || under(base, root) || under(root, userHome) ||
++      ["/etc", "/root", "/proc", "/sys", "/dev", "/run", "/usr", "/bin", "/sbin", "/lib", "/lib64"].some((dir) => under(dir, root) || under(root, dir))) {
++    throw new Error("项目目录不能是符号链接、用户主目录、CLI 数据或系统目录。");
++  }
++  return actual;
++}
++
++export function readWorkspace(home: string, channel: Channel) {
++  const filename = policyFile(home);
++  let fd: number;
++  try { fd = openSync(filename, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); }
++  catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return null; throw error; }
++  let raw: unknown;
++  try {
++    const stat = fstatSync(fd);
++    const dir = lstatSync(path.dirname(filename));
++    if (!dir.isDirectory() || (dir.mode & 0o077) || !stat.isFile() || stat.nlink !== 1 ||
++        (stat.mode & 0o077) || (process.getuid && (stat.uid !== process.getuid() || dir.uid !== process.getuid())) ||
++        stat.size > 64 * 1024) throw new Error("远程工作区配置须由当前用户独占（目录 0700、文件 0600，最多 64 KiB）。");
++    const content = Buffer.alloc(64 * 1024 + 1);
++    const bytes = readSync(fd, content);
++    if (bytes === content.length) throw new Error("远程工作区配置超过 64 KiB。");
++    raw = JSON.parse(content.subarray(0, bytes).toString("utf8"));
++  } finally { closeSync(fd); }
++  if (!plain(raw) || !subset(raw, [...channelIds])) throw new Error("远程工作区配置格式无效。");
++  const value = field(raw, channel);
++  if (!value) return null;
++  if (!plain(value) || !subset(value, ["projects", "modelProfile"]) || !plain(value.projects)) {
++    throw new Error("远程工作区须包含 projects。");
++  }
++  if (value.modelProfile !== undefined && (typeof value.modelProfile !== "string" ||
++      !/^(?:@default|[\p{L}\p{N}_.-]{1,64})$/u.test(value.modelProfile))) throw new Error("modelProfile 无效。");
++  const items = Object.entries(value.projects);
++  if (items.length > 8 || (!items.length && !value.modelProfile)) throw new Error("请配置 1–8 个项目，或明确指定 modelProfile。");
++  const policy: Policy = { projects: Object.create(null), ...(typeof value.modelProfile === "string" ? { modelProfile: value.modelProfile } : {}) };
++  for (const [key, p] of items) {
++    if (!id.test(key) || !plain(p) || !subset(p, ["root", "tasks"]) || typeof p.root !== "string" || !plain(p.tasks)) throw new Error("项目定义无效。");
++    const tasks = Object.entries(p.tasks);
++    if (tasks.length < 1 || tasks.length > 16) throw new Error("每个项目须有 1–16 项任务。");
++    const project: Project = { root: checkedRoot(p.root, home), tasks: Object.create(null) };
++    for (const [key, task] of tasks) {
++      if (!id.test(key) || !plain(task) || !subset(task, ["argv", "timeoutSeconds", "shareOutput"]) ||
++          !Array.isArray(task.argv) || task.argv.length < 1 || task.argv.length > 32 ||
++          !task.argv.every((arg) => typeof arg === "string" && arg.length <= 1024 && !arg.includes("\0")) ||
++          !/^\/(?:usr\/bin|bin|workspace)\/[\w./-]+$/.test(task.argv[0]) || task.argv[0].split("/").includes("..") ||
++          (task.shareOutput !== undefined && typeof task.shareOutput !== "boolean")) throw new Error("任务定义无效；使用固定 argv，不接受聊天参数。");
++      const timeoutSeconds = task.timeoutSeconds ?? 120;
++      if (typeof timeoutSeconds !== "number" || !Number.isInteger(timeoutSeconds) || timeoutSeconds < 1 || timeoutSeconds > 600) throw new Error("任务限时须为 1–600 秒。");
++      project.tasks[key] = { argv: task.argv as string[], timeoutSeconds, ...(task.shareOutput === true ? { shareOutput: true } : {}) };
++    }
++    policy.projects[key] = project;
++  }
++  return { policy, digest: fingerprint(JSON.stringify(policy)) };
++}
++
++export function sandboxArgs(project: Project, task: Task): string[] {
++  const mounts = ["/usr", "/bin", "/lib", "/lib64"].flatMap((src) => ["--ro-bind-try", src, src]);
++  return [
++    "--unshare-all", "--unshare-user", "--disable-userns", "--cap-drop", "ALL", "--die-with-parent", "--new-session",
++    ...mounts, "--dev", "/dev", "--proc", "/proc", "--size", "67108864", "--tmpfs", "/tmp",
++    "--ro-bind", project.root, "/workspace", "--chdir", "/workspace", "--clearenv",
++    "--setenv", "PATH", "/usr/bin:/bin", "--setenv", "HOME", "/tmp",
++    "--setenv", "LANG", "C.UTF-8", "--seccomp", "3", "--", ...task.argv,
++  ];
++}
++
++// 即使项目目录内意外留有路径型 Unix socket，也不允许任务连接它。
++// 禁止 io_uring_setup，避免通过 io_uring 间接使用被禁止的套接字操作。
++export function socketFilter(arch: string) {
++  const cpu = arch === "x64" ? [0xc000003e, 41, 42] : arch === "arm64" ? [0xc00000b7, 198, 203] : null;
++  if (!cpu) throw new Error("暂不支持此 Linux 架构的远程工作区。");
++  const [auditArch, socket, connect] = cpu;
++  const ins = [
++    [0x20, 0, 0, 4],                       // seccomp_data.arch
++    [0x15, 1, 0, auditArch],
++    [0x06, 0, 0, 0x80000000],              // KILL_PROCESS
++    [0x20, 0, 0, 0],                       // seccomp_data.nr
++    [0x45, 3, 0, 0x40000000],              // x32 位
++    [0x15, 2, 0, socket],
++    [0x15, 1, 0, connect],
++    [0x15, 0, 1, 425],                     // io_uring_setup
++    [0x06, 0, 0, 0x00050001],              // ERRNO | EPERM
++    [0x06, 0, 0, 0x7fff0000],              // ALLOW
++  ];
++  const code = Buffer.alloc(ins.length * 8);
++  ins.forEach(([op, jt, jf, k], n) => {
++    code.writeUInt16LE(op, n * 8);
++    code[n * 8 + 2] = jt;
++    code[n * 8 + 3] = jf;
++    code.writeUInt32LE(k, n * 8 + 4);
++  });
++  return code;
++}
++
++const runLinuxTask: TaskRunner = (project, task, signal) => {
++  if (signal.aborted || process.platform !== "linux" || process.getuid?.() === 0) {
++    return Promise.reject(new Error("需在 Linux 下使用非 root 服务账号和 bubblewrap；不降级为宿主机执行。"));
++  }
++  const filter = socketFilter(process.arch);
++  return new Promise((resolve, reject) => {
++    const child = spawn(BWRAP, sandboxArgs(project, task), {
++      cwd: "/", env: {}, stdio: ["ignore", "pipe", "pipe", "pipe"], signal, killSignal: "SIGKILL",
++    });
++    const filterPipe = child.stdio[3] as Writable;
++    filterPipe.on("error", () => {}); // 沙箱已退出或建立失败由 close/error 报告。
++    filterPipe.end(filter);
++    let total = 0;
++    const chunks: Buffer[] = [];
++    const collect = (chunk: Buffer) => {
++      if (!task.shareOutput || total >= 8192) return;
++      const remaining = chunk.subarray(0, 8192 - total);
++      chunks.push(remaining); total += remaining.length;
++    };
++    // 不将 bubblewrap 或本地绝对路径的错误输出发到渠道。
++    child.stdout.on("data", collect);
++    child.stderr.resume();
++    child.once("error", (error) => {
++      if (!signal.aborted) reject(error);
++    });
++    child.once("close", (code) => resolve({ code, output: Buffer.concat(chunks).toString("utf8") }));
++  });
++};
++
++function publicOutput(text: string) {
++  return text.replace(/[\u0000-\u0009\u000b-\u001f\u007f\p{Cf}]/gu, "").trim().slice(0, 1050);
++}
++
++export function createWorkspaceJobs(home: string, verify: (owner: Owner, digest: string) => Promise<boolean>, audit: (event: string) => void, runner: TaskRunner = runLinuxTask) {
++  type Job = { id: string; owner: Owner; digest: string; label: string; state: string; output?: string; control: AbortController; done?: Promise<void> };
++  const jobs = new Map<string, Job>();
++  const active = new Set<Job>();
++  let stopped = false;
++  const same = (a: Owner, b: Owner) => a.channel === b.channel && a.bot === b.bot && a.session === b.session && a.peer === b.peer && a.epoch === b.epoch;
++  const valid = (owner: Owner, digest: string) => verify(owner, digest).catch(() => false);
++  return {
++    async stop() {
++      stopped = true;
++      for (const job of active) job.control.abort();
++      await Promise.allSettled([...active].map((job) => job.done));
++    },
++    async handle(text: string, owner: Owner) {
++      if (stopped) return "远程工作区正在停止。";
++      let entry: ReturnType<typeof readWorkspace>;
++      try { entry = readWorkspace(home, owner.channel); }
++      catch { return "远程工作区配置无效，请在服务器终端检查。"; }
++      if (!entry || !await valid(owner, entry.digest) || stopped) return "未授权远程工作区，请在服务器终端开启。";
++      const { policy, digest } = entry;
++      const list = (items: string[]) => items.join("、") || "暂无";
++      if (text === "/projects") return "已授权项目：" + list(Object.keys(policy.projects)) + "。用 /tasks 项目 查看任务。";
++      const tasks = new RegExp("^/tasks (" + name + ")$").exec(text);
++      if (tasks) return "可派任务：" + list(Object.keys(policy.projects[tasks[1]]?.tasks || {})) + "。用 /run 项目 任务 派发。";
++      const query = /^\/(job|cancel) ([0-9a-f]{12})$/.exec(text);
++      if (query) {
++        const job = jobs.get(query[2]);
++        if (!job || job.digest !== digest || !same(job.owner, owner)) return "没有找到此任务。";
++        if (query[1] === "cancel" && active.has(job) && !job.control.signal.aborted) {
++          job.state = "取消中";
++          job.control.abort();
++        }
++        return "任务 " + job.id + " · " + job.label + " · " + job.state + (job.output ? "\n" + job.output : "");
++      }
++      const run = new RegExp("^/run (" + name + ") (" + name + ")$").exec(text);
++      if (!run) return "用法：/projects、/tasks 项目、/run 项目 任务、/job 编号、/cancel 编号。不能附加命令或参数。";
++      const project = policy.projects[run[1]];
++      const task = project?.tasks[run[2]];
++      if (!task) return "此任务未授权。";
++      if (!runnerAvailable(runner)) return "任务需要 Linux 非 root 服务账号和 /usr/bin/bwrap；不会改用宿主机直接执行。";
++      if (active.size >= 2 || [...active].some((job) => same(job.owner, owner))) return "已有任务运行，请稍后再派发或先取消。";
++      for (const [key, job] of jobs) {
++        if (jobs.size < 64) break;
++        if (!active.has(job)) jobs.delete(key);
++      }
++      const job: Job = {
++        id: randomBytes(6).toString("hex"), owner, digest, label: run[1] + "/" + run[2],
++        state: "运行中", control: new AbortController(),
++      };
++      jobs.set(job.id, job);
++      active.add(job);
++      audit(job.id + " " + owner.channel + " " + job.label + " started");
++      job.done = (async () => {
++        let timedOut = false;
++        let checking = false;
++        const timeout = setTimeout(() => { timedOut = true; job.control.abort(); }, task.timeoutSeconds * 1000);
++        const monitor = setInterval(async () => {
++          if (checking || job.control.signal.aborted) return;
++          checking = true;
++          try { if (!await valid(owner, digest)) job.control.abort(); } finally { checking = false; }
++        }, 1000);
++        try {
++          if (!await valid(owner, digest)) job.control.abort();
++          if (job.control.signal.aborted) return;
++          // 在派发前复查绝对路径仍是已授权目录。
++          checkedRoot(project.root, home);
++          const result = await runner(project, task, job.control.signal);
++          if (!await valid(owner, digest)) job.control.abort();
++          if (!job.control.signal.aborted) {
++            job.state = result.code === 0 ? "完成" : "失败（退出码 " + (result.code ?? "未知") + "）";
++            if (task.shareOutput) job.output = publicOutput(result.output);
++          }
++        } catch {
++          job.state = "启动或执行失败，请在服务器终端检查。";
++        } finally {
++          if (job.control.signal.aborted) job.state = timedOut ? "已超时" : "已取消";
++          clearTimeout(timeout);
++          clearInterval(monitor);
++          active.delete(job);
++          audit(job.id + " " + owner.channel + " " + job.state);
++        }
++      })();
++      return "已派发 " + job.label + "。任务编号 " + job.id + "，用 /job " + job.id + " 查看。";
++    },
++  };
++}
++
++function runnerAvailable(runner: TaskRunner) {
++  if (runner !== runLinuxTask) return true;
++  try { return process.platform === "linux" && ["x64", "arm64"].includes(process.arch) && process.getuid?.() !== 0 && lstatSync(BWRAP).isFile(); }
++  catch { return false; }
++}
+diff --git a/tests/cli-channel.test.mjs b/tests/cli-channel.test.mjs
+index 27900b2..dca2720 100644
+--- a/tests/cli-channel.test.mjs
++++ b/tests/cli-channel.test.mjs
+@@ -1,7 +1,7 @@
+ import assert from "node:assert/strict";
+ import { EventEmitter, once } from "node:events";
+ import { execFileSync, spawn } from "node:child_process";
+-import { mkdtemp, readFile, rm, stat, writeFile, readdir } from "node:fs/promises";
++import { mkdtemp, readFile, rm, stat, writeFile, readdir, realpath, mkdir, chmod, symlink } from "node:fs/promises";
+ import os from "node:os";
+ import path from "node:path";
+ import { fileURLToPath } from "node:url";
+@@ -14,6 +14,7 @@ import { CLI_VERSION, runCli } from "../packages/cli/src/index.mts";
+ import { createServeApp } from "../packages/cli/src/commands/serve.mts";
+ import { openDirectStore } from "../packages/cli/src/remote/state.mts";
+ import { startDirectChannels } from "../packages/cli/src/remote/service.mts";
++import { readWorkspace, socketFilter, sandboxArgs } from "../packages/cli/src/remote/workspace.mts";
+ 
+ const bin = fileURLToPath(new URL("../packages/cli/bin/dyw.mjs", import.meta.url));
+ const scratch = async (t) => {
+@@ -259,10 +260,140 @@ test("真实 dyw channel run：隔离假网关，进程收到 SIGTERM 正常退
+     const done = once(child, "exit");
+     child.stderr.on("data", (chunk) => {
+       log += chunk;
+-      if (log.includes("纯渠道服务已启动") && !child.killed) child.kill("SIGTERM");
++      if (log.includes("渠道服务已启动") && !child.killed) child.kill("SIGTERM");
+     });
+     assert.deepEqual(await done, [0, null], log);
+     assert.match(log, /transport-closed/);
+     assert.doesNotMatch(log, /only-for-test|fixture|无头服务已启动/);
+   }
+ });
++
++test("远程工作区独立授权：旧绑定保留，固定任务、取消、输出白名单、撤销及 CLI 模型复用", async (t) => {
++  const home = await scratch(t);
++  const root = await realpath(await scratch(t));
++  const replies = [], requests = [], executed = [], completed = [];
++  let receive;
++  const service = await startDirectChannels({
++    env: fixtureEnv, userDataDir: home, stderr: { write() {} },
++    clients: { qq: ({ onMessage }) => {
++      receive = onMessage;
++      return { async start() {}, async stop() {}, async sendText(_msg, text) { replies.push(text); } };
++    } },
++    fetchImpl: async (url, init) => {
++      requests.push([String(url), init]);
++      return Response.json({ choices: [{ message: { content: "复用成功" } }] });
++    },
++    taskRunner(project, task, signal) {
++      executed.push({ project: project.root, argv: task.argv });
++      if (task.argv[0].endsWith("printf")) return Promise.resolve({ code: 0, output: "synthetic preview" });
++      if (task.argv[0].endsWith("true")) return Promise.resolve({ code: 0, output: "must not share" });
++      return new Promise((resolve) => signal.addEventListener("abort", () => {
++        completed.push("aborted");
++        resolve({ code: null, output: "late reply" });
++      }, { once: true }));
++    },
++  });
++  t.after(() => service.stopAll());
++  let n = 0;
++  const send = async (text, overrides) => {
++    const before = replies.length;
++    await receive(message(text, "w-" + ++n, overrides));
++    return replies[before];
++  };
++  const pair = async () => {
++    const { code } = await call(home, ["channel", "bind", "qq"], fixtureEnv);
++    await call(home, ["channel", "confirm", "qq", receipt(await send("/bind " + code))], fixtureEnv);
++  };
++  await pair();
++  await send("/remember 保留此记忆");
++  const filename = path.join(home, "cli-private", "workspaces.json");
++  const config = { qq: { projects: { demo: { root, tasks: {
++    test: { argv: ["/usr/bin/sleep", "3"], timeoutSeconds: 5 },
++    report: { argv: ["/usr/bin/printf", "test"], shareOutput: true },
++    result: { argv: ["/usr/bin/true"] },
++  } } }, modelProfile: "@default" } };
++  await writeFile(filename, JSON.stringify(config), { mode: 0o600 });
++  await writeFile(path.join(home, "cli-credentials.json"), JSON.stringify({
++    defaultProfile: "prod-model", profiles: { "prod-model": { endpoint: "https://model.invalid/v1", model: "existing", apiKey: "fixture-key" } },
++  }), { mode: 0o600 });
++  assert.match(await send("/projects"), /未授权/);
++  assert.match(await send("/ask 初次测试"), /尚未开启/);
++  assert.equal(requests.length, 0);
++  await call(home, ["channel", "workspace-enable", "qq"], fixtureEnv);
++  assert.match(await send("/status"), /已开启远程工作区/);
++  assert.match(await send("/tasks demo"), /test、report、result/);
++  assert.equal(await send("/run demo test", { userId: "intruder" }), undefined);
++  assert.match(await send("/run demo test ; uname"), /不能附加命令/);
++  assert.match(await send("/run demo deploy"), /未授权/);
++  assert.equal(executed.length, 0);
++  assert.equal(await send("/ask 模型测试"), "复用成功");
++  const [[url, init]] = requests;
++  assert.equal(url, "https://model.invalid/v1/chat/completions");
++  assert.equal(init.headers.Authorization, "Bearer fixture-key");
++  assert.doesNotMatch(init.body, /保留此记忆|tools/);
++  assert.equal(JSON.parse(init.body).model, "existing");
++  const submit = async (task) => (await send("/run demo " + task)).match(/任务编号 ([0-9a-f]{12})/)[1];
++  const report = await submit("report");
++  await delay(80);
++  assert.match(await send("/job " + report), /完成\nsynthetic preview/);
++  const result = await submit("result");
++  await delay(80);
++  assert.doesNotMatch(await send("/job " + result), /must not share/);
++  const job = await submit("test");
++  await delay(80);
++  assert.match(await send("/run demo test"), /已有任务/);
++  assert.match(await send("/cancel " + job), /取消中/);
++  assert.match(await send("/job " + job), /已取消/);
++  assert.deepEqual(completed, ["aborted"]);
++  const revokeJob = await submit("test");
++  await delay(80);
++  await call(home, ["channel", "workspace-disable", "qq"], fixtureEnv);
++  for (let i = 0; completed.length < 2 && i < 30; i++) await delay(60);
++  assert.equal(completed.length, 2);
++  assert.match(await send("/job " + revokeJob), /未授权/);
++  await call(home, ["channel", "workspace-enable", "qq"], fixtureEnv);
++  assert.match(await send("/job " + report), /没有找到/);
++  config.qq.projects.demo.tasks.test.argv[1] = "4";
++  await writeFile(filename, JSON.stringify(config));
++  assert.match(await send("/projects"), /未授权/);
++  await call(home, ["channel", "workspace-enable", "qq"], fixtureEnv);
++  assert.match(await send("/recall"), /保留此记忆/);
++  await call(home, ["channel", "unbind", "qq"], fixtureEnv);
++  await pair();
++  assert.match(await send("/projects"), /未授权/);
++  assert.deepEqual(executed.filter((v) => v.argv[0].endsWith("sleep")), [
++    { project: root, argv: ["/usr/bin/sleep", "3"] }, { project: root, argv: ["/usr/bin/sleep", "3"] },
++  ]);
++});
++
++test("策略拒绝宽权限、符号链接与宿主根；沙箱 argv 与 socket 过滤器固定", async (t) => {
++  const home = await scratch(t);
++  const root = await realpath(await scratch(t));
++  const dir = path.join(home, "cli-private");
++  const file = path.join(dir, "workspaces.json");
++  await mkdir(dir, { mode: 0o700 });
++  const entry = (folder, argv = ["/usr/bin/true"]) => ({ qq: { projects: { demo: { root: folder, tasks: { test: { argv } } } } } });
++  await writeFile(file, JSON.stringify(entry("/")), { mode: 0o600 });
++  assert.throws(() => readWorkspace(home, "qq"));
++  await writeFile(file, JSON.stringify(entry(root, ["/usr/bin/../foo"])));
++  assert.throws(() => readWorkspace(home, "qq"));
++  await symlink(root, path.join(home, "alias"));
++  await writeFile(file, JSON.stringify(entry(path.join(home, "alias"))));
++  assert.throws(() => readWorkspace(home, "qq"), /符号链接/);
++  await writeFile(file, JSON.stringify(entry(root)));
++  await chmod(file, 0o644);
++  assert.throws(() => readWorkspace(home, "qq"), /0600/);
++  await chmod(file, 0o600);
++  const p = readWorkspace(home, "qq").policy.projects.demo;
++  const args = sandboxArgs(p, p.tasks.test);
++  for (const flag of ["--unshare-all", "--unshare-user", "--disable-userns", "--clearenv", "--seccomp", "--die-with-parent"]) assert.ok(args.includes(flag));
++  assert.deepEqual(args.slice(args.indexOf("/workspace") - 2, args.indexOf("/workspace") + 1), ["--ro-bind", root, "/workspace"]);
++  assert.deepEqual(args.slice(-2), ["--", "/usr/bin/true"]);
++  for (const [arch, socket, connect] of [["x64", 41, 42], ["arm64", 198, 203]]) {
++    const filter = socketFilter(arch);
++    assert.equal(filter.readUInt32LE(5 * 8 + 4), socket);
++    assert.equal(filter.readUInt32LE(6 * 8 + 4), connect);
++    assert.equal(filter.readUInt32LE(7 * 8 + 4), 425);
++  }
++  assert.throws(() => socketFilter("ia32"));
++});

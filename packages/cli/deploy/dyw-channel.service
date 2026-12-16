@@ -27,6 +27,9 @@ ProtectKernelModules=yes
 ProtectControlGroups=yes
 CapabilityBoundingSet=
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+# 限定整个服务（包括可选的远程工作区），按机器情况调整。
+TasksMax=128
+MemoryMax=2G
 
 [Install]
 WantedBy=multi-user.target

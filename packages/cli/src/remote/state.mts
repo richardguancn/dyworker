@@ -12,7 +12,7 @@ export type DirectText = {
   channel: Channel; userId: string; chatId: string; chatType: string;
   text: string; messageId: string; sentAt: number; media?: unknown;
 };
-export type Reply = { peer: string; session?: string; text?: string; question?: string; confirming?: boolean };
+export type Reply = { peer: string; session?: string; text?: string; question?: string; workspace?: string; confirming?: boolean };
 
 export function fingerprint(...parts: string[]) {
   return createHash("sha256").update(JSON.stringify(parts)).digest("hex");
@@ -61,6 +61,9 @@ export function openDirectStore(home: string, now = Date.now) {
     CREATE TABLE IF NOT EXISTS pairs(
       channel TEXT PRIMARY KEY, bot TEXT NOT NULL, challenge TEXT, receipt TEXT,
       peer TEXT, expires INTEGER, bound TEXT, since INTEGER
+    );
+    CREATE TABLE IF NOT EXISTS workspace_grants(
+      channel TEXT PRIMARY KEY, binding TEXT NOT NULL, digest TEXT NOT NULL, epoch TEXT NOT NULL
     );
     CREATE TABLE IF NOT EXISTS notes(
       id INTEGER PRIMARY KEY AUTOINCREMENT, owner TEXT NOT NULL, content TEXT NOT NULL
@@ -113,6 +116,21 @@ export function openDirectStore(home: string, now = Date.now) {
   return {
     close() { db.close(); },
     matches,
+    workspaceGrant(channel: Channel, bot: string) {
+      const grant = db.prepare("SELECT g.digest, g.epoch FROM workspace_grants g JOIN pairs p ON p.channel=g.channel AND p.bound=g.binding WHERE g.channel=? AND p.bot=?").get(channel, bot);
+      return grant ? { digest: String(grant.digest), epoch: String(grant.epoch) } : null;
+    },
+    enableWorkspace(channel: Channel, bot: string, digest: string) {
+      return write(() => {
+        const record = get(channel);
+        if (!record?.bound || record.bot !== bot) throw new Error("请先绑定并确认此渠道。");
+        db.prepare("INSERT OR REPLACE INTO workspace_grants(channel,binding,digest,epoch) VALUES(?,?,?,?)")
+          .run(channel, record.bound, digest, nonce());
+      });
+    },
+    disableWorkspace(channel: Channel) {
+      db.prepare("DELETE FROM workspace_grants WHERE channel=?").run(channel);
+    },
     status(channel: Channel, bot: string) {
       const record = get(channel);
       if (!record) return "unbound";
@@ -139,6 +157,7 @@ export function openDirectStore(home: string, now = Date.now) {
     unbind(channel: Channel) {
       write(() => {
         db.prepare("DELETE FROM notes WHERE owner=(SELECT bound FROM pairs WHERE channel=?)").run(channel);
+        db.prepare("DELETE FROM workspace_grants WHERE channel=?").run(channel);
         db.prepare("DELETE FROM pairs WHERE channel=?").run(channel);
       });
     },
@@ -177,6 +196,7 @@ export function openDirectStore(home: string, now = Date.now) {
           if (secretLike.test(question)) return { peer, session, text: "请移除敏感信息再提问。" };
           return { peer, session, question };
         }
+        if (/^\/(?:projects|tasks|run|job|cancel)(?:\s|$)/.test(text)) return { peer, session, workspace: text };
         return { peer, session, text: notes(session, text) };
       });
     },

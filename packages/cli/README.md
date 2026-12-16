@@ -120,6 +120,36 @@ dyw channel run                  # 仅出站连接，无 HTTP 监听；前台用
 
 如需问答，须由管理员在服务环境单独设置 `DYWORKER_CHANNEL_CHAT=1`、`DYWORKER_CHANNEL_CHAT_URL`（可信的 HTTPS OpenAI 兼容完整 chat/completions 地址）、`DYWORKER_CHANNEL_MODEL`、`DYWORKER_CHANNEL_API_KEY`。只把 `/ask` 后的文本发往指定模型，可能有费用。模型返回的工具请求不会执行；不解析 `@路径`、下载附件、代批、运行 Shell、MCP 或电脑操作。即使本地设置了 full-access 也不会放宽聊天权限。每个私聊每分钟最多处理 30 条消息，其中问答最多 5 条。超过 5 分钟、身份不完整、重复或超限的消息将被忽略，请保持服务器时钟同步。
 
+### 可选：远程工作区（发任务，不开放远程 Shell）
+
+现有绑定可继续使用。开启工作区需要**在服务账号的本机终端**授予当前绑定权限。未开通、换绑或修改策略后，不接受远程任务。Linux x86-64 / ARM64 任务需要非 root 服务账号和系统 `/usr/bin/bwrap`（[bubblewrap](https://github.com/containers/bubblewrap)，需支持用户命名空间、`--disable-userns` 和 `--seccomp`）；沙箱启动失败不会降级到宿主机执行。其他平台可单独使用模型复用，不运行项目任务。
+
+先由管理员准备专用的项目副本或已脱敏的日志目录，推荐放在 `/srv`。目录及其父级不应由第三方改写，不要放凭据、生产数据、宿主机挂载或个人文件；远程任务能读该目录内的全部文件，而不是只读示例中写到的文件。脚本和测试依赖从可信来源预置，不在任务中联网安装。把下面示例保存到实际 `DYWORKER_HOME` 的 `cli-private/workspaces.json`（目录 0700、文件 0600、属主为运行 CLI 的账号）。替换示例目录和任务为你实际要授权的内容。
+
+```json
+{
+  "qq": {
+    "modelProfile": "@default",
+    "projects": {
+      "demo": {
+        "root": "/srv/dyworker-workspaces/demo",
+        "tasks": {
+          "test": { "argv": ["/usr/bin/node", "--test", "tests/smoke.test.mjs"], "timeoutSeconds": 120 },
+          "logs": { "argv": ["/usr/bin/tail", "-n", "8", "public.log"], "timeoutSeconds": 10, "shareOutput": true },
+          "report": { "argv": ["/usr/bin/node", "scripts/public-report.mjs"], "timeoutSeconds": 30, "shareOutput": true }
+        }
+      }
+    }
+  }
+}
+```
+
+- 在本机执行 `dyw channel workspace-enable qq`。之后在 QQ 发 `/projects`、`/tasks demo`、`/run demo test`，用返回的编号发 `/job 编号` 或 `/cancel 编号`。飞书和微信可使用各自独立的同格式策略。只支持固定任务，聊天不能追加命令、参数、文件路径或批准请求。
+- 项目在沙箱内只读映射到 `/workspace`，可写临时目录为 `/tmp`，没有服务端环境变量和网络。测试如要写缓存，应指定到 `/tmp`。每个绑定同时 1 个任务，服务全局同时 2 个；默认 120 秒，上限 600 秒。编号和结果只保留在当前服务进程内，重启后不自动重跑。
+- 默认只回传状态，不回传任何命令输出。只有任务设置 `shareOutput: true` 才把最多 1050 字的标准输出发给绑定私聊。**不会自动脱敏**，只给确定可发到第三方聊天平台的日志或报告任务开启；错误输出不会回传。用 `journalctl -u dyw-channel` 可看本地派发、结束、撤销记录。
+- `modelProfile: "@default"` 复用同一账号用 `dyw auth login` 保存的默认模型，也可写明确的配置名；不重新填写密钥。只支持保存了模型、密钥及可信 HTTPS Chat Completions 端点的 CLI 凭据；不会读桌面模型、会话或历史，也不会把工作区数据发给模型。只复用模型时用 `"projects": {}`；只派任务可去掉 `modelProfile`。未授权复用时，旧版单独配置的 `/ask` 行为不变。
+- `dyw channel workspace-disable qq` 撤销工作区权限和本次 CLI 模型复用，保留 QQ 绑定和记忆；运行中任务发现撤销后终止。修改策略后须在本机重新执行 `workspace-enable`；不要把生产访问、删除、部署或任意 Shell 注入模板。
+
 ## Linux 常驻部署
 
 推荐使用独立的非 root 服务用户，只运行 [dyw-channel.service](deploy/dyw-channel.service)，机器上预先为该用户提供 PATH 可见的 Node.js ≥ 22.18 和 `dyw`。服务设置了 ProtectHome，不能依赖个人目录下的 nvm。以下命令由管理员在已经安装软件包的机器上执行，**不是安装 CLI 时自动执行**。复制模板时从包目录运行：
