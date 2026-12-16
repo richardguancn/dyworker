@@ -646,6 +646,8 @@
   "identity.governmentDesc": "Verarbeitet und exportiert nach offiziellen Dokumentstandards.",
   "usage.clearRecords": "Verlauf leeren",
   "skills.skillhubDesc": "Dienst zur Suche und Installation von Fähigkeiten",
+  "hooks.verifiedStep": "Änderungen prüfen (experimentell)",
+  "hooks.verifiedStepHint": "Nur für das offizielle DeepSeek Flash 1214. Das Modell kann Steuerelemente nach Klicks oder Eingaben prüfen. Keine neuen Freigaben oder automatischen Wiederholungen. Ab der nächsten Aufgabe.",
   "hooks.standingRules": "Immer erlaubt (Bestätigung für häufige Aktionen überspringen)",
   "hooks.actionAllow": "Erlauben",
   "hooks.actionBlock": "Blockieren",

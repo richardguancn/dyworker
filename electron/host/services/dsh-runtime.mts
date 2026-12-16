@@ -1,3 +1,4 @@
+import { isComputerUseTool } from '../../computer-use.mts';
 import { workspaceFileGuidance } from '../../active-permissions.mts';
 import { Service } from '@deepseek-ai/cordis';
 import { OfficialDshSession } from '../dsh-runtime/full-session.mts';
@@ -278,6 +279,8 @@ export class DshRuntimeService extends Service {
         return `记忆已保存，编号：${record.id}`;
       }
       if (typeof options.onExtraTool !== 'function') throw new Error('当前任务没有可用的应用工具入口');
+      // 保留 DSH 单次工具的取消信号，不能让排队中的本机动作在用户中止后继续。
+      if (isComputerUseTool(name)) return options.onExtraTool(name, args, { signal: execution.signal });
       return options.onExtraTool(name, args);
     };
     runtime.options.onQuestion = (questions: any[], requestSignal: AbortSignal) => answerDshQuestions(questions,

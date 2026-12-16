@@ -648,6 +648,8 @@
   "identity.governmentDesc": "Formats and exports documents following official standard standards.",
   "usage.clearRecords": "Clear History",
   "skills.skillhubDesc": "Skill search and installation service for community users",
+  "hooks.verifiedStep": "Verify control changes (experimental)",
+  "hooks.verifiedStepHint": "Official DeepSeek Flash 1214 only. The model can check a control after a click or field edit. No approval changes or automatic retries. Applies to the next task.",
   "hooks.standingRules": "Always Allowed (Skip confirmation for frequent actions)",
   "hooks.actionAllow": "Allow",
   "hooks.actionBlock": "Block",

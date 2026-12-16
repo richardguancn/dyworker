@@ -437,6 +437,17 @@ export function HooksPanel({ value, onSave }: {
   const [cdpConfirmOpen, setCdpConfirmOpen] = useState(false);
   const [savingCdp, setSavingCdp] = useState(false);
   const cdpEnabled = Boolean(value.fullCdpAccess);
+  const [savingStep, setSavingStep] = useState(false);
+  const stepEnabled = value.verifiedDesktopSteps === true;
+  const toggleStep = async () => {
+    if (savingStep) return;
+    setSavingStep(true);
+    try {
+      await onSave({ ...value, verifiedDesktopSteps: !stepEnabled });
+    } finally {
+      setSavingStep(false);
+    }
+  };
 
   useEffect(() => {
     if (window.dyworker?.listHooks) void window.dyworker.listHooks().then(setData);
@@ -475,7 +486,7 @@ export function HooksPanel({ value, onSave }: {
             aria-checked={cdpEnabled}
             aria-label={t("cdpAccess.title", "完整 CDP 访问权限")}
             className={`cdp-switch${cdpEnabled ? " on" : ""}`}
-            disabled={savingCdp}
+            disabled={savingCdp || savingStep}
             onClick={() => void toggleFullCdp()}
           >
             <span className="cdp-switch-thumb" aria-hidden="true" />
@@ -491,6 +502,23 @@ export function HooksPanel({ value, onSave }: {
           onConfirm={() => onSave({ ...value, fullCdpAccess: true }, t("cdpAccess.enabledNotice", "已开启完整 CDP 访问权限"))}
         />
       )}
+      <div className="dialog-section-title">Computer Use</div>
+      <div className="cdp-access-card">
+        <div className="cdp-access-header">
+          <div className="cdp-access-title-group">
+            <strong id="verified-step-label">{t("hooks.verifiedStep", "操作后核对控件（试验）")}</strong>
+          </div>
+          <button type="button" role="switch" aria-checked={stepEnabled}
+            aria-labelledby="verified-step-label" aria-describedby="verified-step-hint"
+            className={`cdp-switch${stepEnabled ? " on" : ""}`} disabled={savingCdp || savingStep}
+            onClick={() => void toggleStep()}>
+            <span className="cdp-switch-thumb" aria-hidden="true" />
+          </button>
+        </div>
+        <p className="cdp-access-desc" id="verified-step-hint">
+          {t("hooks.verifiedStepHint", "仅官方 DeepSeek Flash 1214。模型可在单击或填写字段后自动读回控件状态，不改变审批，不自动重试。下次任务生效。")}
+        </p>
+      </div>
       <div className="dialog-section-title">{t("hooks.standingRules", "免问授权（常用操作不再重复提示）")}</div>
       {rules.length ? rules.map((rule) => (
         <div className="hook-rule-row" key={rule.id}>

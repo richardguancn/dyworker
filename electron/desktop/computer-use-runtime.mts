@@ -6,6 +6,7 @@ import { COMPUTER_USE_TOOL_PREFIX, computerUseAction, computerUseKeyReceipt } fr
 import { McpClient } from "../mcp.mts";
 import { notepadApp, notepadReplace, planNotepadReplace, replaceNotepadText } from "./notepad-replace.mts";
 import { desktopDiff, validateDesktopWait } from "./observation-tools.mts";
+import { prepareVerifiedStep, readBackStep, stepReceipt, stillPending, verifiedStepCapable } from "./verified-step.mts";
 import { validateDesktopClick } from "./click-parameters.mts";
 import { isNavigationClick, macControlEvidence, macObservationText, navigationObservation } from "./macos-observation.mts";
 import { createLinuxOcclusionChecker, verifyLinuxTargetRegion, type OcclusionVerdict } from "./linux-screen-check.mts";
@@ -100,7 +101,7 @@ function modelTool(tool, platform: string) {
   const schema = tool.inputSchema || {};
   const { $schema, ...input } = schema;
   const {
-    window_placement, click_method, key_method, ...nativeProperties
+    window_placement, click_method, key_method, verify_after, ...nativeProperties
   } = input.properties || {};
   if (platform === "linux" && (tool.name === "get_app_state" || tool.name === sharedObservation)) {
     delete nativeProperties.include_screenshot;
@@ -176,7 +177,7 @@ export function createComputerUseRuntime(
   const isScreenLocked = typeof deps.isScreenLocked === "function" ? deps.isScreenLocked : () => false;
   type Run = {
     client: McpClient, connected: Promise<void>, closed: boolean,
-    observation?: { id: string, args: Record<string, any>, controlsOnly: boolean, browserWindow?: string,
+    observation?: { id: string, args: Record<string, any>, controlsOnly: boolean, restricted?: boolean, browserWindow?: string,
       result: Pick<Awaited<ReturnType<McpClient["callTool"]>>, "text" | "images">,
       filled?: { snapshot: Awaited<ReturnType<typeof readBrowserForm>>, labels: string[] } },
     observedBrowsers: Set<string>,
@@ -268,8 +269,8 @@ export function createComputerUseRuntime(
   }
 
   async function call(fullName: string, args: Record<string, any> = {}, {
-    sessionId = "", runId = "", signal, review = false, reviewAction, interfaceImagesSupported = true,
-  }: { sessionId?: string, runId?: string, signal?: AbortSignal, review?: boolean, reviewAction?: ReviewedAction, interfaceImagesSupported?: boolean } = {}) {
+    sessionId = "", runId = "", signal, review = false, reviewAction, interfaceImagesSupported = true, verifiedSteps = false,
+  }: { sessionId?: string, runId?: string, signal?: AbortSignal, review?: boolean, reviewAction?: ReviewedAction, interfaceImagesSupported?: boolean, verifiedSteps?: boolean } = {}) {
     const name = computerUseAction(fullName);
     const visionEnabled = interfaceImagesSupported !== false;
     if (!server || disposed) return failure("当前系统没有可用的本机应用操作程序。");
@@ -277,6 +278,11 @@ export function createComputerUseRuntime(
     const available = await definitions();
     const toolDefinition = available.find(tool => tool.function.name === fullName)?.function;
     if (!toolDefinition) return failure("当前平台未提供这项本机操作。");
+    const candidate = review && reviewAction ? reviewAction : { name, args };
+    const verify = Object.hasOwn(candidate.args, "verify_after");
+    if (verify && (!verifiedSteps || !verifiedStepCapable(available, candidate.name))) {
+      return preflightFailure("当前模型、开关或控件操作不支持 verify_after，未执行。");
+    }
     if (signal?.aborted || disposed) return failure("任务已停止。");
     if (name === sharedObservation && !visionEnabled) {
       return failure("当前模型不支持识别界面图片，无法使用共享桌面截图；请改用带控件树的应用操作或切换支持视觉的模型。");
@@ -314,11 +320,11 @@ export function createComputerUseRuntime(
       if (current.closed || signal?.aborted || disposed) return failure("任务已停止。");
       await current.connected;
       if (current.closed || signal?.aborted || disposed) return failure("任务已停止。");
-      const invoke = (tool: string, input: object) => {
+      const invoke = (tool: string, input: object, requestTimeoutMs?: number) => {
         signal?.throwIfAborted();
         if (current.closed) throw new Error("任务已停止。");
         if (disposed || isScreenLocked()) throw new Error("桌面已锁定或任务已停止。");
-        return current.client.callTool(tool, input, { signal });
+        return current.client.callTool(tool, input, { signal, requestTimeoutMs });
       };
       const format = (result: Awaited<ReturnType<McpClient["callTool"]>>) =>
         ({ ok: !result.isError, result: result.text, images: result.images });
@@ -333,6 +339,13 @@ export function createComputerUseRuntime(
       }
 
       const previous = current.observation;
+      const plan = verify && previous && previous.id === args.observation_id && previous.args.app === app
+        && !previous.restricted && !previous.controlsOnly && !previous.filled && !previous.browserWindow
+        && previous.args.include_ax !== false && !hasBrowserPage(previous.result.text)
+        ? prepareVerifiedStep(candidate.name, candidate.args, formatObservationForModel(previous.result.text), server.platform) : undefined;
+      if (verify && !plan) {
+        return preflightFailure("verify_after 需要普通完整控件观察、匹配的目标描述及尚未满足的精确条件；不支持网页、共享桌面或坐标操作。未执行。");
+      }
       const browserFormAvailable = isMac && available.some(tool => tool.function.name === COMPUTER_USE_TOOL_PREFIX + browserFillForm);
       const formArgs = (input: Record<string, any>) => ({
         ...input, app, include_ax: true, include_screenshot: false, text_limit: "max",
@@ -484,7 +497,7 @@ export function createComputerUseRuntime(
           return preflightFailure(browserInputUnverified);
         }
         const matches = evidence ? macControlEvidence(fresh.text, reviewAction!) === evidence : fresh.text === previous.result.text;
-        if (!matches) return preflightFailure("目标窗口或控件已发生变化，请重新观察。");
+        if (!matches || (plan && !stillPending(plan, formatObservationForModel(fresh.text)))) return preflightFailure("目标窗口或控件已发生变化，请重新观察。");
         if (reviewPoints) {
           const coordError = await verifyCoordinateState(fresh, reviewPoints);
           if (coordError) return preflightFailure(coordError);
@@ -567,7 +580,7 @@ export function createComputerUseRuntime(
         const id = randomUUID();
         if (formOnly && !summary) {
           const visibleFallback = formatObservationForModel(result.text, { hasImages: false });
-          current.observation = { id, args: observationArgs, controlsOnly: false, browserWindow: undefined, result };
+          current.observation = { id, args: observationArgs, controlsOnly: false, restricted: true, browserWindow: undefined, result };
           if (hasBrowserPage(result.text)) current.observedBrowsers.add(app);
           return {
             ...format(result),
@@ -578,7 +591,8 @@ export function createComputerUseRuntime(
         }
         const browserWindow = form ? form.form?.windowKey : browserFormAvailable && !controlsOnly
           ? await browserFormWindow(app, result.text, invoke) : undefined;
-        current.observation = { id, args: observationArgs, controlsOnly, browserWindow, result };
+        current.observation = { id, args: observationArgs, controlsOnly, browserWindow, result,
+          restricted: name === sharedObservation || formOnly || args.changes_only === true };
         const hasImages = visionEnabled && !controlsOnly && !formOnly && result.images.length > 0;
         const bareLinux = server.platform === "linux" && name === "get_app_state" && isBareLinuxWindow(result.text);
         const visible = summary || (controlsOnly
@@ -666,7 +680,7 @@ export function createComputerUseRuntime(
         return failure(browserInputUnverified);
       }
       const matches = evidence ? macControlEvidence(fresh.text, action) === evidence : fresh.text === previous.result.text;
-      if (!matches) {
+      if (!matches || (plan && !stillPending(plan, formatObservationForModel(fresh.text)))) {
         return failure("窗口或控件已发生变化。请重新读取界面，再选择操作目标。");
       }
       if (coordinate) {
@@ -676,13 +690,34 @@ export function createComputerUseRuntime(
       if (evidence && name === "click" && macObservationText(fresh.text) !== macObservationText(previous.result.text)) {
         nativeArgs.click_method = "accessibility";
       }
+      // 显式指定无障碍单击，避免原生 auto 方法选择其他输入路径。取消必须在派发前截止。
+      if (plan) {
+        if (name === "click") nativeArgs.click_method = "accessibility";
+        if (current.closed || signal?.aborted || disposed || isScreenLocked()) return preflightFailure("任务已停止或屏幕已锁定，未执行。");
+      }
       const isStatefulKeyMouse = name === "drag" || name === "press_key" || name === "type_text";
       if (isStatefulKeyMouse) current.activeInputOp = true;
       let result;
       try {
         result = await invoke(name, nativeArgs);
+      } catch (error) {
+        if (plan) {
+          // 动作超时时不复用状态未知的连接，已排队操作也必须停止。
+          await closeRun(current).catch(() => {});
+          if (runs.get(key) === current) runs.delete(key);
+          return stepReceipt("dispatch_unknown");
+        }
+        throw error;
       } finally {
         if (isStatefulKeyMouse) current.activeInputOp = false;
+      }
+      if (plan) {
+        if (result.isError) return stepReceipt("dispatch_unknown");
+        const read = async (remaining: number) => {
+          const after = await invoke("get_app_state", { ...previous.args, include_screenshot: false }, remaining);
+          return { text: formatObservationForModel(after.text), isError: after.isError || hasBrowserPage(after.text) };
+        };
+        return readBackStep(plan, read, () => current.closed || disposed || signal?.aborted || isScreenLocked(), signal);
       }
       if (isMac && result.isError && /^set_value could not verify/.test(result.text)) {
         return failure(`${result.text} 请先复读。正文没有变化时，优先使用应用自带的「查找/替换」或其他适用的编辑入口；不要重复同一次写入。`);

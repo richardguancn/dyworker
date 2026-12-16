@@ -646,6 +646,8 @@
   "identity.governmentDesc": "公用文の標準規格に従って作成および出力します。",
   "usage.clearRecords": "履歴を消去",
   "skills.skillhubDesc": "コミュニティ向けのスキル検索およびインストールサービス",
+  "hooks.verifiedStep": "操作後に状態を確認（試験機能）",
+  "hooks.verifiedStepHint": "公式の DeepSeek Flash 1214 のみ。クリックや入力後にモデルがコントロールの状態を確認できます。承認設定は変わらず、自動再試行は行いません。次のタスクから有効です。",
   "hooks.standingRules": "常時許可（よく使う操作の確認を省略）",
   "hooks.actionAllow": "許可",
   "hooks.actionBlock": "ブロック",

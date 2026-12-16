@@ -60,6 +60,7 @@ export const defaultSettings: ProviderSettings = {
   },
   pluginCustomizations: {},
   fullCdpAccess: false,
+  verifiedDesktopSteps: false,
   approvalMode: "reviewer",
   preventSleep: "tasks",
   updateUrl: "https://github.com/richardguancn/dyworker",

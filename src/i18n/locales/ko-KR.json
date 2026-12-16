@@ -646,6 +646,8 @@
   "identity.governmentDesc": "표준 공문서 규격에 맞게 처리 및 내보내기를 수행합니다.",
   "usage.clearRecords": "기록 삭제",
   "skills.skillhubDesc": "사용자를 위한 스킬 검색 및 설치 서비스",
+  "hooks.verifiedStep": "작업 후 컨트롤 확인(실험용)",
+  "hooks.verifiedStepHint": "공식 DeepSeek Flash 1214 전용입니다. 모델이 클릭 또는 입력 후 컨트롤 상태를 확인할 수 있습니다. 승인 설정 변경이나 자동 재시도 없이 다음 작업부터 적용됩니다.",
   "hooks.standingRules": "자동 승인 (자주 사용하는 작업 확인 생략)",
   "hooks.actionAllow": "허용",
   "hooks.actionBlock": "차단",
