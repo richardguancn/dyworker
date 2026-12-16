@@ -1,7 +1,8 @@
 // 从桌面入口拆出的工具服务器连接与调用。
 import { COMPUTER_USE_SERVER_ID,discoverComputerUseServer,isComputerUseTool } from "../computer-use.mts";
 import { useVerifiedSteps, withVerifiedSteps } from "./verified-step.mts";
-import { createComputerUseRuntime } from "./computer-use-runtime.mts";
+import { preferSemanticObservation } from "../deepseek-flash.ts";
+import { createComputerUseRuntime, withSemanticObservation } from "./computer-use-runtime.mts";
 import { createLinuxOcclusionChecker } from "./linux-screen-check.mts";
 import { resolveMcpServer } from "../mcp-config.mts";
 import { HttpMcpClient } from "../mcp-http.mts";
@@ -106,7 +107,8 @@ function sanitizeMcpInputSchema(schema) {
 }
 
 async function mcpExtraTools(settings) {
-  const extra = withVerifiedSteps(await computerUse.definitions(), useVerifiedSteps(settings));
+  const extra = withSemanticObservation(
+    withVerifiedSteps(await computerUse.definitions(), useVerifiedSteps(settings)), preferSemanticObservation(settings));
   for (const server of mcpServersOf(settings)) {
     try {
       const client = await getMcpClient(server);
@@ -132,7 +134,9 @@ async function mcpExtraTools(settings) {
 }
 
 async function callMcpTool(settings, fullName, args, context = {} as any) {
-  if (isComputerUseTool(fullName)) return computerUse.call(fullName, args, { ...context, verifiedSteps: useVerifiedSteps(settings) });
+  if (isComputerUseTool(fullName)) return computerUse.call(fullName, args, {
+    ...context, verifiedSteps: useVerifiedSteps(settings), semanticObservation: preferSemanticObservation(settings),
+  });
   const { signal } = context;
   const rest = fullName.slice(5);
   for (const server of mcpServersOf(settings)) {

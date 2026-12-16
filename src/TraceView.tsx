@@ -32,7 +32,7 @@ import {
 } from "./traceModel";
 
 // 选中态用全局唯一键（runId#seq）：跨 run 时 seq 会重置，只用 seq 会同时点亮好几条记录
-type Selection = { kind: "input" | "request" | "tool"; key: string; seq: number } | null;
+type Selection = { kind: "input" | "request" | "tool" | "marker"; key: string; seq: number } | null;
 
 const h = React.createElement;
 
@@ -356,6 +356,28 @@ function Row({
   );
 }
 
+function MarkerRow({ marker, selection, onSelect }: {
+  marker: TraceMarker;
+  selection: Selection;
+  onSelect: (next: Selection) => void;
+}) {
+  const failed = marker.status === "error";
+  const badge = marker.kind === "session-end" ? (failed ? "任务失败" : BADGE.end)
+    : marker.kind === "compaction" ? BADGE.compaction
+      : marker.kind === "plan-update" ? BADGE.plan : marker.kind === "file-change" ? BADGE.file : BADGE.system;
+  return h(Row, {
+    rowKey: `marker-${marker.key}`,
+    badge,
+    kind: "marker",
+    text: oneLine(marker.reason || marker.detail || marker.title, 160),
+    time: marker.time ? new Date(Date.parse(marker.time)).toLocaleTimeString("zh-CN", { hour12: false }) : "",
+    error: failed,
+    active: selection?.kind === "marker" && selection.key === marker.key,
+    hint: `${badge} · 查看详情`,
+    onClick: () => onSelect({ kind: "marker", key: marker.key, seq: marker.seq }),
+  });
+}
+
 function TurnSection({
   turn,
   markers,
@@ -379,8 +401,8 @@ function TurnSection({
 
   const requestRows = turn.steps.flatMap((step) =>
     step.requests.map((request) => {
-      const assistantText = oneLine(request.reply || request.reasoning || (request.tools.length ? "（仅工具调用）" : ""));
-      const assistantHit = matches(needle, request.reply, request.reasoning, request.model, request.prompt, `第 ${turn.turn} 轮`, `第 ${step.step + 1} 步`);
+      const assistantText = oneLine(request.failure || request.reply || request.reasoning || (request.tools.length ? "（仅工具调用）" : ""));
+      const assistantHit = matches(needle, request.failure, request.reply, request.reasoning, request.model, request.prompt, `第 ${turn.turn} 轮`, `第 ${step.step + 1} 步`);
       const toolRows = request.tools
         .filter((call) => matches(needle, call.name, call.args, call.result))
         .map((call) =>
@@ -411,6 +433,7 @@ function TurnSection({
           kind: "assistant",
           text: assistantText,
           time: request.durationMs === null ? "" : formatDuration(request.durationMs),
+          error: request.status === "failed",
           active: isCurrent("request", request.key),
           hint: `请求 #${request.seq} · ${request.model || "模型未知"} · ${formatDuration(request.durationMs)} · 输出 ${request.completionTokens === null ? "—" : `${formatTokens(request.completionTokens)} tok`}`,
           onClick: () => onSelect({ kind: "request", key: request.key, seq: request.seq }),
@@ -433,20 +456,8 @@ function TurnSection({
 
   const inputHit = matches(needle, turn.prompt, `第 ${turn.turn} 轮`);
   const markerRows = markers
-    .filter((marker) => matches(needle, marker.title, marker.detail))
-    .map((marker) =>
-      h(Row, {
-        key: `m-${marker.kind}-${marker.seq}`,
-        rowKey: `marker-${marker.kind}-${marker.seq}`,
-        badge: marker.kind === "compaction" ? BADGE.compaction : marker.kind === "plan-update" ? BADGE.plan : marker.kind === "session-end" ? BADGE.end : BADGE.file,
-        kind: "marker",
-        text: oneLine(marker.detail || marker.title, 160),
-        time: marker.time ? new Date(Date.parse(marker.time)).toLocaleTimeString("zh-CN", { hour12: false }) : "",
-        active: false,
-        hint: marker.title,
-        onClick: () => onSelect(null),
-      }),
-    );
+    .filter((marker) => matches(needle, marker.title, marker.reason, marker.detail))
+    .map((marker) => h(MarkerRow, { key: marker.key, marker, selection, onSelect }));
 
   const rows = [
     ...(turn.prompt && inputHit
@@ -556,12 +567,12 @@ function Inspector({ model, selection, onClose }: { model: any; selection: Selec
     statusKind = request.status === "failed" ? "bad" : completed ? "ok" : "";
     tokens = request.completionTokens === null ? "—" : `${formatTokens(request.completionTokens)} tok`;
     thinking = request.reasoning;
-    preview = request.reply || request.reasoning || "（仅工具调用）";
+    preview = request.failure || request.reply || request.reasoning || (request.tools.length ? "（仅工具调用）" : "未收到模型响应");
     raw = [request.raw.request?.content, request.raw.response?.content, request.raw.usage?.content].filter(Boolean).join("\n\n");
     timing.push({ label: "开始时间", value: request.time ? formatClock(request.time) : "不可用" });
     timing.push({
       label: "总时长",
-      value: request.durationMs === null ? (completed ? "未记录" : "等待中") : formatTiming(request.durationMs),
+      value: request.durationMs === null ? (request.status === "running" ? "等待中" : "未记录") : formatTiming(request.durationMs),
     });
     // 首 token 延迟 / 生成 / 吞吐量：缺哪一段就说清缺什么，不编数（官方那几句兜底文案）
     timing.push({
@@ -573,7 +584,7 @@ function Inspector({ model, selection, onClose }: { model: any; selection: Selec
       value: tokenAt === null
         ? "首 token 时间不可用"
         : request.generationMs === null
-          ? (completed ? "未记录" : "等待中")
+          ? (request.status === "running" ? "等待中" : "未记录")
           : formatTiming(request.generationMs),
     });
     timing.push({
@@ -586,6 +597,18 @@ function Inspector({ model, selection, onClose }: { model: any; selection: Selec
             ? "时长过短"
             : `${request.throughput && Number.isFinite(request.throughput) ? request.throughput.toFixed(1) : "—"} tok/s`,
     });
+  } else if (selection.kind === "marker") {
+    const marker = model.markersByKey.get(selection.key) as TraceMarker | undefined;
+    if (!marker) return null;
+    badge = marker.kind === "session-end" ? BADGE.end : BADGE.system;
+    badgeKind = "marker";
+    title = marker.title;
+    source = marker.turn > 0 ? `第 ${marker.turn} 轮` : "会话轨迹";
+    status = ({ error: "失败", done: "已完成", completed: "已完成", cancelled: "已停止", paused: "已暂停", sleeping: "已挂起", unverified: "未验证" } as Record<string, string>)[marker.status] || marker.status || "未记录";
+    statusKind = marker.status === "error" ? "bad" : "";
+    preview = marker.reason || (marker.kind === "session-end" && marker.status ? "" : marker.detail);
+    try { raw = JSON.stringify(JSON.parse(marker.detail), null, 2); } catch { raw = marker.detail; }
+    timing.push({ label: "记录时间", value: formatClock(marker.time) });
   } else {
     const call = model.toolsByKey.get(selection.key) as TraceToolCall | undefined;
     if (!call) return null;
@@ -714,7 +737,7 @@ export function TraceView({
         }
       }
     }
-    return { requestsByKey, toolsByKey, turns: model.turns };
+    return { requestsByKey, toolsByKey, markersByKey: new Map(model.markers.map((marker) => [marker.key, marker])), turns: model.turns };
   }, [model]);
 
   const [query, setQuery] = React.useState("");
@@ -729,7 +752,7 @@ export function TraceView({
   const pick = (next: Selection) => {
     setSelection(next);
     if (!next) return;
-    const selector = `[data-row="${next.kind}-${next.key}"]`;
+    const selector = `[data-row="${CSS.escape(`${next.kind}-${next.key}`)}"]`;
     const target = scroller.current?.querySelector(selector);
     if (target && "scrollIntoView" in target) (target as HTMLElement).scrollIntoView({ block: "nearest", behavior: "smooth" });
   };
@@ -759,7 +782,7 @@ export function TraceView({
       h(
         "div",
         { className: "trv-trace-scroll", ref: scroller },
-        !model.turns.length
+        !model.turns.length && !model.sessionMarkers.length
           ? h("p", { className: "plugins-empty" }, sessionId ? "这个会话还没有轨迹记录（发起任务后就会出现）。" : "先选一个会话。")
           : h(
               "div",
@@ -780,19 +803,9 @@ export function TraceView({
                 ? h(
                     "div",
                     { className: "trv-trace-session-markers" },
-                    model.sessionMarkers.map((marker) =>
-                      h(Row, {
-                        key: `s-${marker.kind}-${marker.seq}`,
-                        rowKey: `session-${marker.kind}-${marker.seq}`,
-                        badge: marker.kind === "compaction" ? BADGE.compaction : marker.kind === "session-end" ? BADGE.end : BADGE.plan,
-                        kind: "marker",
-                        text: oneLine(marker.detail || marker.title, 160),
-                        time: marker.time ? new Date(Date.parse(marker.time)).toLocaleTimeString("zh-CN", { hour12: false }) : "",
-                        active: false,
-                        hint: marker.title,
-                        onClick: () => setSelection(null),
-                      }),
-                    ),
+                    model.sessionMarkers
+                      .filter((marker) => matches(query.trim().toLowerCase(), marker.title, marker.reason, marker.detail))
+                      .map((marker) => h(MarkerRow, { key: marker.key, marker, selection, onSelect: pick })),
                   )
                 : null,
             ),

@@ -68,6 +68,7 @@ export interface TraceRequest {
   /** 吞吐量 tok/s：输出 token / 生成时长 */
   throughput: number | null;
   status: TraceStatus;
+  failure: string;
   tools: TraceToolCall[];
   /** 原始事件，供"原文"页签 */
   raw: { request: TraceEvent | null; response: TraceEvent | null; usage: TraceEvent | null };
@@ -115,6 +116,9 @@ export interface TraceSpan {
 export type TraceMarkerKind = "compaction" | "session-end" | "plan-update" | "phase" | "file-change";
 
 export interface TraceMarker {
+  key: string;
+  status: string;
+  reason: string;
   seq: number;
   time: string;
   turn: number;
@@ -303,6 +307,7 @@ export function buildTraceModel(traces: TraceEvent[], options: { messages?: any[
   const firstTokens = new Map<string, string>();
   /** 每个轮次最近一次请求：工具调用属于"发起它的那次请求"，而工具事件自己的 step 往往更大 */
   const lastRequestByTurn = new Map<number, TraceRequest>();
+  const lastRequestByRunTurn = new Map<string, TraceRequest>();
 
   const stepOf = (turn: number, step: number): TraceStep => {
     const bucket = turns.get(turn) || { steps: new Map<number, TraceStep>() };
@@ -345,11 +350,13 @@ export function buildTraceModel(traces: TraceEvent[], options: { messages?: any[
         generationMs: null,
         throughput: null,
         status: "running",
+        failure: "",
         tools: [],
         raw: { request: event, response: null, usage: null },
       };
       requests.set(request.key, request);
       lastRequestByTurn.set(turn, request);
+      if (request.runId) lastRequestByRunTurn.set(`${request.runId}#${turn}`, request);
       stepOf(turn, step).requests.push(request);
       continue;
     }
@@ -435,13 +442,31 @@ export function buildTraceModel(traces: TraceEvent[], options: { messages?: any[
     }
 
     if (marker) {
+      const detail = String(event.content || "");
+      const outcome = marker === "session-end" ? parseJson(detail) : null;
+      const status = typeof outcome?.status === "string" ? outcome.status : "";
+      const reason = typeof outcome?.reason === "string" ? outcome.reason : "";
+      const runId = String(event.runId || "");
+      // 历史轨迹只记任务末尾的错误：仅把网络类失败配给同一次运行、同一轮尚未收到响应的最后请求。
+      if (runId && status === "error" && /fetch failed|ECONNRESET|ECONNREFUSED|ETIMEDOUT|ENOTFOUND|UND_ERR_|模型连接|模型服务.*(?:超时|中断)/i.test(reason)) {
+        const request = lastRequestByRunTurn.get(`${runId}#${turn}`);
+        if (request?.status === "running" && request.seq < Number(event.seq)) {
+          request.status = "failed";
+          request.failure = reason;
+          request.endedAt = String(event.time || "");
+          request.durationMs = diffMs(request.time, event.time);
+        }
+      }
       markers.push({
+        key: eventKey(event),
+        status,
+        reason,
         seq: Number(event.seq),
         time: String(event.time || ""),
         turn,
         kind: marker,
         title: String(event.title || event.kind),
-        detail: String(event.content || ""),
+        detail,
       });
       continue;
     }
@@ -658,6 +683,7 @@ export function traceMatches(turn: TraceTurn, keyword: string): boolean {
         request.model,
         request.endpoint,
         request.reply,
+        request.failure,
         ...request.tools.flatMap((call) => [call.name, call.args, call.result]),
       ]),
     ),

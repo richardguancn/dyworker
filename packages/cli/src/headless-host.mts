@@ -6,10 +6,12 @@ import { createBackgroundTasksManager } from "../../../electron/background-tasks
 import { sensitivePathGuardPlugin } from "../../../electron/host/plugins/sensitive-path-guard.mts";
 import { createExternalBrowserAgent } from "../../../electron/browser-cdp-external.mts";
 import { browserToolDefinitions } from "../../../electron/browser.mts";
+import { TaskBrowserRouter } from "../../../electron/desktop/task-browser-router.mts";
 import { FEISHU_DOC_TOOL_NAMES, handleFeishuDocTool } from "../../../electron/channels/feishu-docs.mts";
 import { COMPUTER_USE_SERVER_ID, isComputerUseTool } from "../../../electron/computer-use.mts";
 import { useVerifiedSteps, withVerifiedSteps } from "../../../electron/desktop/verified-step.mts";
-import { createComputerUseRuntime } from "../../../electron/desktop/computer-use-runtime.mts";
+import { createComputerUseRuntime, withSemanticObservation } from "../../../electron/desktop/computer-use-runtime.mts";
+import { preferSemanticObservation } from "../../../electron/deepseek-flash.ts";
 import { resolveMcpServer } from "../../../electron/mcp-config.mts";
 import { HttpMcpClient } from "../../../electron/mcp-http.mts";
 import { McpClient } from "../../../electron/mcp.mts";
@@ -298,11 +300,19 @@ export async function createHeadlessHost(options: HeadlessHostOptions): Promise<
         throw new Error("当前未启用外部浏览器 CDP（请添加 --browser-cdp 或在 cli-config.json 开启 browserCdp）");
       }
       if (!externalBrowser) {
-        externalBrowser = createExternalBrowserAgent({
-          ownerSessionId: sessionId,
-          runId,
-          workspacePath,
-          isFullCdpAccessEnabled: () => settings?.fullCdpAccess === true,
+        const isFullCdpAccessEnabled = () => settings?.fullCdpAccess === true;
+        externalBrowser = new TaskBrowserRouter({
+          visible: null,
+          createBackground: null,
+          ownerSessionId: currentRun.sessionId,
+          runId: currentRun.runId,
+          isFullCdpAccessEnabled,
+          createExternal: () => createExternalBrowserAgent({
+            ownerSessionId: currentRun.sessionId,
+            runId: currentRun.runId,
+            workspacePath,
+            isFullCdpAccessEnabled,
+          }),
         });
         externalBrowsers.add(externalBrowser);
       }
@@ -322,7 +332,11 @@ export async function createHeadlessHost(options: HeadlessHostOptions): Promise<
         });
       }
       if (String(name).startsWith("browser__")) {
-        return ensureBrowser().handle(name, args, { allowExternalPath: context.allowExternalPath });
+        const browser = ensureBrowser();
+        if (name !== "browser__connect" && browser.mode !== "external") {
+          return { ok: false, errorCode: "TARGET_UNAVAILABLE", result: "CLI 只支持已授权的外部浏览器，请先用 browser__connect 建立连接。" };
+        }
+        return browser.handle(name, args, { allowExternalPath: context.allowExternalPath, semanticObservation: preferSemanticObservation(settings) });
       }
       if (isComputerUseTool(name)) {
         if (!computerUseRuntime) {
@@ -339,6 +353,7 @@ export async function createHeadlessHost(options: HeadlessHostOptions): Promise<
           review: context.review === true, reviewAction: context.reviewAction,
           interfaceImagesSupported: context.interfaceImagesSupported,
           verifiedSteps: useVerifiedSteps(settings, env),
+          semanticObservation: preferSemanticObservation(settings),
         });
       }
       if (ctx.tools.owns(name)) {
@@ -409,7 +424,7 @@ export async function createHeadlessHost(options: HeadlessHostOptions): Promise<
       hasPendingWakeForSession: (sessionId: string) => ctx.scheduler.hasPendingForSession(sessionId),
       registerWake: (wake: any) => ctx.scheduler.registerWake(wake),
       mcpExtraTools: async (settings: any) => {
-        const cuDefs = computerUseRuntime ? withVerifiedSteps(await computerUseRuntime.definitions(), useVerifiedSteps(settings, env)) : [];
+        const cuDefs = computerUseRuntime ? withSemanticObservation(withVerifiedSteps(await computerUseRuntime.definitions(), useVerifiedSteps(settings, env)), preferSemanticObservation(settings)) : [];
         const userMcpDefs = await mcp.extraTools(settings);
         return [...cuDefs, ...userMcpDefs];
       },

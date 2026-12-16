@@ -884,3 +884,64 @@ test("BrowserControlManager 与 BrowserAgent: 会话绑定的 webContents 销毁
     agent.dispose();
   });
 });
+
+test("BrowserAgent: semantic-first opens, inspects and verifies through DOM without capturing pixels; explicit visual remains available", async () => {
+  const contents = createMockWebContents();
+  let captures = 0;
+  let dispatches = 0;
+  const capture = contents.capturePage;
+  contents.capturePage = async () => { captures++; return capture(); };
+  contents.debugger.sendCommand = async method => {
+    if (method === "Input.dispatchMouseEvent") dispatches++;
+    return { ok: true };
+  };
+  const manager = new BrowserControlManager();
+  const agent = new BrowserAgent({ controlManager: manager, openPanel: async () => ({ ok: true, contents, tabId: "t1" }) });
+  agent.setContext({ ownerSessionId: "s1", runId: "r1", tabId: "t1" });
+  const context = { semanticObservation: true };
+  try {
+    const opened = await agent.handle("browser__open", { url: "https://example.com/form" }, context);
+    assert.equal(opened.ok, true, opened.result);
+    assert.match(opened.result, /本次未截图/);
+    const initial = await agent.handle("browser__observe", {}, context);
+    assert.equal(initial.ok, true);
+    assert.deepEqual(initial.images, []);
+    const blocked = await agent.handle("browser__act", {
+      observationId: initial.data.observationId, actionId: "blind", action: { type: "click", point: { x: 80, y: 62 } },
+    }, context);
+    assert.equal(blocked.errorCode, "VISUAL_UNAVAILABLE");
+    assert.equal(dispatches, 0);
+    const acted = await agent.handle("browser__act", {
+      observationId: initial.data.observationId, actionId: "dom-ref", action: { type: "click", ref: 0 },
+    }, context);
+    assert.equal(acted.ok, true, acted.result);
+    assert.deepEqual(acted.images, []);
+    assert.notEqual(acted.data.observationId, initial.data.observationId);
+    assert.ok(dispatches > 0);
+    assert.equal(captures, 0);
+    const reviewed = await agent.handle("browser__inspect", { observationId: acted.data.observationId }, context);
+    assert.equal(reviewed.ok, true, reviewed.result);
+    assert.deepEqual(reviewed.images, []);
+    assert.equal(captures, 0);
+    const reviewedVisual = await agent.handle("browser__inspect", { observationId: acted.data.observationId, captureScreenshot: true }, context);
+    assert.equal(reviewedVisual.ok, true);
+    assert.equal(reviewedVisual.images.length, 1);
+    assert.equal(captures, 1);
+    const visual = await agent.handle("browser__observe", { mode: "visual" }, context);
+    assert.equal(captures, 2);
+    assert.equal(visual.images.length, 1);
+    const coordinate = await agent.handle("browser__act", {
+      observationId: visual.data.observationId, actionId: "visual", action: { type: "click", point: { x: 80, y: 62 } },
+    }, context);
+    assert.equal(coordinate.ok, true, coordinate.result);
+    assert.deepEqual(coordinate.images, []);
+    const withExplicitNo = await agent.handle("browser__observe", { mode: "visual", captureScreenshot: false }, context);
+    assert.deepEqual(withExplicitNo.images, []);
+    const legacy = await agent.handle("browser__observe", {});
+    assert.equal(legacy.images.length, 1);
+    assert.equal(captures, 3);
+  } finally {
+    agent.dispose();
+    manager.dispose();
+  }
+});

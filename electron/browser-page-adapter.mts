@@ -914,7 +914,9 @@ constructor(contents, { scriptTimeoutMs = PAGE_SCRIPT_TIMEOUT_MS, screenshotTime
     });
 
     const coordsMatched = viewport.imageWidth === viewport.cssWidth && viewport.imageHeight === viewport.cssHeight;
-    const viewportLine = coordsMatched
+    const viewportLine = !images.length
+      ? `视口尺寸：${viewport.cssWidth}×${viewport.cssHeight}（本次未截图；请用控件 ref。使用截图坐标前请重新以 mode=visual 观察）`
+      : coordsMatched
       ? `视口尺寸：${viewport.cssWidth}×${viewport.cssHeight}（截图与 CSS 坐标 1:1 一致，point 与元素坐标通用）`
       : `视口尺寸：${viewport.cssWidth}×${viewport.cssHeight}，截图尺寸：${viewport.imageWidth}×${viewport.imageHeight}（点击 point 须传截图像素坐标 0..${viewport.imageWidth}×0..${viewport.imageHeight}）`;
 
@@ -958,7 +960,7 @@ constructor(contents, { scriptTimeoutMs = PAGE_SCRIPT_TIMEOUT_MS, screenshotTime
   }
 
   // 审核不能重新盖观察印章，否则即将执行的合法动作会被审核本身作废。
-  async inspect({ observationId = "" } = {} as any) {
+  async inspect({ observationId = "", captureScreenshot = true } = {} as any) {
     if (observationId) {
       const validation = this.validateObservation(observationId);
       if (!validation.ok) return { ok: false, preflightFailed: true, result: validation.error };
@@ -966,11 +968,11 @@ constructor(contents, { scriptTimeoutMs = PAGE_SCRIPT_TIMEOUT_MS, screenshotTime
     const result = await this.readPageText();
     if (!result.ok) return result;
     const images = [];
-    const captured = await this.captureScreenImage();
+    const captured = captureScreenshot ? await this.captureScreenImage() : null;
     if (captured) images.push({ mimeType: 'image/png', data: captured.buffer.toString('base64') });
     const previous = this.currentObservation?.summary;
     return { ok: true, result: result.result + (previous ? `\n\n最近一次观察（目标仍须在动作前核验）：\n${previous}` : '')
-      + (!images.length ? '\n当前未取得截图。' : ''), images };
+      + (captureScreenshot && !images.length ? '\n当前未取得截图。' : ''), images };
   }
 
   /**
@@ -1297,6 +1299,9 @@ constructor(contents, { scriptTimeoutMs = PAGE_SCRIPT_TIMEOUT_MS, screenshotTime
       // 若是因租约撤销或接管触发的异常，向外抛出或返回 LEASE_REVOKED
       if (err.message.includes("LEASE_REVOKED")) {
         return { ok: false, errorCode: "LEASE_REVOKED", result: err.message };
+      }
+      if (err.message.startsWith("VISUAL_UNAVAILABLE:")) {
+        return { ok: false, errorCode: "VISUAL_UNAVAILABLE", result: `${err.message}；如确需坐标，请先用 browser__observe(mode="visual") 重新观察。` };
       }
       return { ok: false, errorCode: "ACTION_FAILED", result: `动作执行出错: ${err.message}` };
     }

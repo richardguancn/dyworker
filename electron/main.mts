@@ -6,6 +6,7 @@ import path from "node:path";
 import { fileURLToPath,pathToFileURL } from "node:url";
 import { builtinHooks,isSafeBrowserUrl,probeServerContextLimit,requestModel,sanitizeToolCalls,summarizationSettings } from "./agent.mts";
 import { prepareAgentConversationEntries } from "./agent/messages.mts";
+import { preferSemanticObservation } from "./deepseek-flash.ts";
 import { explicitModelContextLimit,resolveModelContextLimit } from "./model-context.ts";
 import { createUpdaterController,DEFAULT_UPDATE_URL } from "./app-updater.mts";
 import { createMacStoreFileAccess } from "./mac-store-file-access.mts";
@@ -1292,7 +1293,7 @@ function createExtraToolRouter(settings, workspacePath, { signal, renderer, sess
       });
     }
     if (name.startsWith("browser__")) {
-      return taskBrowser.handle(name, args, { allowExternalPath: context.allowExternalPath });
+      return taskBrowser.handle(name, args, { allowExternalPath: context.allowExternalPath, semanticObservation: preferSemanticObservation(settings) });
     }
     // 插件工具：经 ctx.tools 派发（内部做风险闸门与审计留痕）
     if (name.startsWith("plugin__") || ctx.tools.owns(name)) {

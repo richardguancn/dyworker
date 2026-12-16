@@ -5,6 +5,12 @@ import path from "node:path";
 import { isSafeBrowserUrl, isSafeRelativePath } from "./agent.mts";
 import { BrowserControlManager, CONTROL_STATUS } from "./browser-control.mts";
 
+// Trusted task policy selects text first; explicit visual requests still work.
+function captureForObservation(semanticFirst: boolean, args: any = {}) {
+  if (typeof args.captureScreenshot === "boolean") return args.captureScreenshot;
+  return args.mode === "visual" || !semanticFirst;
+}
+
 export class BrowserAgent {
   openPanel;
 closePanel;
@@ -365,7 +371,7 @@ constructor({
     // 初次观察
     let initialObs = null;
     try {
-      initialObs = await this.controlManager.observe({ context: this.currentContext });
+      initialObs = await this.controlManager.observe({ captureScreenshot: sessionOptions.captureScreenshot, context: this.currentContext });
     } catch {
       // 忽略初次观察可能出现的加载中报错
     }
@@ -418,7 +424,7 @@ constructor({
   }
 
   /** browser__tabs activate：切到指定标签页，并把控制权移到它的页面上 */
-  async activateTabById(rawTabId) {
+  async activateTabById(rawTabId, captureScreenshot?: boolean) {
     const tabId = String(rawTabId || "").trim();
     if (!tabId) return { ok: false, result: "browser__tabs activate 必须提供 tabId 参数" };
     // 切换标签页本身会改变用户看到的页面，必须在切换前检查输入释放状态。
@@ -489,7 +495,7 @@ constructor({
     this.attachDownloadHandler(result.contents);
     let obs = null;
     try {
-      obs = await this.controlManager.observe({ context: this.currentContext });
+      obs = await this.controlManager.observe({ captureScreenshot, context: this.currentContext });
     } catch {
       // 忽略初次观察可能出现的加载中报错
     }
@@ -552,16 +558,18 @@ constructor({
       };
     }
 
+    const semanticFirst = toolContext.semanticObservation === true;
+    const captureScreenshot = captureForObservation(semanticFirst, args);
     switch (name) {
       case "browser__open":
-        return this.open(args?.url, args?.tabId, { sessionSource: args?.sessionSource, profileId: args?.profileId });
+        return this.open(args?.url, args?.tabId, { sessionSource: args?.sessionSource, profileId: args?.profileId, captureScreenshot });
 
       case "browser__observe": {
         const session = await this.ensureActiveSession();
         if (!session) return { ok: false, result: `${this.surfaceLabel}尚未打开网页，请先用 browser__open 打开` };
         return this.controlManager.observe({
           mode: args?.mode || "auto",
-          captureScreenshot: args?.captureScreenshot !== false,
+          captureScreenshot,
           offset: args?.offset ?? 0,
           context: this.currentContext
         });
@@ -572,6 +580,7 @@ constructor({
         if (!session) return { ok: false, result: `${this.surfaceLabel}尚未打开网页` };
         return this.controlManager.inspect({
           observationId: typeof args?.observationId === "string" ? args.observationId : "",
+          captureScreenshot,
           context: this.currentContext,
         });
       }
@@ -624,7 +633,7 @@ constructor({
         // 动作完成后，默认自动执行一次新观察反馈
         let nextObs = null;
         try {
-          nextObs = await this.controlManager.observe({ context: this.currentContext });
+          nextObs = await this.controlManager.observe({ captureScreenshot, context: this.currentContext });
         } catch (error: any) {
           nextObs = { ok: false, result: error.message };
         }
@@ -649,7 +658,7 @@ constructor({
         if (!waitRes.ok) return waitRes;
 
         let nextObs;
-        try { nextObs = await this.controlManager.observe({ context: this.currentContext }); }
+        try { nextObs = await this.controlManager.observe({ captureScreenshot, context: this.currentContext }); }
         catch (error: any) { nextObs = { ok: false, result: error?.message || '页面读取失败' }; }
         if (!nextObs?.ok) return { ok: false, errorCode: nextObs?.errorCode || 'OBSERVATION_FAILED',
           result: `${waitRes.result}\n但未能读取等待后的页面：${nextObs?.result || '页面读取失败'}。请重新观察。` };
@@ -698,10 +707,10 @@ constructor({
         }
         if (action === "open") {
           if (!args?.url) return { ok: false, result: "browser__tabs open 必须提供 url 参数" };
-          return this.open(args.url, args.tabId);
+          return this.open(args.url, args.tabId, { captureScreenshot });
         }
         if (action === "activate") {
-          return this.activateTabById(args?.tabId);
+          return this.activateTabById(args?.tabId, captureScreenshot);
         }
         if (action === "close") {
           // 指定 tabId：关掉那一个标签页；不指定：维持原有语义，关闭整个浏览器面板
@@ -777,7 +786,7 @@ constructor({
           observationId: obsId,
           actionId: args?.actionId,
           action: { type: "click", ref: Number(args?.ref) }
-        });
+        }, toolContext);
       }
 
       case "browser__type": {
@@ -795,7 +804,7 @@ constructor({
           observationId: obsId,
           actionId: args?.actionId,
           action: { type: "type", ref: Number(args?.ref), text: String(args?.text ?? "") }
-        });
+        }, toolContext);
       }
 
       case "browser__screenshot": {
@@ -888,7 +897,7 @@ export function browserToolDefinitions() {
   return [
     tool(
       "browser__open",
-      "打开网页并返回结构与截图。默认使用任务独立的隐藏浏览器和空白登录状态；需要已登录状态时用 sessionSource 只读复用任意浏览器环境中该网站的登录数据。桌面会话可请求用户接管，其他入口可能不支持。需要右侧面板时设置 background=false。",
+      "打开网页并返回界面结构（是否附图由所用模型决定）。默认使用任务独立的隐藏浏览器和空白登录状态；需要已登录状态时用 sessionSource 只读复用任意浏览器环境中该网站的登录数据。桌面会话可请求用户接管，其他入口可能不支持。需要右侧面板时设置 background=false。",
       {
         url: stringArg("HTTP/HTTPS 网址"),
         tabId: stringArg("可选：指定标签页 ID（来自 browser__tabs list）"),
@@ -900,18 +909,18 @@ export function browserToolDefinitions() {
     ),
     tool(
       "browser__observe",
-      "观察当前网页，返回最新观察编号（observationId）、可操作元素列表（带 ref 编号）、标题、网址和截图。操作前或页面变化后必调。",
+      "观察网页并返回最新观察编号、控件 ref、标题和网址。优先用结构操作；画布、图表或确需按截图坐标操作时传 mode=visual。动作已返回新观察时不用再读一遍。",
       {
         mode: { type: "string", enum: ["auto", "text", "visual"], description: "模式：auto（默认）/ text / visual" },
-        captureScreenshot: { type: "boolean", description: "是否截图，默认 true" },
+        captureScreenshot: { type: "boolean", description: "可选：true 明确请求截图，false 仅看结构；省略沿用模型默认" },
         offset: { type: "integer", minimum: 0, description: "可操作元素的起始位置，默认 0；控件较多时分段查看，每次以新观察编号为准" }
       },
       []
     ),
     tool(
       "browser__inspect",
-      "只读核对当前页面正文和截图，不重新编号、不替换现有观察。用于审核或核验；操作目标仍需 browser__observe 返回的编号。",
-      {}, []
+      "只读核对网页正文，不重新编号、不替换现有观察。仅在需要视觉证据时明确请求截图。",
+      { captureScreenshot: { type: "boolean", description: "是否附上视觉证据" } }, []
     ),
     tool(
       "browser__act",

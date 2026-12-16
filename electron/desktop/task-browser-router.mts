@@ -68,7 +68,7 @@ export class TaskBrowserRouter {
     return `当前任务尚未打开或连接浏览器会话。\n完整 CDP 访问权限：${this.cdpStatusText()}`;
   }
 
-  private async handleConnect(args: Record<string, any> = {}) {
+  private async handleConnect(args: Record<string, any> = {}, context: Record<string, any> = {}) {
     const action = String(args?.action || 'status').trim() || 'status';
     if (action === 'status') {
       return { ok: true, result: this.formatStatus() };
@@ -151,7 +151,7 @@ export class TaskBrowserRouter {
       this.mode = 'external';
       let obs = null;
       try {
-        obs = await external.agent.controlManager.observe({ context: external.agent.currentContext });
+        obs = await external.agent.controlManager.observe({ captureScreenshot: context.semanticObservation !== true, context: external.agent.currentContext });
       } catch {
         // 忽略初次观察失败，仍保留已连接会话
       }
@@ -174,7 +174,7 @@ export class TaskBrowserRouter {
     this.busy = true;
     try {
     if (name === 'browser__connect') {
-      return await this.handleConnect(args);
+      return await this.handleConnect(args, context);
     }
     const explicitMode = name === 'browser__open' && typeof args.background === 'boolean'
       ? (args.background ? 'background' : 'visible') : '';
