@@ -221,3 +221,32 @@ test('DSH 轨迹按实际消息来源显示用户要求，运行说明仍完整�
   const request=buildTraceModel([event]).turns[0].steps[0].requests[0];assert.equal(request.prompt,'实际子任务要求');assert.match(request.raw.request.content,/运行说明与工作模板/);
   delete payload.dshMessageSources;event.content=JSON.stringify(payload);assert.equal(buildTraceModel([event]).turns[0].steps[0].requests[0].prompt,'运行说明与工作模板');
 });
+
+test("轨迹模型：历史网络中断只标记同一次运行的未完成请求，保留完整失败原因", () => {
+  const base = "2026-12-16T07:14:";
+  const request = (runId, seq, turn, seconds) => ({
+    ...requestEvent(seq, turn, 0, base + seconds + ".000Z"), runId,
+  });
+  const reason = "fetch failed（ECONNRESET https://gateway.example/v1/responses）";
+  const finish = (runId, seq, turn, seconds, status, detail) => ({
+    runId, seq, turn, time: base + seconds + ".000Z", kind: "agent-finished", title: "任务结束",
+    content: JSON.stringify({ status, reason: detail }),
+  });
+  const model = buildTraceModel([
+    request("a", 1, 10, "30"),
+    request("b", 1, 10, "31"),
+    request("a", 2, 11, "32"),
+    finish("a", 3, 10, "33", "error", reason),
+    finish("b", 3, 10, "34", "error", "工具执行失败"),
+  ]);
+  const requests = model.turns.flatMap(turn => turn.steps.flatMap(step => step.requests));
+  const byKey = new Map(requests.map(r => [r.key, r]));
+  assert.equal(byKey.get("a#1").status, "failed");
+  assert.equal(byKey.get("a#1").failure, reason);
+  assert.equal(byKey.get("a#1").durationMs, 3000);
+  assert.equal(byKey.get("b#1").status, "running");
+  assert.equal(byKey.get("a#2").status, "running");
+  assert.equal(model.markers.find(m => m.key === "a#3").reason, reason);
+  assert.equal(model.markers.find(m => m.key === "b#3").reason, "工具执行失败");
+  assert.equal(model.spans.find(span => span.id === "request-a#1").error, true);
+});

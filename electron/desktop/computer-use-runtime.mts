@@ -157,6 +157,23 @@ function modelTool(tool, platform: string) {
   };
 }
 
+// 定义缓存由所有任务共享。只在本次任务的副本里改变默认值，不污染切回的旧模型。
+export function withSemanticObservation(tools: any[], enabled: boolean) {
+  if (!enabled) return tools;
+  return tools.map(tool => {
+    const fn = tool.function;
+    const props = fn?.parameters?.properties;
+    if (fn?.name !== COMPUTER_USE_TOOL_PREFIX + "get_app_state" || !props?.include_screenshot) return tool;
+    return { ...tool, function: { ...fn,
+      description: "【本机应用操作】读取目标窗口的控件树并生成观察编号。默认不截图。",
+      parameters: { ...fn.parameters, properties: { ...props,
+        include_screenshot: { ...props.include_screenshot, default: false,
+          description: "只有控件信息不足、需要坐标或外观核对时才传 true；控件可用时省略。" },
+      } },
+    } };
+  });
+}
+
 type ReviewedAction = Parameters<typeof macControlEvidence>[1];
 
 const defaultNewClient = (options: object) => new McpClient(options);
@@ -269,8 +286,8 @@ export function createComputerUseRuntime(
   }
 
   async function call(fullName: string, args: Record<string, any> = {}, {
-    sessionId = "", runId = "", signal, review = false, reviewAction, interfaceImagesSupported = true, verifiedSteps = false,
-  }: { sessionId?: string, runId?: string, signal?: AbortSignal, review?: boolean, reviewAction?: ReviewedAction, interfaceImagesSupported?: boolean, verifiedSteps?: boolean } = {}) {
+    sessionId = "", runId = "", signal, review = false, reviewAction, interfaceImagesSupported = true, verifiedSteps = false, semanticObservation = false,
+  }: { sessionId?: string, runId?: string, signal?: AbortSignal, review?: boolean, reviewAction?: ReviewedAction, interfaceImagesSupported?: boolean, verifiedSteps?: boolean, semanticObservation?: boolean } = {}) {
     const name = computerUseAction(fullName);
     const visionEnabled = interfaceImagesSupported !== false;
     if (!server || disposed) return failure("当前系统没有可用的本机应用操作程序。");
@@ -320,11 +337,14 @@ export function createComputerUseRuntime(
       if (current.closed || signal?.aborted || disposed) return failure("任务已停止。");
       await current.connected;
       if (current.closed || signal?.aborted || disposed) return failure("任务已停止。");
-      const invoke = (tool: string, input: object, requestTimeoutMs?: number) => {
+      const invoke = async (tool: string, input: Record<string, any>, requestTimeoutMs?: number) => {
         signal?.throwIfAborted();
         if (current.closed) throw new Error("任务已停止。");
         if (disposed || isScreenLocked()) throw new Error("桌面已锁定或任务已停止。");
-        return current.client.callTool(tool, input, { signal, requestTimeoutMs });
+        const result = await current.client.callTool(tool, input, { signal, requestTimeoutMs });
+        // 旧驱动可能忽略 include_screenshot。未请求的图像不能发给模型或作为坐标动作的授权依据。
+        return semanticObservation && tool === "get_app_state" && input.include_screenshot === false
+          ? { ...result, images: [] } : result;
       };
       const format = (result: Awaited<ReturnType<McpClient["callTool"]>>) =>
         ({ ok: !result.isError, result: result.text, images: result.images });
@@ -523,14 +543,18 @@ export function createComputerUseRuntime(
         const controlsOnly = isMac && !formOnly && args.controls_only === true;
         const textLimit = typeof args.text_limit === "string" && /^\d+$/.test(args.text_limit)
           ? Number(args.text_limit) : args.text_limit;
+        const wantsScreenshot = semanticObservation ? args.include_screenshot === true : args.include_screenshot !== false;
         const observationArgs = {
           app, text_limit: formOnly ? "max" : textLimit,
           max_tree_nodes: formOnly ? 2400 : args.max_tree_nodes, max_tree_depth: formOnly ? 96 : args.max_tree_depth,
           include_ax: formOnly || controlsOnly || args.include_ax !== false,
           include_screenshot: !visionEnabled
             ? false
-            : (server.platform === "linux" ? name === sharedObservation : !formOnly && !controlsOnly && args.include_screenshot !== false),
+            : (server.platform === "linux" ? name === sharedObservation : !formOnly && !controlsOnly && wantsScreenshot),
         };
+        if (semanticObservation && !observationArgs.include_ax && !observationArgs.include_screenshot) {
+          return failure("未请求任何有效观察。请保留控件树，或在支持视觉且需要时明确请求截图。");
+        }
         // 轮询只读 AX，命中后至多截一次图。中途进程/窗口切换、锁屏、取消均停止；
         // 超时不颁发可操作的 observation_id，也不重放之前的动作。
         const needle = args.wait_for?.trim();

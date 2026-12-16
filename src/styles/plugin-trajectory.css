@@ -173,6 +173,7 @@
 .trv-trace-row:hover { background: var(--sidebar-hover); }
 .trv-trace-row.on { background: color-mix(in srgb, var(--accent) 8%, transparent); box-shadow: inset 2px 0 0 var(--accent); }
 .trv-trace-row.bad .trv-trace-row-result { color: #cf1322; }
+.trv-trace-row.bad .trv-trace-row-text { color: var(--danger, #cf1322); }
 .trv-trace-badge {
   flex: none;
   display: inline-flex;

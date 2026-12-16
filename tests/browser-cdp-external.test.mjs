@@ -1,3 +1,4 @@
+import { TaskBrowserRouter } from "../electron/desktop/task-browser-router.mts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
@@ -332,4 +333,90 @@ test("discoverExternalCdpBrowsers & ExternalBrowserAgent: 发现、多标签、�
   const closeRes = await agent.handle("browser__close", {});
   assert.equal(closeRes.ok, true);
   assert.equal(server.getStats().browserCloseCalled, 0);
+});
+
+
+test("external browser router connects with DOM first without changing ownership or legacy capture", async () => {
+  for (const semanticObservation of [true, false]) {
+    let captured;
+    let owner;
+    let disconnected = false;
+    const router = new TaskBrowserRouter({
+      visible: null, createBackground: null, ownerSessionId: "trace-appstore", runId: "r1",
+      createExternal: () => ({
+        surface: {
+          connect: async () => ({ ok: true, contents: { id: 2 }, tabId: "t1" }),
+          listTabs: () => [{ id: "t1" }], dispose: async () => { disconnected = true; },
+        },
+        agent: {
+          workspacePath: "", currentContext: { ownerSessionId: "trace-appstore", runId: "r1" },
+          controlManager: {
+            acquireControl: async input => { owner = input; },
+            observe: async input => {
+              captured = input.captureScreenshot;
+              return { ok: true, result: "semantic fields", images: [] };
+            },
+          },
+          dispose() {},
+        },
+      }),
+    });
+    try {
+      const res = await router.handle("browser__connect", { action: "connect" }, { semanticObservation });
+      assert.equal(res.ok, true, res.result);
+      assert.equal(captured, !semanticObservation);
+      assert.equal(owner.ownerSessionId, "trace-appstore");
+      assert.equal(owner.runId, "r1");
+      assert.equal(router.mode, "external");
+    } finally {
+      await router.dispose();
+      assert.equal(disconnected, true);
+    }
+  }
+});
+
+test("CLI browser route stays opt-in and can query CDP status without a connected browser", async () => {
+  const { mkdtemp, rm } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { createHeadlessHost } = await import("../packages/cli/src/headless-host.mts");
+  for (const enableExternalBrowser of [false, true]) {
+    const home = await mkdtemp(join(tmpdir(), "dyw-browser-route-"));
+    const host = await createHeadlessHost({ userDataDir: home, homeDir: home, enableExternalBrowser, env: { DYWORKER_HOME: home } });
+    const route = host.createExtraToolRouter({ model: "deepseek-flash" }, home, { sessionId: "cli-s", runId: "cli-r" });
+    try {
+      if (!enableExternalBrowser) {
+        await assert.rejects(route("browser__connect", { action: "status" }), /未启用/);
+      } else {
+        const status = await route("browser__connect", { action: "status" });
+        assert.equal(status.ok, true, status.result);
+        assert.match(status.result, /尚未打开或连接/);
+        const observe = await route("browser__observe", {});
+        assert.equal(observe.errorCode, "TARGET_UNAVAILABLE");
+        const server = await startMockCdpServer();
+        try {
+          const connected = await route("browser__connect", { action: "connect", endpoint: server.httpEndpoint });
+          assert.equal(connected.ok, true, connected.result);
+          assert.deepEqual(connected.images, []);
+          const observation = await route("browser__observe", {});
+          assert.equal(observation.ok, true, observation.result);
+          assert.deepEqual(observation.images, []);
+          const act = await route("browser__act", {
+            observationId: observation.data.observationId, actionId: "cli-semantic", action: { type: "click", ref: 0 },
+          });
+          assert.equal(act.ok, true, act.result);
+          assert.deepEqual(act.images, []);
+          assert.equal(server.getStats().clickedCount, 1);
+        } finally {
+          try { await route.dispose(); }
+          finally { await server.close(); }
+          assert.equal(server.getStats().browserCloseCalled, 0);
+        }
+      }
+    } finally {
+      await route.dispose();
+      await host.dispose();
+      await rm(home, { recursive: true, force: true });
+    }
+  }
 });

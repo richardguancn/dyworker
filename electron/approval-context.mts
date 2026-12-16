@@ -209,7 +209,9 @@ export async function readReviewObservation({ name, args = {}, availableNames = 
   if (!reader || !availableNames.includes(reader) || !execute) return { available: false, text: "没有可用的当前界面读取入口" };
   const readArgs = isComputerUseTool(name)
     ? { app: args.app, ...(args.observation_id ? { observation_id: args.observation_id } : {}), ...(args.window_id ? { window_id: args.window_id } : {}), ...(args.window_title ? { window_title: args.window_title } : {}) }
-    : (reader === "browser__inspect" && args?.observationId ? { observationId: args.observationId } : {});
+    : (reader === "browser__inspect" && args?.observationId
+      ? { observationId: args.observationId, ...(args?.action?.point || args?.point || args?.action?.type === "drag" ? { captureScreenshot: true } : {}) }
+      : {});
   let timer: ReturnType<typeof setTimeout>, abort: () => void;
   try {
     signal?.throwIfAborted();

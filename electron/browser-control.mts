@@ -561,8 +561,8 @@ constructor({ onStateChange, isScreenLocked, protectedBackground = false } = {} 
     );
   }
 
-  async inspect({ observationId = "", context = {} }: { observationId?: string; context?: any } = {}) {
-    return this.runExclusive(adapter => adapter.inspect({ observationId }), { description: "正在核对当前页面...", context });
+  async inspect({ observationId = "", captureScreenshot = true, context = {} }: { observationId?: string; captureScreenshot?: boolean; context?: any } = {}) {
+    return this.runExclusive(adapter => adapter.inspect({ observationId, captureScreenshot }), { description: "正在核对当前页面...", context });
   }
 
   /**

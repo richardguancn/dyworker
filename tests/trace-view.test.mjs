@@ -91,3 +91,12 @@ test("轨迹数据层：首 token 参与建模，时间条跨度可回放历史�
   assert.match(model, /userMessageTimesOf/, "输入道要靠会话消息的 createdAt 定位");
   assert.match(model, /"model-first-token"/, "首 token 事件是计时拆分的唯一来源");
 });
+
+test("任务标记可选中并显示完整错误和原文，包含会话级标记", () => {
+  assert.match(view, /onSelect\(\{ kind: "marker", key: marker.key/);
+  assert.match(view, /model.markersByKey.get\(selection.key\)/);
+  assert.match(view, /preview = marker.reason/);
+  assert.match(view, /JSON.stringify\(JSON.parse\(marker.detail\), null, 2\)/);
+  assert.match(view, /!model.turns.length && !model.sessionMarkers.length/);
+  assert.match(view, /preview = request.failure/);
+});
