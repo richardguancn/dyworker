@@ -44,7 +44,7 @@ export function buildPluginBundleVisualMap(
 
 export type ToolPanelTab = {
   id: string;
-  kind: "browser" | "files" | "review" | "chat" | "tasks" | "plugin" | "preview";
+  kind: "browser" | "files" | "review" | "chat" | "tasks" | "desktop" | "plugin" | "preview";
   filePath?: string;
   previewWorkspacePath?: string;
   previewRevision?: number;

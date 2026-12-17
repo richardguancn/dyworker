@@ -791,6 +791,72 @@ export interface ProviderSettings {
   // 是否在已连接的 Browser Use 会话中启用完整 Chrome DevTools Protocol (CDP) 访问权限，默认关闭
   fullCdpAccess: boolean;
   verifiedDesktopSteps: boolean;
+  aiCursorOverlay?: boolean;
+}
+
+export interface IsolatedDesktopCursorState {
+  x: number;
+  y: number;
+  toX?: number;
+  toY?: number;
+  action: "move" | "click" | "double_click" | "right_click" | "drag" | "scroll" | "type" | "hotkey";
+  label?: string;
+  timestamp: number;
+  screenWidth?: number;
+  screenHeight?: number;
+}
+
+export interface IsolatedDesktopSessionSnapshot {
+  sessionKey: string;
+  id: string;
+  display: string;
+  backend: string;
+  lastCursor?: IsolatedDesktopCursorState;
+  launchedApps: string[];
+  updatedAt: number;
+}
+
+export interface IsolatedDesktopStatus {
+  ok: boolean;
+  available?: boolean;
+  backend?: string;
+  reason?: string;
+  aiCursorOverlay?: boolean;
+  sessions?: IsolatedDesktopSessionSnapshot[];
+  error?: string;
+}
+
+export interface IsolatedDesktopFrame {
+  ok: boolean;
+  dataUrl?: string;
+  width?: number;
+  height?: number;
+  screenWidth?: number;
+  screenHeight?: number;
+  cursor?: IsolatedDesktopCursorState;
+  backend?: string;
+  display?: string;
+  message?: string;
+}
+
+export type IsolatedDesktopHumanInput =
+  | { type: "click"; x: number; y: number; button?: "left" | "right" | "middle"; count?: number }
+  | { type: "move"; x: number; y: number }
+  | { type: "scroll"; x: number; y: number; direction: "up" | "down" | "left" | "right"; amount?: number }
+  | { type: "type"; text: string }
+  | { type: "key"; key: string; modifiers?: string[] };
+
+export interface IsolatedDesktopEventPayload {
+  type: "created" | "app_launched" | "action" | "stopped";
+  sessionKey: string;
+  sessionId: string;
+  runId: string;
+  backend?: string;
+  display?: string;
+  command?: string;
+  cursor?: IsolatedDesktopCursorState;
+  autoOpen?: boolean;
+  timestamp: number;
 }
 
 export interface PluginCustomization {
@@ -1245,6 +1311,18 @@ export interface DyworkerBridge {
   onBrowserControlState?(callback: (state: BrowserControlState) => void): () => void;
   /** 浏览器 Computer Use：监听控制恢复广播（用于自动触发续跑任务） */
   onBrowserControlResumed?(callback: (payload: { ownerSessionId?: string; runId?: string; tabId?: string }) => void): () => void;
+  /** 隔离桌面（跨平台虚拟显示/沙盒/容器）：查询后端可用性与运行会话 */
+  getIsolatedDesktopStatus?(): Promise<IsolatedDesktopStatus>;
+  /** 隔离桌面：抓取最新实时画面与 AI 光标位置 */
+  captureIsolatedDesktopFrame?(payload?: { sessionKey?: string; maxDimension?: number }): Promise<IsolatedDesktopFrame>;
+  /** 隔离桌面：人工接管鼠标或键盘输入透传 */
+  sendIsolatedDesktopInput?(payload: { sessionKey?: string; input: IsolatedDesktopHumanInput }): Promise<{ ok: boolean; message?: string }>;
+  /** 隔离桌面：停止并回收指定隔离会话 */
+  stopIsolatedDesktopSession?(payload: { sessionKey: string }): Promise<{ ok: boolean; error?: string }>;
+  /** 切换是否显示 AI 操作鼠标指示 */
+  setAiCursorOverlay?(payload: { enabled: boolean }): Promise<{ ok: boolean; aiCursorOverlay?: boolean; error?: string }>;
+  /** 隔离桌面状态及 AI 操作实时事件订阅 */
+  onIsolatedDesktopState?(callback: (event: IsolatedDesktopEventPayload) => void): () => void;
   mcpStats(): Promise<Array<{ id: string; enabled: boolean; count?: number; tokens?: number }>>;
   importMcpBundle(): Promise<{ canceled?: boolean; ok?: boolean; error?: string; server?: McpServerConfig }>;
   saveSettings(settings: ProviderSettings): Promise<{ ok: boolean; error?: string; updateUrl?: string }>;

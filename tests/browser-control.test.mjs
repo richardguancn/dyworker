@@ -545,14 +545,19 @@ test("BrowserAgent: 多标签页工具 list/activate/close 走面板清单，切
   assert.ok(listed.result.includes("browser-2"));
 
   // 2. activate：切到第二个标签页，控制权跟着转到它的页面
-  const activated = await agent.handle("browser__tabs", { action: "activate", tabId: "browser-2" });
+  const activated = await agent.handle("browser__tabs", { action: "activate", tabId: "browser-2" }, { semanticObservation: true });
   assert.equal(activated.ok, true);
+  assert.equal(activated.data.tabId, "browser-2");
+  assert.deepEqual(activated.images, []);
   assert.deepEqual(commands, ["activate:browser-2"]);
   assert.equal(agent.controlManager.session.webContentsId, 202);
 
-  // 3. 受控页在清单里被标出来
+  // 3. 受控页在清单里被标出来，切换不覆盖两个页面原有的网址。
   const listedAgain = await agent.handle("browser__tabs", { action: "list" });
   assert.ok(listedAgain.result.includes("助手受控页"));
+  assert.ok(listedAgain.result.includes("共 2 个"));
+  assert.equal(pageA.getURL(), "https://example.com/form");
+  assert.equal(pageB.getURL(), "https://example.com/two");
 
   // 4. 找不到的标签页明确报错，不影响当前控制会话。
   const missing = await agent.handle("browser__tabs", { action: "activate", tabId: "browser-9" });
@@ -567,6 +572,7 @@ test("BrowserAgent: 多标签页工具 list/activate/close 走面板清单，切
   assert.equal(agent.controlManager.getStatus().status, "stopped");
   const restored = await agent.handle("browser__tabs", { action: "activate", tabId: "browser-1" });
   assert.equal(restored.ok, true);
+  assert.equal(restored.images.length, 1); // 默认旧路径仍保留截图。
   assert.equal(agent.controlManager.session.webContentsId, pageA.id);
 
   // 6. 切到空白标签页：控制会话暂停，不让助手继续操作背后看不见的旧页面

@@ -117,21 +117,37 @@ test("parseCliArgs 支持 --computer-use，config set computerUse 与 doctor --j
 
 test("discoverCliComputerUseServer 支持 DYWORKER_COMPUTER_USE_PATH 与 DYWORKER_COMPUTER_USE_DIR 覆盖", async (t) => {
   const { ws } = await makeDirs(t);
-  const customBin = path.join(ws, "fake-open-computer-use");
-  await fs.writeFile(customBin, "#!/bin/sh\necho ok\n", "utf8");
+  const customModule = path.join(ws, "fake-cua-driver.js");
+  await fs.writeFile(customModule, "export class CuaDriver {}\n", "utf8");
 
   const byPath = discoverCliComputerUseServer({
-    env: { DYWORKER_COMPUTER_USE_PATH: customBin, OPEN_COMPUTER_USE_SECRET: "leak" },
+    env: {
+      DYWORKER_COMPUTER_USE_PATH: customModule,
+      OPEN_COMPUTER_USE_SECRET: "leak",
+      CUA_DRIVER_TOKEN: "leak",
+      OPEN_COMPUTER_USE_ALLOW_GLOBAL_POINTER_FALLBACKS: "1",
+    },
   });
   assert.equal(byPath.source, "env");
-  assert.equal(byPath.server?.command, customBin);
-  assert.deepEqual(byPath.server?.args, ["mcp"]);
+  assert.equal(byPath.server?.kind, "cua-driver");
+  assert.equal(byPath.server?.modulePath, customModule);
+  assert.equal(byPath.server?.command, customModule);
+  assert.deepEqual(byPath.server?.args, []);
   assert.equal(byPath.server?.env?.OPEN_COMPUTER_USE_SECRET, undefined);
+  assert.equal(byPath.server?.env?.CUA_DRIVER_TOKEN, undefined);
+  assert.equal(byPath.server?.env?.OPEN_COMPUTER_USE_ALLOW_GLOBAL_POINTER_FALLBACKS, undefined);
+  assert.equal(byPath.server?.env?.CUA_DRIVER_EMBEDDED, "1");
 
   const customDir = path.join(ws, "custom-cu-dist");
-  const linuxBin = path.join(customDir, "linux", "amd64", "open-computer-use");
-  await fs.mkdir(path.dirname(linuxBin), { recursive: true });
-  await fs.writeFile(linuxBin, "binary", "utf8");
+  const coreDir = path.join(customDir, "node_modules", "@trycua", "cua-driver");
+  const linuxNativeDir = path.join(customDir, "node_modules", "@trycua", "cua-driver-linux-x64-gnu");
+  await fs.mkdir(path.join(coreDir, "dist"), { recursive: true });
+  await fs.mkdir(linuxNativeDir, { recursive: true });
+  await fs.writeFile(path.join(coreDir, "package.json"), JSON.stringify({ name: "@trycua/cua-driver", version: "0.76.2" }), "utf8");
+  await fs.writeFile(path.join(coreDir, "dist", "index.js"), "export {};\n", "utf8");
+  await fs.writeFile(path.join(linuxNativeDir, "package.json"), JSON.stringify({ name: "@trycua/cua-driver-linux-x64-gnu" }), "utf8");
+  await fs.writeFile(path.join(linuxNativeDir, "cua_driver_node_runtime.node"), "native", "utf8");
+  await fs.writeFile(path.join(linuxNativeDir, "libcua_driver_sdk.so"), "sdk", "utf8");
 
   const byDir = discoverCliComputerUseServer({
     platform: "linux",
@@ -139,7 +155,11 @@ test("discoverCliComputerUseServer 支持 DYWORKER_COMPUTER_USE_PATH 与 DYWORKE
     env: { DYWORKER_COMPUTER_USE_DIR: customDir },
   });
   assert.equal(byDir.source, "env");
-  assert.equal(byDir.server?.command, linuxBin);
+  assert.equal(byDir.server?.nativePackage, "@trycua/cua-driver-linux-x64-gnu");
+  assert.equal(
+    await fs.realpath(byDir.server?.nativePath || ""),
+    await fs.realpath(path.join(linuxNativeDir, "cua_driver_node_runtime.node")),
+  );
 });
 
 test("HeadlessHost 接入 Computer Use：工具注入、只读执行、非交互拦截高风险写操作与生命周期清理", async (t) => {
@@ -386,10 +406,10 @@ test("HeadlessHost 接入 Computer Use：工具注入、只读执行、非交互
   assert.equal(stopAllCount, 1);
 });
 
-test("真实 open-computer-use 二进制集成探测（若本机存在可执行文件）", async (t) => {
+test("真实 @trycua/cua-driver 集成探测（若本机已安装驱动包）", async (t) => {
   const cu = discoverCliComputerUseServer();
   if (!cu.server) {
-    t.skip("当前环境未安装 open-computer-use 二进制，跳过真实二进制集成探测");
+    t.skip("当前环境未安装 @trycua/cua-driver 原生依赖，跳过真实驱动集成探测");
     return;
   }
 
@@ -407,6 +427,8 @@ test("真实 open-computer-use 二进制集成探测（若本机存在可执行�
   const defs = await host.ctx.agent.resolvers.mcpExtraTools(host.runtimeConfig.settings);
   const names = defs.map((d) => d?.function?.name);
   assert.ok(names.includes("mcp__computer-use__list_apps"), `缺少 list_apps：${names.join(", ")}`);
-  assert.ok(names.includes("mcp__computer-use__get_app_state"), `缺少 get_app_state：${names.join(", ")}`);
+  assert.ok(names.includes("mcp__computer-use__list_windows"), `缺少 list_windows：${names.join(", ")}`);
+  assert.ok(names.includes("mcp__computer-use__get_window_state"), `缺少 get_window_state：${names.join(", ")}`);
   assert.ok(names.includes("mcp__computer-use__click"), `缺少 click：${names.join(", ")}`);
+  assert.ok(names.includes("mcp__computer-use__set_value"), `缺少 set_value：${names.join(", ")}`);
 });

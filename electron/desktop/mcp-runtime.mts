@@ -2,8 +2,14 @@
 import { COMPUTER_USE_SERVER_ID,discoverComputerUseServer,isComputerUseTool } from "../computer-use.mts";
 import { useVerifiedSteps, withVerifiedSteps } from "./verified-step.mts";
 import { preferSemanticObservation } from "../deepseek-flash.ts";
-import { createComputerUseRuntime, withSemanticObservation } from "./computer-use-runtime.mts";
-import { createLinuxOcclusionChecker } from "./linux-screen-check.mts";
+import {
+  createComputerUseRuntime,
+  withSemanticObservation,
+  type DesktopCursorEvent,
+  type IsolatedDesktopProvider,
+  type IsolatedSessionEvent,
+} from "./computer-use-runtime.mts";
+import { createPlatformIsolatedDesktopProvider } from "./platform-isolated-display.mts";
 import { resolveMcpServer } from "../mcp-config.mts";
 import { HttpMcpClient } from "../mcp-http.mts";
 import { McpClient } from "../mcp.mts";
@@ -12,8 +18,11 @@ import { estimateTextTokens } from "../agent/messages.mts";
 export function createMcpRuntime(deps: {
   mcpShuttingDown: boolean;
   computerUseRuntime?: ReturnType<typeof createComputerUseRuntime>;
+  isolatedProvider?: IsolatedDesktopProvider;
   resourcesPath?: string;
   isScreenLocked?: () => boolean;
+  onCursorEvent?: (event: DesktopCursorEvent) => void;
+  onIsolatedSessionEvent?: (event: IsolatedSessionEvent) => void;
   getMainWindow?: () => { isDestroyed?: () => boolean; isVisible?: () => boolean; isMinimized?: () => boolean; isFocused?: () => boolean; getBounds?: () => { x: number; y: number; width: number; height: number } } | undefined;
 }) {
 
@@ -22,22 +31,12 @@ export function createMcpRuntime(deps: {
 
 const mcpClients = new Map();
 const mcpClientConnections = new Map();
-const computerUse = deps.computerUseRuntime ?? createComputerUseRuntime(discoverComputerUseServer({ resourcesPath: deps.resourcesPath }), undefined, {
+const discoveredComputerUse = discoverComputerUseServer({ resourcesPath: deps.resourcesPath });
+const computerUse = deps.computerUseRuntime ?? createComputerUseRuntime(discoveredComputerUse, undefined, {
   isScreenLocked: deps.isScreenLocked,
-  ...(process.platform === "linux" ? {
-    inspectOcclusion: createLinuxOcclusionChecker({
-      getMainWindowState: () => {
-        const win = deps.getMainWindow?.();
-        if (!win || win.isDestroyed?.()) return undefined;
-        return {
-          visible: win.isVisible?.(),
-          minimized: win.isMinimized?.(),
-          focused: win.isFocused?.(),
-          bounds: win.getBounds?.(),
-        };
-      },
-    }),
-  } : {}),
+  isolatedProvider: deps.isolatedProvider ?? createPlatformIsolatedDesktopProvider(discoveredComputerUse),
+  onCursorEvent: deps.onCursorEvent,
+  onIsolatedSessionEvent: deps.onIsolatedSessionEvent,
 });
 
 function mcpServersOf(settings) {
@@ -172,5 +171,15 @@ async function closeAllMcpClients() {
   mcpClients.clear();
   await Promise.allSettled([computerUse.stopAll(), ...clients.map((client) => client.close())]);
 }
-  return { mcpExtraTools, callMcpTool, closeAllMcpClients, cachedMcpStats, stopComputerUse: computerUse.stopRun };
+  return {
+    mcpExtraTools,
+    callMcpTool,
+    closeAllMcpClients,
+    cachedMcpStats,
+    stopComputerUse: computerUse.stopRun,
+    getIsolatedStatus: computerUse.getIsolatedStatus,
+    captureIsolatedFrame: computerUse.captureIsolatedFrame,
+    sendIsolatedInput: computerUse.sendIsolatedInput,
+    stopIsolatedSession: computerUse.stopIsolatedSession,
+  };
 }

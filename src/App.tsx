@@ -5,6 +5,7 @@ FolderOpen,
 Globe,
 ListTree,
 MessageSquarePlus,
+Monitor,
 Scissors,
 SquarePen,
 SquarePlus,
@@ -888,6 +889,14 @@ export function App() {
     };
   }, []);
 
+  // ===== 隔离桌面事件：首次启动隔离应用时自动展开右侧「隔离桌面」预览面板 =====
+  useEffect(() => window.dyworker?.onIsolatedDesktopState?.((ev) => {
+    if (ev?.autoOpen) {
+      setRightPanelOpen(true);
+      openToolPanelTab("desktop");
+    }
+  }), []);
+
   handleGoalActionRef.current = handleGoalAction;
   usePluginInputRuntime();
 
@@ -1246,6 +1255,15 @@ export function App() {
       active: activeToolPanelTab?.kind === "tasks",
       visible: true,
       onClick: () => { setRightPanelOpen(true); openToolPanelTab("tasks"); },
+    },
+    {
+      key: "desktop",
+      icon: <Monitor size={18} />,
+      label: "隔离桌面",
+      shortcut: "",
+      active: activeToolPanelTab?.kind === "desktop",
+      visible: true,
+      onClick: () => { setRightPanelOpen(true); openToolPanelTab("desktop"); },
     },
     ...pluginPanelChoices.map(panel => ({
       key: panel.id,

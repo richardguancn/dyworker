@@ -448,8 +448,9 @@ export function deserializeSettings(stored, secretStorage) {
     telemetry: normalizeTelemetrySettings(source.telemetry),
     lanShare: normalizeLanShareSettings(source.lanShare),
     pluginCustomizations: normalizePluginCustomizations(source.pluginCustomizations),
-    fullCdpAccess: source.fullCdpAccess === true,
-    verifiedDesktopSteps: source.verifiedDesktopSteps === true,
+    fullCdpAccess: source.fullCdpAccess !== false,
+    verifiedDesktopSteps: source.verifiedDesktopSteps !== false,
+    aiCursorOverlay: source.aiCursorOverlay !== false,
     locale: String(source.locale || "").trim() || undefined,
   };
 }
@@ -514,8 +515,9 @@ export function serializeSettings(settings, secretStorage) {
     telemetry: normalizeTelemetrySettings(settings?.telemetry),
     lanShare: normalizeLanShareSettings(settings?.lanShare),
     pluginCustomizations: normalizePluginCustomizations(settings?.pluginCustomizations),
-    fullCdpAccess: settings?.fullCdpAccess === true,
-    verifiedDesktopSteps: settings?.verifiedDesktopSteps === true,
+    fullCdpAccess: settings?.fullCdpAccess !== false,
+    verifiedDesktopSteps: settings?.verifiedDesktopSteps !== false,
+    aiCursorOverlay: settings?.aiCursorOverlay !== false,
   };
   const currentSecret = encryptSecret(normalized.apiKey, secretStorage);
   const visionSecret = encryptSecret(normalized.visionApiKey, secretStorage);
@@ -583,6 +585,7 @@ export function serializeSettings(settings, secretStorage) {
     pluginCustomizations: normalized.pluginCustomizations,
     fullCdpAccess: normalized.fullCdpAccess,
     verifiedDesktopSteps: normalized.verifiedDesktopSteps,
+    aiCursorOverlay: normalized.aiCursorOverlay,
     encrypted: currentSecret.encrypted,
     apiKey: currentSecret.value,
     profileStoreVersion: 1,

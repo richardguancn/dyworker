@@ -60,7 +60,7 @@ export function toolDefinitions(settings = null) {
         offset: integerProperty("起始行号（1 起）", 1, 10000000),
         limit: integerProperty("最大行数（默认 2000，上限 5000）", 1, 5000),
       }, ["path"]),
-    functionTool("view_image", "查看本地图片画面（PNG/JPEG/WebP/GIF/BMP）。",
+    functionTool("view_image", "查看本地图片画面（PNG/JPEG/WebP/GIF/BMP）。仅用于：1) 非文本/扫描件图片或图片型 PDF；2) 设计/排版时截图核对视觉效果；3) 用户指定分析的本地图片。HTML、文本、代码、数据报告必须直接 read_file 或脚本解析，禁止渲染截图后再看图；仅向用户展示图片直接用 Markdown 语法，无需调用本工具。",
       { path: stringProperty("图片路径") }, ["path"]),
     functionTool("ocr_file", "GLM-OCR 云端识字（需用户同意上传；文字型 PDF 优先 read_file）。",
       {

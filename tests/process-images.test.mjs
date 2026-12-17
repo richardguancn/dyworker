@@ -19,7 +19,10 @@ test('查看图片工具实际读取图片供模型理解，保留可展开记�
   const bytes = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=';
   try {
     await fs.writeFile(path.join(root,'示例.png'),Buffer.from(bytes,'base64'));
-    assert.ok(toolDefinitions().some(t=>t.function.name==='view_image'));
+    const viewImageDef = toolDefinitions().find(t=>t.function.name==='view_image');
+    assert.ok(viewImageDef);
+    assert.match(viewImageDef.function.description, /禁止渲染截图后再看图/);
+    assert.match(viewImageDef.function.description, /直接用 Markdown 语法/);
     assert.deepEqual(externalPathsForTool(new Workspace(root), 'view_image', {path:'/outside/image.png'}), ['/outside/image.png']);
     for (const file of ['示例.png','missing.png']) {
       const events=[];let round=0;let received;

@@ -49,12 +49,16 @@ test('Windows 打包钩子将匹配版本的二进制放到 Koffi 的实际查�
     const { Arch } = require('builder-util');
     const context = { electronPlatformName: 'win32', arch: Arch.x64, appOutDir,
       packager: { projectDir: f.projectDir, appInfo: { productFilename: 'DYWorker' } } };
-    await assert.rejects(afterPack(context), /安装包缺少本机应用操作文件/);
-    for (const asset of ['LICENSE', 'THIRD_PARTY_NOTICES.md', 'windows/amd64/open-computer-use.exe']) {
-      f.write(path.join(appOutDir, 'resources/computer-use', asset), 'computer-use fixture');
-    }
+    f.write(path.join(f.projectDir, 'node_modules/@trycua/cua-driver/package.json'), '{"name":"@trycua/cua-driver","version":"0.76.2"}');
+    f.write(path.join(f.projectDir, 'node_modules/@trycua/cua-driver-win32-x64-msvc/package.json'), '{"name":"@trycua/cua-driver-win32-x64-msvc","version":"0.76.2"}');
+    f.write(path.join(f.projectDir, 'node_modules/@trycua/cua-driver-win32-x64-msvc/cua_driver_node_runtime.node'), 'cua node fixture');
+    f.write(path.join(f.projectDir, 'node_modules/@trycua/cua-driver-win32-x64-msvc/cua_driver_sdk.dll'), 'cua dll fixture');
+    await assert.rejects(afterPack(context), /应用包缺少 @trycua\/cua-driver 核心文件/);
+    f.write(path.join(packaged, 'node_modules/@trycua/cua-driver/package.json'), '{"name":"@trycua/cua-driver","version":"0.76.2"}');
+    f.write(path.join(packaged, 'node_modules/@trycua/cua-driver/dist/index.js'), 'export {};');
     await afterPack(context);
     assert.equal(fs.readFileSync(path.join(packaged, 'node_modules/koffi/build/koffi/win32_x64/koffi.node'), 'utf8'), 'native fixture');
+    assert.equal(fs.readFileSync(path.join(packaged, 'node_modules/@trycua/cua-driver-win32-x64-msvc/cua_driver_node_runtime.node'), 'utf8'), 'cua node fixture');
   }
 });
 

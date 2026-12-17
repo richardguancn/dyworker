@@ -1,5 +1,5 @@
 import { EXIT_CODES, type ParsedCliArgs } from "../args.mts";
-import { channelAccounts, cliWorkspaceModel, startDirectChannels } from "../remote/service.mts";
+import { channelAccounts, checkCliWorkspaceModel, startDirectChannels, workspaceModelIssue } from "../remote/service.mts";
 import { channelIds, openDirectStore, type Channel } from "../remote/state.mts";
 
 import { policyFile, readWorkspace } from "../remote/workspace.mts";
@@ -63,8 +63,9 @@ export async function runChannelCommand(parsed: ParsedCliArgs, context: {
         if (!account) throw new Error("请先配置此渠道。");
         const entry = readWorkspace(home, id);
         if (!entry) throw new Error("请先在 " + policyFile(home) + " 配置对应渠道的远程工作区。");
-        if (entry.policy.modelProfile && !await cliWorkspaceModel(home, entry.policy.modelProfile)) {
-          throw new Error("指定的 CLI 模型无可用的 HTTPS Chat Completions 凭据，请先 dyw auth login。");
+        if (entry.policy.modelProfile) {
+          const model = await checkCliWorkspaceModel(home, entry.policy.modelProfile);
+          if (model.ok === false) throw new Error(workspaceModelIssue(model.reason));
         }
         db.enableWorkspace(id, account.bot, entry.digest);
         const projects = Object.keys(entry.policy.projects);

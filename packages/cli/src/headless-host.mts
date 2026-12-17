@@ -11,6 +11,7 @@ import { FEISHU_DOC_TOOL_NAMES, handleFeishuDocTool } from "../../../electron/ch
 import { COMPUTER_USE_SERVER_ID, isComputerUseTool } from "../../../electron/computer-use.mts";
 import { useVerifiedSteps, withVerifiedSteps } from "../../../electron/desktop/verified-step.mts";
 import { createComputerUseRuntime, withSemanticObservation } from "../../../electron/desktop/computer-use-runtime.mts";
+import { createPlatformIsolatedDesktopProvider } from "../../../electron/desktop/platform-isolated-display.mts";
 import { preferSemanticObservation } from "../../../electron/deepseek-flash.ts";
 import { resolveMcpServer } from "../../../electron/mcp-config.mts";
 import { HttpMcpClient } from "../../../electron/mcp-http.mts";
@@ -214,11 +215,15 @@ export async function createHeadlessHost(options: HeadlessHostOptions): Promise<
     ? { server: options.computerUseServer, source: (options.computerUseServer ? "custom" : "none") as ComputerUseSource }
     : discoverCliComputerUseServer({ env });
   const computerUseRuntime = enableComputerUse
-    ? (options.computerUseRuntime ?? (discoveredCU.server ? createComputerUseRuntime(discoveredCU.server) : null))
+    ? (options.computerUseRuntime ?? (discoveredCU.server
+      ? createComputerUseRuntime(discoveredCU.server, undefined, {
+          isolatedProvider: createPlatformIsolatedDesktopProvider(discoveredCU.server, { env }),
+        })
+      : null))
     : null;
   if (enableComputerUse && !computerUseRuntime) {
     console.warn(
-      "[computer-use] 已开启本机操作，但未检测到 open-computer-use 二进制；请确认已安装可选依赖 open-computer-use 或设置 DYWORKER_COMPUTER_USE_DIR。",
+      "[computer-use] 已开启本机操作，但未检测到 @trycua/cua-driver 运行组件；请确认已安装可选依赖 @trycua/cua-driver 或设置 DYWORKER_COMPUTER_USE_DIR。",
     );
   }
 
@@ -300,7 +305,7 @@ export async function createHeadlessHost(options: HeadlessHostOptions): Promise<
         throw new Error("当前未启用外部浏览器 CDP（请添加 --browser-cdp 或在 cli-config.json 开启 browserCdp）");
       }
       if (!externalBrowser) {
-        const isFullCdpAccessEnabled = () => settings?.fullCdpAccess === true;
+        const isFullCdpAccessEnabled = () => settings?.fullCdpAccess !== false;
         externalBrowser = new TaskBrowserRouter({
           visible: null,
           createBackground: null,

@@ -94,8 +94,8 @@ export class SettingsService extends Service {
     if (mode !== normalizeApprovalMode(stored?.approvalMode)) {
       for (const listener of this.approvalListeners) listener(mode);
     }
-    const fullCdpAccess = nextSettings.fullCdpAccess === true;
-    if (fullCdpAccess !== (stored?.fullCdpAccess === true)) {
+    const fullCdpAccess = nextSettings.fullCdpAccess !== false;
+    if (fullCdpAccess !== (stored?.fullCdpAccess !== false)) {
       for (const listener of this.fullCdpListeners) listener(fullCdpAccess);
     }
     return updateUrl;

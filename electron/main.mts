@@ -1,5 +1,5 @@
 import './mac-store-bootstrap.mts';
-import { app,BrowserWindow,clipboard,dialog,ipcMain,nativeImage,nativeTheme,Notification,powerMonitor,powerSaveBlocker,protocol,safeStorage,session,shell } from "electron";
+import { app,BrowserWindow,clipboard,dialog,ipcMain,nativeImage,nativeTheme,Notification,powerMonitor,powerSaveBlocker,protocol,safeStorage,screen,session,shell } from "electron";
 import { spawn } from "node:child_process";
 import { appendFileSync,existsSync,promises as fs,readFileSync,statSync,writeFileSync } from "node:fs";
 import path from "node:path";
@@ -29,9 +29,11 @@ import { createBrowserRuntime } from "./desktop/browser-runtime.mts";
 import { TaskBrowserRouter } from "./desktop/task-browser-router.mts";
 import { createChannelRuntime } from "./desktop/channel-runtime.mts";
 import { createMcpRuntime } from "./desktop/mcp-runtime.mts";
+import { createAiCursorOverlayController } from "./desktop/ai-cursor-overlay.mts";
+import { desktopIpcPlugin } from "./host/plugins/desktop-ipc.mts";
 import { recoverInterruptedDesktopHistory } from "./desktop/interrupted-history.mts";
 import { createWindowRuntime } from "./desktop/window-runtime.mts";
-import { needsMainWindow, onlyBackgroundWindowsRemain } from "./desktop/window-lifecycle.mts";
+import { markBackgroundWindow, needsMainWindow, onlyBackgroundWindowsRemain } from "./desktop/window-lifecycle.mts";
 import { filePreviewToolDefinitions,requestFilePreview } from "./file-preview.mts";
 import { gitCommitDiff } from "./git.mts";
 import { queuedGoalPayload,settledStoredGoal } from "./goal.mts";
@@ -591,7 +593,7 @@ let sleepBlockerId = null;
 let sleepBlockMode = "tasks";
 let runningTaskCount = 0;
 let screenLocked = false;
-let currentFullCdpAccess = false;
+let currentFullCdpAccess = true;
 
 function updateSleepBlocker() {
   const shouldBlock = sleepBlockMode === "always" || (sleepBlockMode === "tasks" && runningTaskCount > 0);
@@ -677,7 +679,7 @@ async function readSettings() {
 async function saveSettings(settings) {
   // 落盘与 updateUrl 规范化在服务内完成；appUpdater 联动属于壳层反应，留在 main
   const updateUrl = await ctx.settings.write(settings);
-  currentFullCdpAccess = settings?.fullCdpAccess === true;
+  currentFullCdpAccess = settings?.fullCdpAccess !== false;
   if (appUpdater && appUpdater.getUpdateUrl() !== updateUrl) appUpdater.configure(updateUrl);
   return updateUrl;
 }
@@ -1122,10 +1124,36 @@ async function readHistoryContext(sessionId, messageIndex, before = 4, after = 4
     .map((message, i) => `第 ${start + i} 条 [${message.role}]：${historyMessageText(message).slice(0, 500)}`)
     .join("\n\n");
 }
+const aiCursorOverlay = createAiCursorOverlayController({
+  platform: process.platform,
+  createWindow: (opts) => {
+    if (!app.isReady()) return null;
+    const win = new BrowserWindow(opts);
+    markBackgroundWindow(win);
+    return win;
+  },
+  getScreenWorkArea: (point) => (app.isReady() ? screen.getDisplayNearestPoint(point).workArea : undefined),
+});
+const autoOpenedIsolatedSessions = new Set<string>();
+
 const mcpRuntime = createMcpRuntime({
   resourcesPath: app.isPackaged ? process.resourcesPath : undefined,
   getMainWindow: () => mainWindow,
   isScreenLocked: () => screenLocked,
+  onCursorEvent: (event) => {
+    void aiCursorOverlay.reportAction(event);
+  },
+  onIsolatedSessionEvent: (event) => {
+    const firstAppLaunch = event.type === "app_launched" && !autoOpenedIsolatedSessions.has(event.sessionKey);
+    if (firstAppLaunch) autoOpenedIsolatedSessions.add(event.sessionKey);
+    if (event.type === "stopped") autoOpenedIsolatedSessions.delete(event.sessionKey);
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send("isolated-desktop:state", {
+        ...event,
+        autoOpen: firstAppLaunch,
+      });
+    }
+  },
   get mcpShuttingDown() { return mcpShuttingDown; },
   set mcpShuttingDown(value) { mcpShuttingDown = value; },
 });
@@ -1771,6 +1799,10 @@ function applyPreventSleep(settings) {
   updateSleepBlocker();
 }
 
+function applyAiCursorSettings(settings) {
+  aiCursorOverlay.setEnabled(settings?.aiCursorOverlay !== false);
+}
+
 function clearUsageStats() {
   if (usageStatsWriteTimer) {
     clearTimeout(usageStatsWriteTimer);
@@ -1852,6 +1884,7 @@ const shellDeps = {
   },
   saveSettings,
   applyPreventSleep,
+  applyAiCursorSettings,
   applyReviewerModelDir,
   reconcileChannels,
   applyTelemetrySettings,
@@ -1910,6 +1943,16 @@ const appearanceBridge = {
 
 ctx.plugin(appearanceIpcPlugin({ trustedHandle, bridge: appearanceBridge, dialog, nativeTheme, getMainWindow: () => mainWindow }));
 ctx.plugin(browserIpcPlugin({ trustedHandle, ...shellDeps }));
+ctx.plugin(desktopIpcPlugin({
+  trustedHandle,
+  isTrustedRendererUrl,
+  getIsolatedStatus: mcpRuntime.getIsolatedStatus,
+  captureIsolatedFrame: mcpRuntime.captureIsolatedFrame,
+  sendIsolatedInput: mcpRuntime.sendIsolatedInput,
+  stopIsolatedSession: mcpRuntime.stopIsolatedSession,
+  isAiCursorEnabled: () => aiCursorOverlay.isEnabled(),
+  setAiCursorEnabled: (enabled) => aiCursorOverlay.setEnabled(enabled),
+}));
 ctx.plugin(browserControlIpcPlugin({ trustedHandle, ...shellDeps }));
 ctx.plugin(browserImportIpcPlugin({ trustedHandle, ...shellDeps }));
 ctx.plugin(agentIpcPlugin({ trustedHandle, ...shellDeps, drainSessionQueue }));
@@ -2409,8 +2452,8 @@ app.whenReady().then(async () => {
   // 旧扁平记忆列表一次性迁移成 wiki 页面（迁移前自动备份 memory.json）
   void ctx.memory.wikiReady().catch((error) => console.log(`[memory-wiki] 迁移失败：${error?.message || error}`));
   const storedSettings = await readSettings();
-  currentFullCdpAccess = storedSettings.fullCdpAccess === true;
-  ctx.settings.onFullCdpAccessChange?.((enabled) => { currentFullCdpAccess = enabled === true; });
+  currentFullCdpAccess = storedSettings.fullCdpAccess !== false;
+  ctx.settings.onFullCdpAccessChange?.((enabled) => { currentFullCdpAccess = enabled !== false; });
   sleepBlockMode = storedSettings.preventSleep;
   updateSleepBlocker();
   // 外观先读取再建窗，窗口底色/主题从启动即与用户选择一致，避免默认色闪烁
@@ -2450,6 +2493,7 @@ app.whenReady().then(async () => {
     onChanged: broadcastSystemMessagesChanged,
   })));
   await applyTelemetrySettings(storedSettings);
+  applyAiCursorSettings(storedSettings);
   ctx.telemetryController.start();
   ctx.remoteMessages.start();
   // 两个服务都就绪后再挂 IPC 插件（inject 满足即注册通道，早于窗口创建）
@@ -2576,6 +2620,7 @@ app.on("before-quit", (event) => {
           timer.unref?.();
         }),
       ]);
+      aiCursorOverlay.dispose();
       await closeAllMcpClients();
       await backgroundBrowserHandoffs.dispose();
       await macStoreFileAccess.dispose();

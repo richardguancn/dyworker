@@ -783,7 +783,7 @@ test("内置浏览器可以多开标签页：⌘T/+ 菜单/工具栏 + 都新开
   assert.match(browserSource, /listTabs;\s*\nactivateTab;\s*\ncloseTab;/);
   assert.match(browserSource, /browser__tabs activate 必须提供 tabId 参数/);
   assert.match(browserSource, /return this\.tabListResult\(\);/);
-  assert.match(browserSource, /return this\.activateTabById\(args\?\.tabId\);/);
+  assert.match(browserSource, /return this\.activateTabById\(args\?\.tabId, captureScreenshot\);/);
   assert.match(browserSource, /if \(args\?\.tabId\) return this\.closeTabById\(args\.tabId\);/);
   assert.match(browserSource, /助手受控页/);
 });
@@ -1101,7 +1101,8 @@ test("技能库设置贯通配置、主进程和渲染端", () => {
 });
 
 test("Computer Use 在三个平台作为基础能力自动接入", () => {
-  assert.match(main, /createComputerUseRuntime\(discoverComputerUseServer\(/);
+  assert.match(main, /discoverComputerUseServer\(/);
+  assert.match(main, /createComputerUseRuntime\(/);
   assert.match(main, /stopComputerUse/);
   assert.match(main, /COMPUTER_USE_SERVER_ID/);
   assert.match(main, /closeAllMcpClients/);

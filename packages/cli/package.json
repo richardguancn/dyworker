@@ -1,6 +1,6 @@
 {
   "name": "@dyworker/cli",
-  "version": "0.4.2",
+  "version": "0.5.0",
   "description": "DYWorker 无头命令行工具（dyw）—— 本地及服务器 AI 办公与自动化助手",
   "license": "MIT",
   "type": "module",
@@ -101,7 +101,7 @@
     "zod": "^4.6.5"
   },
   "optionalDependencies": {
-    "open-computer-use": "1.1.4",
+    "@trycua/cua-driver": "0.76.2",
     "weixin-clawbot": "^1.0.0"
   }
 }

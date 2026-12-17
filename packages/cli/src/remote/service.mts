@@ -31,7 +31,12 @@ export async function channelAccounts(home: string, env: Env) {
 
 // 单次纯文本模型调用：只把用户主动 /ask 的内容交给明确指定的服务。
 // 不调用本地会话引擎，不解析 @文件、工具、历史消息或记忆，不接收模型返回的操作。
-function chatConfig(env: Env) {
+type TextModel = { key: string; model: string; url: URL; protocol: "chat" | "responses" };
+type ModelCheck =
+  | { ok: true; config: TextModel }
+  | { ok: false; reason: "profile_missing" | "credentials_missing" | "invalid_endpoint" | "https_required" | "unsupported_path" };
+
+function chatConfig(env: Env): TextModel | null {
   if (env.DYWORKER_CHANNEL_CHAT !== "1") return null;
   const key = env.DYWORKER_CHANNEL_API_KEY?.trim();
   const model = env.DYWORKER_CHANNEL_MODEL?.trim();
@@ -39,45 +44,71 @@ function chatConfig(env: Env) {
   if (!url || url.protocol !== "https:" || url.username || url.password || url.search || url.hash || !key || !model) {
     throw new Error("纯文本问答需单独配置 HTTPS 的 DYWORKER_CHANNEL_CHAT_URL、DYWORKER_CHANNEL_MODEL 和 DYWORKER_CHANNEL_API_KEY。");
   }
-  return { key, model, url };
+  return { key, model, url, protocol: "chat" };
 }
 
-export async function cliWorkspaceModel(home: string, profile: string) {
+export async function checkCliWorkspaceModel(home: string, profile: string): Promise<ModelCheck> {
   const credentials = await readCliCredentials(home);
   const keyName = profile === "@default" ? credentials.defaultProfile : profile;
   const selected = keyName
     ? credentials.profiles && Object.hasOwn(credentials.profiles, keyName) ? credentials.profiles[keyName] : null
     : credentials;
-  const value = selected?.endpoint;
-  const model = selected?.model;
-  const key = selected?.apiKey;
-  if (typeof value !== "string" || typeof key !== "string" || !key.trim() ||
-      typeof model !== "string" || !model.trim()) return null;
+  if (!selected) return { ok: false, reason: "profile_missing" };
+  const value = selected.endpoint;
+  const model = selected.model;
+  const key = selected.apiKey;
+  if (typeof value !== "string" || !value.trim() || typeof key !== "string" || !key.trim() ||
+      typeof model !== "string" || !model.trim()) return { ok: false, reason: "credentials_missing" };
   const url = URL.parse(value.trim());
-  if (!url || url.protocol !== "https:" || url.username || url.password || url.search || url.hash) return null;
+  if (!url || url.username || url.password || url.search || url.hash) return { ok: false, reason: "invalid_endpoint" };
+  if (url.protocol !== "https:") return { ok: false, reason: "https_required" };
   const pathname = url.pathname.replace(/\/+$/, "");
-  if (pathname === "") url.pathname = "/v1/chat/completions";
-  else if (!pathname.endsWith("/chat/completions")) {
-    if (!/\/v[1-9]\d*(?:beta\d*)?$/.test(pathname)) return null;
+  let protocol: TextModel["protocol"] = "chat";
+  if (pathname.endsWith("/responses")) {
+    protocol = "responses";
+    url.pathname = pathname;
+  } else if (pathname === "") {
+    url.pathname = "/v1/chat/completions";
+  } else if (pathname.endsWith("/chat/completions")) {
+    url.pathname = pathname;
+  } else if (/\/v[1-9]\d*(?:beta\d*)?$/.test(pathname)) {
     url.pathname = pathname + "/chat/completions";
-  } else url.pathname = pathname;
-  return { url, model: model.trim(), key: key.trim() };
+  } else {
+    return { ok: false, reason: "unsupported_path" };
+  }
+  return { ok: true, config: { url, model: model.trim(), key: key.trim(), protocol } };
+}
+
+export function workspaceModelIssue(reason: Extract<ModelCheck, { ok: false }>["reason"]) {
+  switch (reason) {
+    case "profile_missing": return "工作区指定的 CLI 模型配置不存在。请用相同账号和 DYWORKER_HOME 执行 dyw auth status，核对 modelProfile 和默认配置。";
+    case "credentials_missing": return "当前服务账号的数据目录没有保存完整的 CLI 模型凭据（地址、模型名及密钥）。请用相同账号和 DYWORKER_HOME 执行 dyw auth status；桌面配置、环境变量不作为渠道的模型凭据。";
+    case "invalid_endpoint": return "保存的 CLI 模型端点地址无效或包含用户名、密码、查询参数或片段。请检查原配置，不要在地址里附带凭据。";
+    case "https_required": return "保存的 CLI 模型端点不是 HTTPS；QQ 工作区不会通过 HTTP 发送模型密钥。请改用服务商的 HTTPS 地址。";
+    case "unsupported_path": return "保存的 HTTPS 端点路径不是受支持的 API 根地址或版本目录，且不以 /chat/completions 或 /responses 结尾。请检查服务商给出的地址。";
+  }
+}
+
+export async function cliWorkspaceModel(home: string, profile: string) {
+  const result = await checkCliWorkspaceModel(home, profile);
+  return result.ok ? result.config : null;
 }
 
 async function ask(
-  question: string, config: ReturnType<typeof chatConfig>, fetchImpl: typeof fetch, signal: AbortSignal,
+  question: string, config: TextModel | null, fetchImpl: typeof fetch, signal: AbortSignal,
 ) {
   if (!config) return "本机尚未开启远程问答。可使用 /status 和私聊记忆。";
+  const input = [
+    { role: "system", content: "你是 DYWorker 纯文本问答助手，没有工具或服务器权限，不可声称已执行操作。" },
+    { role: "user", content: question },
+  ];
+  const payload = config.protocol === "responses"
+    ? { model: config.model, stream: false, max_output_tokens: 512, store: false, input }
+    : { model: config.model, stream: false, max_tokens: 512, messages: input };
   const response = await fetchImpl(config.url, {
     method: "POST", redirect: "error", signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
     headers: { Authorization: "Bearer " + config.key, "Content-Type": "application/json" },
-    body: JSON.stringify({
-      model: config.model, stream: false, max_tokens: 512,
-      messages: [
-        { role: "system", content: "你是 DYWorker 纯文本问答助手，没有工具或服务器权限，不可声称已执行操作。" },
-        { role: "user", content: question },
-      ],
-    }),
+    body: JSON.stringify(payload),
   });
   if (!response.ok) throw new Error();
   // 对压缩后响应也按实际解码字节数设限，避免模型返回异常大 JSON。
@@ -94,7 +125,25 @@ async function ask(
       chunks.push(value);
     }
   } finally { await reader.cancel().catch(() => {}); }
-  const result = JSON.parse(Buffer.concat(chunks).toString("utf8"))?.choices?.[0]?.message;
+  const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  if (config.protocol === "responses") {
+    if (body?.status !== "completed" || !Array.isArray(body.output)) throw new Error();
+    // 仅接受助手最终文本。推理不发到 QQ，任何工具调用或未知输出都不作答。
+    const text: string[] = [];
+    for (const item of body.output) {
+      if (item?.type === "reasoning") continue;
+      if (item?.type !== "message" || item.role !== "assistant" || !Array.isArray(item.content) ||
+          (item.status != null && item.status !== "completed")) throw new Error();
+      for (const part of item.content) {
+        if (part?.type !== "output_text" || typeof part.text !== "string") throw new Error();
+        text.push(part.text);
+      }
+    }
+    const answer = text.join("\n").trim();
+    if (!answer) throw new Error();
+    return answer.slice(0, 1600);
+  }
+  const result = body?.choices?.[0]?.message;
   if (result?.tool_calls || result?.function_call || typeof result?.content !== "string" || !result.content.trim()) {
     throw new Error();
   }
@@ -166,7 +215,7 @@ export async function startDirectChannels(options: {
             scoped = Boolean(profile);
             const chat = profile ? await cliWorkspaceModel(home, profile) : config;
             if (scoped && owner && grant && !await authorize(owner, grant.digest).catch(() => false)) return;
-            reply = profile && !chat ? "授权的 CLI 模型不可用：请在服务账号下检查 dyw auth login 和 HTTPS Chat Completions 端点。"
+            reply = profile && !chat ? "授权的 CLI 模型不可用：请在服务账号下检查 dyw auth status 和已配置的 HTTPS 端点。"
               : await ask(result.question, chat, request, controller.signal).catch(() => "问答暂不可用，未执行工具或自动重试。");
           }
           if (owner && grant && (msg.text.trim() === "/status" || reply?.startsWith("可用：/status")) &&

@@ -13,12 +13,46 @@ import { BrowserControlManager } from '../electron/browser-control.mts';
 import { browserToolDefinitions } from '../electron/browser.mts';
 import { classify } from '../electron/risk.mts';
 import { browserKeyDefinition } from '../electron/browser-keyboard.mts';
-import { validateDesktopClick } from '../electron/desktop/click-parameters.mts';
+import { createComputerUseRuntime } from '../electron/desktop/computer-use-runtime.mts';
+import { COMPUTER_USE_TOOL_PREFIX } from '../electron/computer-use.mts';
 
-test('桌面控件右键与双击保留目标、按键和次数，并拒绝越界或含糊参数', () => {
-  assert.throws(() => validateDesktopClick({ element_index: 'e1', x: 1, y: 2 }), /只能选择/);
-  assert.throws(() => validateDesktopClick({ mouse_button: 'invalid' }), /鼠标按键/);
-  assert.throws(() => validateDesktopClick({ click_count: 0 }), /点击次数/);
+test('桌面点击校验：拒绝单边坐标与宿主机双击裸坐标', async t => {
+  const runtime = createComputerUseRuntime(
+    { command: 'unused', platform: 'darwin', arch: 'arm64', kind: 'cua-driver' },
+    () => ({
+      tools: [
+        { name: 'list_apps', inputSchema: { type: 'object', properties: {} } },
+        { name: 'get_window_state', inputSchema: { type: 'object', properties: { pid: { type: 'integer' }, window_id: { type: 'integer' }, include_screenshot: { type: 'boolean' }, include_accessibility_tree: { type: 'boolean' } } } },
+        { name: 'click', inputSchema: { type: 'object', properties: { pid: { type: 'integer' }, window_id: { type: 'integer' }, x: { type: 'number' }, y: { type: 'number' } } } },
+        { name: 'double_click', inputSchema: { type: 'object', properties: { pid: { type: 'integer' }, window_id: { type: 'integer' }, x: { type: 'number' }, y: { type: 'number' } } } },
+      ],
+      async connect() {},
+      async close() {},
+      async callTool(name) {
+        if (name === 'list_apps') return { text: '', structuredContent: { apps: [{ pid: 77, running: true, active: false }] }, images: [] };
+        if (name === 'get_window_state') {
+          return {
+            text: '',
+            structuredContent: { pid: 77, window_id: 9, elements: [] },
+            images: [{ mimeType: 'image/png', data: 'iVBORw0KGgoAAAANSUhEUgAAAAoAAAAKCAYAAACNMs+9AAAAFklEQVR42mNk+M9Qz0AEYBxVSF+FABJADveWkH6oAAAAAElFTkSuQmCC' }],
+          };
+        }
+        return { text: 'ok', images: [] };
+      },
+    }),
+  );
+  t.after(() => runtime.stopAll());
+  const scope = { sessionId: 'align-s', runId: 'align-r' };
+  const obs = await runtime.call(COMPUTER_USE_TOOL_PREFIX + 'get_window_state', { pid: 77, window_id: 9, include_screenshot: true }, scope);
+  const observation_id = obs.result.match(/观察编号：([^\n]+)/)?.[1];
+  const halfCoord = await runtime.call(COMPUTER_USE_TOOL_PREFIX + 'click', { pid: 77, window_id: 9, observation_id, x: 5 }, scope);
+  assert.equal(halfCoord.ok, false);
+  assert.match(halfCoord.result, /必须同时提供有效的 x 与 y/);
+  const obs2 = await runtime.call(COMPUTER_USE_TOOL_PREFIX + 'get_window_state', { pid: 77, window_id: 9, include_screenshot: true }, scope);
+  const observation_id2 = obs2.result.match(/观察编号：([^\n]+)/)?.[1];
+  const doubleBare = await runtime.call(COMPUTER_USE_TOOL_PREFIX + 'double_click', { pid: 77, window_id: 9, observation_id: observation_id2, x: 5, y: 5 }, scope);
+  assert.equal(doubleBare.ok, false);
+  assert.match(doubleBare.result, /禁止对 double_click 使用坐标/);
 });
 
 test('浏览器快捷键解释修饰键、方向键、删除键和跨平台全选', () => {
@@ -103,7 +137,7 @@ test('常驻规则不静默放行 Linux 共享桌面工具，且不影响替我�
   }
 
   assert.match(reviewActionFacts({ kind: 'plugin__dyworker_linux_computer_use__click', args: { use_shared_desktop: true } }), /当前可见桌面会话/);
-  assert.match(reviewActionFacts({ kind: 'mcp__computer-use__launch_app', args: { app: 'Notes', background: false } }), /Linux 当前桌面/);
+  assert.match(reviewActionFacts({ kind: 'mcp__computer-use__launch_app', args: { app: 'Notes', background: false } }), /当前桌面共享输入或截图/);
   assert.match(reviewActionFacts({ kind: 'browser__open', args: { url: 'https://example.com', sessionSource: 'firefox' } }), /sessionSource=firefox/);
   assert.equal(requiresFullParameterReview({ kind: 'plugin__dyworker_linux_computer_use__click', args: { use_shared_desktop: true } }), true);
   assert.equal(requiresFullParameterReview({ kind: 'mcp__computer-use__launch_app', args: { app: 'Notes', background: false } }), true);

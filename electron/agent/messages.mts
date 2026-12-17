@@ -180,8 +180,9 @@ function isDesktopScreenshotRecord(message) {
 }
 
 const desktopInteractionSteps = new Set([
-  "get_app_state", "get_shared_app_state", "click", "press_key", "type_text", "set_value",
-  "scroll", "drag", "select_text", "perform_secondary_action",
+  "get_window_state", "get_app_state", "get_shared_app_state", "get_isolated_desktop_state",
+  "verify_state", "click", "double_click", "right_click", "press_key", "hotkey",
+  "type_text", "set_value", "invoke_menu", "scroll", "drag", "select_text", "perform_secondary_action",
 ]);
 export const isTransientDesktopTool = (name: string) => desktopInteractionSteps.has(computerUseAction(name));
 const desktopHistoryPrefix = "[早前桌面操作记录]";

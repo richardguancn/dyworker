@@ -7,7 +7,7 @@ export function settingsIpcPlugin(deps) {
   return {
     name: "ipc:settings",
     apply(ctx) {
-      const { trustedHandle, saveSettings, applyPreventSleep, applyReviewerModelDir, applyAsrSettings, applyTtsSettings, applyDecisionSettings, warmDecisionService, reconcileChannels, applyTelemetrySettings, applyLanShareSettings } = deps;
+      const { trustedHandle, saveSettings, applyPreventSleep, applyAiCursorSettings, applyReviewerModelDir, applyAsrSettings, applyTtsSettings, applyDecisionSettings, warmDecisionService, reconcileChannels, applyTelemetrySettings, applyLanShareSettings } = deps;
 
       trustedHandle("settings:mcp-stats", async () => deps.mcpStats());
 
@@ -22,6 +22,7 @@ export function settingsIpcPlugin(deps) {
         try {
           const updateUrl = await saveSettings(settings);
           applyPreventSleep(settings);
+          applyAiCursorSettings?.(settings);
           applyReviewerModelDir(settings);
           applyAsrSettings(settings);
           applyTtsSettings(settings);

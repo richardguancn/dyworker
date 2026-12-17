@@ -70,9 +70,11 @@ DeepSeek 官方预设使用 `deepseek-flash`（[2026-12-14 更新至 V4.1-Flash-
 
 ### 🖥️ 本机操作与国产化支持
 
-- 本机应用操作使用 [Open Computer Use v1.1.4](https://github.com/iFurySt/open-computer-use/releases/tag/v1.1.4)，可查看和操作 macOS、Windows 和 Linux 上正在运行的应用。随 DYWorker 安装包分发，无需安装 Codex CLI。
-- 原生支持麒麟 V10（ARM64）和 UOS：一条命令打出 `.deb` 安装包，直接安装。
-- macOS 需要 14 或更新版本，首次使用需在系统设置中为 Open Computer Use 授予辅助功能和屏幕录制权限。Linux 需要已登录的图形会话和系统无障碍组件。
+- 本机应用操作基于 [Cua Driver (`@trycua/cua-driver`)](https://github.com/trycua/cua) 实现跨平台后台操控，可查看和操作 macOS、Windows 和 Linux 上正在运行的应用，随 DYWorker 安装包分发，无需外部插件。
+- 本机操作默认严格锁定在后台窗口上下文（不置前、不向用户当前正在交互的前台窗口发送键鼠、禁止剪贴板及切窗快捷键），绝不静默占用系统鼠标与键盘；若目标控件不支持后台无感投递，会安全拒绝并提示改用 `element_token`、`set_value`、`invoke_menu` 或 `browser__*`。只有在宿主机启动前显式设置 `DYWORKER_CUA_ALLOW_SHARED_INPUT=1` 且人工确认后，才允许按需授权前台交互。
+- Linux 下进一步提供轻量化 `Xvfb` 独立隔离桌面模式（无需 Docker/VM），可在隔离显示器上全能执行无障碍缺失应用的点击、拖拽与快捷键，对主桌面鼠键 0 占用。
+- 原生支持麒麟 V10（ARM64，需 `glibc >= 2.30`）和 UOS：一条命令打出 `.deb` 安装包，直接安装。
+- macOS 需要 13 或更新版本，首次使用需在系统设置中为 DYWorker 授予辅助功能和屏幕录制权限。Linux 需要已登录的图形会话和系统无障碍组件。
 - 系统级能力通过 systemd-logind / freedesktop D-Bus 对接，麒麟/UOS 上尽力支持，不支持时静默降级，不会报错崩溃。
 
 ### 🔍 执行过程与文件审阅
