@@ -155,7 +155,8 @@ export function isReviewerEligible({ name = "", args = {}, hookRequiresApproval 
     }
     if (!hasExecutableHead) return false;
   }
-  return !(isComputerUseTool(name) && (approvalMode !== "reviewer" || computerUseAction(name) === "install_dependencies"));
+  return !(isComputerUseTool(name) && (approvalMode !== "reviewer"
+    || ["install_dependencies", "launch_isolated_app"].includes(computerUseAction(name))));
 }
 
 // 复用已有的风险信号选择审核深度，不按命令名作允许决定。参数里出现

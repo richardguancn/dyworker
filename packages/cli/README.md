@@ -51,7 +51,7 @@ cat notes.txt | dyw exec "提取关键字段" --output-schema schema.json --outp
 | `DYWORKER_FEISHU_APP_ID` / `DYWORKER_FEISHU_APP_SECRET` | 无头飞书机器人凭据 |
 | `DYWORKER_QQ_APP_ID` / `DYWORKER_QQ_APP_SECRET` | 无头 QQ 机器人凭据 |
 | `DYWORKER_WECHAT_TOKEN` / `DYWORKER_WECHAT_USER_ID` | 无头微信 ClawBot 凭据 |
-| `DYWORKER_COMPUTER_USE` / `DYWORKER_COMPUTER_USE_DIR` | 设为 `1` 时启用本机桌面应用操作（Computer Use），或覆盖 `open-computer-use` 二进制目录 |
+| `DYWORKER_COMPUTER_USE` / `DYWORKER_COMPUTER_USE_DIR` | 设为 `1` 时启用本机桌面应用操作（Computer Use），或覆盖 `@trycua/cua-driver` 驱动目录 |
 | `DYWORKER_NO_COLOR` / `NO_COLOR` | 禁用终端彩色输出 |
 
 ## 主要命令
@@ -147,7 +147,7 @@ dyw channel run                  # 仅出站连接，无 HTTP 监听；前台用
 - 在本机执行 `dyw channel workspace-enable qq`。之后在 QQ 发 `/projects`、`/tasks demo`、`/run demo test`，用返回的编号发 `/job 编号` 或 `/cancel 编号`。飞书和微信可使用各自独立的同格式策略。只支持固定任务，聊天不能追加命令、参数、文件路径或批准请求。
 - 项目在沙箱内只读映射到 `/workspace`，可写临时目录为 `/tmp`，没有服务端环境变量和网络。测试如要写缓存，应指定到 `/tmp`。每个绑定同时 1 个任务，服务全局同时 2 个；默认 120 秒，上限 600 秒。编号和结果只保留在当前服务进程内，重启后不自动重跑。
 - 默认只回传状态，不回传任何命令输出。只有任务设置 `shareOutput: true` 才把最多 1050 字的标准输出发给绑定私聊。**不会自动脱敏**，只给确定可发到第三方聊天平台的日志或报告任务开启；错误输出不会回传。用 `journalctl -u dyw-channel` 可看本地派发、结束、撤销记录。
-- `modelProfile: "@default"` 复用同一账号用 `dyw auth login` 保存的默认模型，也可写明确的配置名；不重新填写密钥。只支持保存了模型、密钥及可信 HTTPS Chat Completions 端点的 CLI 凭据；不会读桌面模型、会话或历史，也不会把工作区数据发给模型。只复用模型时用 `"projects": {}`；只派任务可去掉 `modelProfile`。未授权复用时，旧版单独配置的 `/ask` 行为不变。
+- `modelProfile: "@default"` 复用同一账号用 `dyw auth login` 保存的默认模型，也可写明确的配置名；不重新填写密钥。支持保存了模型、密钥及可信 HTTPS Chat Completions 或 Responses 端点的 CLI 凭据。Responses 请明确填完整的 `https://…/v1/responses`；仅填根地址或版本目录时仍按 Chat Completions 处理；不会读桌面模型、会话或历史，也不会把工作区数据发给模型。只复用模型时用 `"projects": {}`；只派任务可去掉 `modelProfile`。未授权复用时，旧版单独配置的 `/ask` 行为不变。
 - `dyw channel workspace-disable qq` 撤销工作区权限和本次 CLI 模型复用，保留 QQ 绑定和记忆；运行中任务发现撤销后终止。修改策略后须在本机重新执行 `workspace-enable`；不要把生产访问、删除、部署或任意 Shell 注入模板。
 
 ## Linux 常驻部署

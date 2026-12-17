@@ -1,765 +1,1571 @@
 import { randomUUID } from "node:crypto";
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
 import { setTimeout as delay } from "node:timers/promises";
-import { COMPUTER_USE_TOOL_PREFIX, computerUseAction, computerUseKeyReceipt } from "../computer-use.mts";
-import { McpClient } from "../mcp.mts";
-import { notepadApp, notepadReplace, planNotepadReplace, replaceNotepadText } from "./notepad-replace.mts";
-import { desktopDiff, validateDesktopWait } from "./observation-tools.mts";
-import { prepareVerifiedStep, readBackStep, stepReceipt, stillPending, verifiedStepCapable } from "./verified-step.mts";
-import { validateDesktopClick } from "./click-parameters.mts";
-import { isNavigationClick, macControlEvidence, macObservationText, navigationObservation } from "./macos-observation.mts";
-import { createLinuxOcclusionChecker, verifyLinuxTargetRegion, type OcclusionVerdict } from "./linux-screen-check.mts";
-import { browserFillForm, browserFillReview, browserFormFields, browserFormHint, browserFormObservation, browserFormSave,
-  browserFormUnavailable, browserFormWindow, browserInputUnverified, browserTextShortcut, fillBrowserForm, hasBrowserPage,
-  isFillableBrowserFormField, matchBrowserFormSave, planBrowserFill, readBrowserForm, verifiedBrowserChromeFocus,
-  verifiedUnfillableBrowserEditableFocus } from "./browser-fill-form.mts";
+import {
+  COMPUTER_USE_TOOL_PREFIX,
+  checkMacOSPermissions,
+  computerUseAction,
+  computerUseKeyReceipt,
+  createEmbeddedCuaDriverClient,
+  type ComputerUseClient,
+  type ComputerUseServerConfig,
+} from "../computer-use.mts";
+import { verifiedStepCapable, prepareVerifiedStep, readBackStep, stepReceipt, stillPending, type VerifiedStepPlan } from "./verified-step.mts";
+import {
+  captureFrameFromClient,
+  dispatchHumanInputToClient,
+  type DesktopCursorActionKind,
+  type IsolatedCursorState,
+  type IsolatedFrameResult,
+  type IsolatedHumanInputEvent,
+  type IsolatedSessionSnapshot,
+} from "./remote-isolated-bridge.mts";
 
-const nativeActions = new Set([
-  "click", "drag", "perform_secondary_action", "press_key", "scroll", "select_text", "set_value", "type_text",
+export type {
+  DesktopCursorActionKind,
+  IsolatedCursorState,
+  IsolatedFrameResult,
+  IsolatedHumanInputEvent,
+  IsolatedSessionSnapshot,
+};
+
+export interface DesktopCursorEvent {
+  sessionId: string;
+  runId: string;
+  isolated: boolean;
+  action: DesktopCursorActionKind;
+  x: number;
+  y: number;
+  toX?: number;
+  toY?: number;
+  hasScreenCoords: boolean;
+  label?: string;
+  pid?: number;
+  windowId?: number | string;
+  screenWidth?: number;
+  screenHeight?: number;
+  timestamp: number;
+}
+
+export interface IsolatedSessionEvent {
+  type: "created" | "app_launched" | "action" | "stopped";
+  sessionKey: string;
+  sessionId: string;
+  runId: string;
+  backend?: string;
+  display?: string;
+  command?: string;
+  cursor?: IsolatedCursorState;
+  timestamp: number;
+}
+
+export type ComputerUseClientFactory = (server: ComputerUseServerConfig) => ComputerUseClient;
+
+export interface IsolatedDesktopSession {
+  id: string;
+  display: string;
+  backend?: string;
+  client: ComputerUseClient;
+  launchApp(command: string, args?: string[], options?: { cwd?: string; env?: Record<string, string> }): Promise<{ ok: boolean; pid?: number; message: string }>;
+  captureFrame?(options?: { maxDimension?: number }): Promise<IsolatedFrameResult>;
+  sendHumanInput?(input: IsolatedHumanInputEvent): Promise<{ ok: boolean; message?: string }>;
+  close(): Promise<void>;
+}
+
+export interface IsolatedDesktopProvider {
+  isAvailable(): Promise<{ ok: boolean; reason?: string; backend?: string }>;
+  getOrCreateSession(sessionKey: string): Promise<IsolatedDesktopSession>;
+  stopSession(sessionKey: string): Promise<void>;
+  stopAll(): Promise<void>;
+}
+
+const READ_ONLY_TOOLS = new Set([
+  "list_apps",
+  "list_windows",
+  "get_window_state",
+  "verify_state",
+  "check_permissions",
 ]);
-const checkPermissions = "check_permissions";
-const sharedObservation = "get_shared_app_state";
-const observationProperty = {
-  type: "string",
-  description: "最近一次 get_app_state 返回的观察编号。每次操作后重新读取。",
-};
-const isPid = (value: string) => /^[1-9][0-9]{0,9}$/.test(value);
-const failure = (result: string) => ({ ok: false, result });
-const preflightFailure = (result: string) => ({ ok: false, preflightFailed: true, result });
-const pidOf = (text: string) => /^App=.* \(pid (\d+)\)\s*$/m.exec(text.split("\n")[0])?.[1];
 
-const toolDescriptions: Record<string, string> = {
-  list_apps: "列出可操作应用（运行中优先）及 ID/PID。",
-  get_app_state: "读取目标窗口的控件树（非 Linux 含截图）并生成观察编号。",
-  click: "点击目标控件（element_index）或坐标（x, y）。",
-  drag: "按起始与结束坐标拖拽。",
-  scroll: "滚动目标界面（可指定坐标与 delta_x/delta_y）。",
-  press_key: "发送按键或组合键。",
-  type_text: "输入文字到当前焦点或指定位置。",
-  set_value: "设置可编辑控件的字符串值。",
-  select_text: "按偏移选中可编辑控件中的文字。",
-  perform_secondary_action: "触发控件的次要辅助功能动作。",
+const ACTION_TOOLS = new Set([
+  "click",
+  "double_click",
+  "right_click",
+  "drag",
+  "scroll",
+  "type_text",
+  "press_key",
+  "hotkey",
+  "set_value",
+  "invoke_menu",
+]);
+
+const DELIVERY_MODE_TOOLS = new Set([
+  "click",
+  "double_click",
+  "right_click",
+  "drag",
+  "scroll",
+  "type_text",
+  "press_key",
+  "hotkey",
+  "invoke_menu",
+]);
+
+const SCOPE_WINDOW_TOOLS = new Set([
+  "click",
+  "drag",
+  "scroll",
+  "type_text",
+  "press_key",
+  "hotkey",
+]);
+
+const COORDINATE_TOOLS = new Set([
+  "click",
+  "double_click",
+  "right_click",
+  "drag",
+  "scroll",
+]);
+
+const KEY_INPUT_TOOLS = new Set(["type_text", "press_key", "hotkey"]);
+
+const ISOLATED_EXTRA_TOOLS = new Set(["launch_isolated_app", "get_isolated_desktop_state"]);
+
+const FOREGROUND_BLOCK_MSG = "此操作可能占用系统鼠标或键盘，后台模式已阻止。请优先使用控件 element_token、set_value 或 invoke_menu；网页任务请使用 browser__*；Linux 下也可使用隔离桌面模式。不要改用系统命令模拟键鼠。";
+const RESERVED_HOTKEY_MSG = "后台操作禁止使用系统剪贴板或切换应用快捷键（如 Cmd/Ctrl+C/V/X、Alt+Tab、Win 等）。请改用 set_value 或直接按控件操作。";
+
+const TOOL_DESCRIPTIONS: Record<string, string> = {
+  list_apps: "列出本机正在运行的应用及 pid、active 状态（只读）。",
+  list_windows: "列出指定应用或当前桌面的窗口清单，获取精确 pid 与 window_id（只读）。",
+  get_window_state: "读取指定后台窗口的控件树（含 element_token）并生成观察编号；按需截图。",
+  verify_state: "轮询核对目标窗口与控件是否满足预期条件（只读）。",
+  check_permissions: "查询当前本机操控权限与驱动运行状态（只读）。",
+  click: "在后台点击指定窗口中的控件（element_token）或窗口截图坐标（x, y）。",
+  double_click: "在后台双击指定窗口中的控件（element_token）或窗口截图坐标（x, y）。",
+  right_click: "在后台右键点击指定窗口中的控件（element_token）或窗口截图坐标（x, y）。",
+  drag: "在后台沿窗口截图坐标从起点拖拽到终点（from_x/y -> to_x/y）。",
+  scroll: "在后台滚动指定窗口内的区域或控件。",
+  type_text: "在后台向指定窗口或焦点控件输入文字。",
+  press_key: "在后台向指定窗口发送单个按键（不支持系统切换/剪贴板组合键）。",
+  hotkey: "在后台向指定窗口发送非系统级组合键（禁止剪贴板与切窗热键）。",
+  set_value: "通过无障碍接口直接写入可编辑控件的值，无需模拟键鼠。",
+  invoke_menu: "直接通过无障碍接口在后台触发应用菜单项路径（不弹窗、不抢焦点）。",
+  launch_isolated_app: "在独立隔离桌面中启动应用，完全不占用主桌面鼠键。",
+  get_isolated_desktop_state: "读取隔离桌面当前完整画面与窗口状态（只读）。",
 };
-const paramDescriptions: Record<string, string> = {
-  element_index: "最新观察中的数字控件编号。",
-  x: "相对窗口左上角的横向像素坐标。",
-  y: "相对窗口左上角的纵向像素坐标。",
-  from_x: "拖拽起点横向坐标。",
-  from_y: "拖拽起点纵向坐标。",
-  to_x: "拖拽终点横向坐标。",
-  to_y: "拖拽终点纵向坐标。",
-  mouse_button: "鼠标按键：left、right 或 middle。",
-  click_count: "点击次数，默认 1。",
-  key: "按键或组合键名（如 Return、cmd+a、Tab）。",
+
+const PARAM_DESCRIPTIONS: Record<string, string> = {
+  pid: "目标应用进程号 PID（整数）。",
+  window_id: "目标窗口编号（来自 list_windows）。",
+  element_token: "最新观察中控件的唯一令牌，格式如 s0000002a:11。",
+  x: "相对目标窗口截图左上角的横向像素坐标。",
+  y: "相对目标窗口截图左上角的纵向像素坐标。",
+  from_x: "拖拽起点横向像素坐标。",
+  from_y: "拖拽起点纵向像素坐标。",
+  to_x: "拖拽终点横向像素坐标。",
+  to_y: "拖拽终点纵向像素坐标。",
+  button: "鼠标按键：left、right 或 middle。",
+  count: "点击次数。",
+  direction: "滚动方向：up、down、left 或 right。",
+  by: "滚动步长单位：line 或 page。",
+  amount: "滚动次数或幅度。",
   text: "要输入的文字内容。",
-  value: "要写入的新字符串值。",
-  delta_x: "水平滚动距离。",
-  delta_y: "垂直滚动距离。",
-  max_tree_nodes: "控件树最大节点数（默认 1200）。",
-  max_tree_depth: "控件树最大深度（默认 64）。",
-  include_ax: "是否采集无障碍控件树，默认 true。",
-  include_screenshot: "是否截取窗口图像，默认 true。",
-  start_offset: "选区起始字符偏移。",
-  end_offset: "选区结束字符偏移。",
-  action: "要执行的次要动作名。",
+  key: "按键名（如 Return、Tab、Escape）。",
+  keys: "组合键数组（如 [\"cmd\", \"a\"]，禁止剪贴板及系统切窗热键）。",
+  modifiers: "附加修饰键列表。",
+  modifier: "点击/拖拽时按住的修饰键列表。",
+  value: "要写入控件的新字符串值。",
+  path: "菜单层级标签数组（如 [\"文件\", \"保存\"]）。",
+  query: "不区分大小写的控件文本过滤词，多个可用 | 分隔。",
+  include_accessibility_tree: "是否读取无障碍控件树，默认 true。",
+  include_screenshot: "是否截取目标窗口图像，默认 true。",
+  max_elements: "控件树最大节点数（默认 250）。",
+  max_depth: "控件树最大遍历深度（默认 25）。",
+  since: "传入上次 snapshot_id，仅读取自该次以来的增量变化。",
+  expect: "需要满足的窗口或控件断言数组。",
+  timeout_ms: "等待超时的毫秒预算。",
+  stable_samples: "连续满足断言的采样次数。",
 };
 
-function formatListApps(text: string) {
-  const lines = text.split("\n");
-  const entry = / — \S+ \[([^\]]*)\]$/;
-  const running = lines.filter(line => {
-    const match = entry.exec(line);
-    return match && match[1].split(", ").includes("running");
-  });
-  if (!running.length) return text;
-  const filtered = lines.filter(line => !entry.test(line) || running.includes(line));
-  return filtered.length < lines.length
-    ? `${filtered.join("\n")}\n（仅显示当前正在运行的应用。）`
-    : text;
+const HIDDEN_NATIVE_PARAMS = new Set([
+  "scope",
+  "target",
+  "session",
+  "capture_mode",
+  "delivery_mode",
+  "display_only",
+  "from_zoom",
+  "debug_image_out",
+  "post_action_wait",
+  "screenshot_out_file",
+  "screenshot_format",
+  "screenshot_quality",
+  "max_image_dimension",
+  "max_dimension",
+  "locked_input",
+  "literal",
+  "ui_tree_revision",
+  "capture_id",
+  "prompt",
+  "probe_direct_capture",
+]);
+
+const OBSERVATION_ID_PROP = {
+  type: "string",
+  description: "最近一次 get_window_state 返回的观察编号。每次变更后须重新读取。",
+};
+
+const TARGET_DESKTOP_PROP = {
+  type: "string",
+  enum: ["host", "isolated"],
+  description: "目标桌面上下文：host 为当前桌面后台（默认），isolated 为独立隔离桌面（全功能零占用）。",
+};
+
+const failure = (result: string) => ({ ok: false, result, images: [] as any[] });
+const preflightFailure = (result: string) => ({ ok: false, preflightFailed: true, result, images: [] as any[] });
+
+function isPositiveInt(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value > 0;
 }
 
-function formatObservationForModel(text: string, { hasImages = false, linuxNoControls = false } = {}) {
-  const cleaned = text
-    .split("\n")
-    .map(line => {
-      let next = line.replace(/(?:, )?Secondary Actions: Raise(?=,|$)/g, "");
-      if (line.startsWith("\t")) next = next.replace(/, ID: [A-Za-z0-9_?&=.-]{16,}(?=,|$)/g, "");
-      return next.replace(/,\s*$/, "");
-    })
-    .join("\n")
-    .replace(hasImages ? /\n?（同时获取到 \d+ 张界面截图。）(?=\n|$)/g : /$^/, "");
-  return linuxNoControls
-    ? `${cleaned}\n提示：当前窗口未暴露内部无障碍控件，请改用 get_shared_app_state 获取当前桌面窗口截图后再操作。`
-    : cleaned;
+function isNonNegativeInt(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0;
 }
 
-const isBareLinuxWindow = (text: string) =>
-  /^0 (?:frame|window|dialog)\b/m.test(text) && !/^\t+\d+ /m.test(text);
-
-function modelTool(tool, platform: string) {
-  const schema = tool.inputSchema || {};
-  const { $schema, ...input } = schema;
-  const {
-    window_placement, click_method, key_method, verify_after, ...nativeProperties
-  } = input.properties || {};
-  if (platform === "linux" && (tool.name === "get_app_state" || tool.name === sharedObservation)) {
-    delete nativeProperties.include_screenshot;
+function parseWindowId(value: unknown): number | string | undefined {
+  if (typeof value === "number" && Number.isInteger(value) && value >= 0) return value;
+  if (typeof value === "string" && /^\d+$/.test(value.trim())) {
+    const num = Number(value.trim());
+    return Number.isSafeInteger(num) ? num : value.trim();
   }
+  return undefined;
+}
+
+function isFocusAction(action: unknown): boolean {
+  const normalized = String(action ?? "").replace(/[\s_-]/g, "").toLowerCase();
+  return /^(?:ax)?(?:raise|activate|focus|setfocus|grabfocus|setforegroundwindow|makemain|makekey|copy|cut|paste)$/.test(normalized);
+}
+
+function isReservedShortcutKey(rawKey: unknown, extraModifiers?: unknown): boolean {
+  const parts = String(rawKey ?? "")
+    .toLowerCase()
+    .split(/[+\s-]+/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+  if (Array.isArray(extraModifiers)) {
+    for (const m of extraModifiers) parts.push(String(m).toLowerCase().trim());
+  }
+  const has = (...keys: string[]) => keys.some((k) => parts.includes(k));
+  const hasMod = has("ctrl", "control", "cmd", "command", "meta", "super", "win");
+  const hasCmdOrMeta = has("cmd", "command", "meta", "super", "win");
+  return (
+    (hasMod && has("c", "x", "v", "insert", "ins", "space", "escape", "esc"))
+    || (has("shift") && has("insert", "ins", "delete", "del"))
+    || (has("alt", "option", "cmd", "command", "meta", "super", "win") && has("tab"))
+    || (has("alt", "option") && has("f4", "space", "esc", "escape"))
+    || (has("ctrl", "control") && has("alt", "option") && has("del", "delete"))
+    || (hasCmdOrMeta && has("h", "q"))
+    || (hasCmdOrMeta && has("shift") && has("3", "4", "5"))
+    || has("win", "super")
+  );
+}
+
+function isReservedKeyInput(name: string, args: Record<string, any>): boolean {
+  if (name === "press_key") return isReservedShortcutKey(args.key, args.modifiers);
+  if (name === "hotkey") {
+    const keys = Array.isArray(args.keys) ? args.keys : [];
+    return isReservedShortcutKey(keys.join("+"));
+  }
+  if (Array.isArray(args.modifier) && args.modifier.some((m: unknown) => ["win", "super"].includes(String(m).toLowerCase()))) {
+    return true;
+  }
+  return false;
+}
+
+function pointsOfAction(name: string, args: Record<string, any>): [number, number][] | undefined {
+  if (name === "drag") {
+    return [
+      [Number(args.from_x), Number(args.from_y)],
+      [Number(args.to_x), Number(args.to_y)],
+    ];
+  }
+  if ((COORDINATE_TOOLS.has(name) || name === "type_text" || name === "press_key" || name === "hotkey")
+    && args.x !== undefined && args.y !== undefined) {
+    return [[Number(args.x), Number(args.y)]];
+  }
+  return undefined;
+}
+
+function buildModelToolDefinition(
+  nativeTool: { name: string; description?: string; inputSchema?: any },
+  {
+    allowSharedInput,
+    isolatedAvailable,
+  }: { allowSharedInput: boolean; isolatedAvailable: boolean },
+) {
+  const schema = nativeTool.inputSchema || {};
+  const nativeProps = schema.properties || {};
   const properties: Record<string, any> = {};
-  for (const [field, prop] of Object.entries(nativeProperties)) {
-    const compact = paramDescriptions[field];
-    properties[field] = compact && prop && typeof prop === "object"
-      ? { ...prop, description: compact }
+
+  for (const [field, prop] of Object.entries(nativeProps)) {
+    if (HIDDEN_NATIVE_PARAMS.has(field)) continue;
+    const desc = PARAM_DESCRIPTIONS[field];
+    properties[field] = desc && prop && typeof prop === "object"
+      ? { ...prop, description: desc }
       : prop;
   }
-  if ("text_limit" in properties && (tool.name === "get_app_state" || tool.name === sharedObservation)) {
-    properties.text_limit = {
-      ...properties.text_limit,
-      description: "通常省略，使用默认文字长度。只有要读取较长正文时才传正整数或 max。",
-    };
+
+  const isAction = ACTION_TOOLS.has(nativeTool.name);
+  const needsObs = isAction || nativeTool.name === "verify_state";
+  if (needsObs) {
+    properties.observation_id = OBSERVATION_ID_PROP;
   }
-  const action = nativeActions.has(tool.name) || tool.name === notepadReplace || tool.name === browserFillForm;
-  if ("app" in properties && tool.name !== notepadReplace) properties.app = { type: "string", description: platform === "darwin"
-    ? "list_apps 返回的正在运行的应用标识，如 com.apple.TextEdit。"
-    : "list_apps 返回的目标应用的进程号 PID，使用数字字符串。" };
-  if (action) properties.observation_id = observationProperty;
-  if (tool.name === "get_app_state") {
-    properties.wait_for = { type: "string", minLength: 1, maxLength: 180,
-      description: "等待控件树出现这段文字，适用于异步加载。只读取、不重复点击；命中后仍须核对目标及状态。" };
-    properties.timeout_ms = { type: "integer", minimum: 100, maximum: 5000, description: "等待文字的轮询预算，默认 2000 毫秒。" };
-    properties.changes_only = { type: "boolean", description: "只列出上次读取以来的变化和父级，保留原编号。无同窗口基线则返回完整状态。" };
-  }
-  if (platform === "darwin" && tool.name === "get_app_state") {
-    properties.controls_only = {
+  if (allowSharedInput && DELIVERY_MODE_TOOLS.has(nativeTool.name)) {
+    properties.foreground = {
       type: "boolean",
-      description: "定位标签页时设为 true，仅返回窗口和导航控件，省略正文、选区和截图。确认目标后重新读取正文。",
+      description: "默认后台操作（false）。仅在用户明确授权共享桌面鼠键且背景投递受限时才可传 true。",
     };
   }
-  const guidance = platform === "darwin" && ["click", "set_value", "press_key", "type_text"].includes(tool.name)
-    ? " macOS 网页表单优先使用 fill_form，把本页待改字段一次传入。" : "";
-  if (action && platform === "linux") {
-    properties.background = {
-      type: "boolean",
-      description: "默认后台控件操作。需要操作共享桌面键鼠或坐标时传 false。",
-    };
+  if (isolatedAvailable && (["list_apps", "list_windows", "get_window_state"].includes(nativeTool.name) || isAction || nativeTool.name === "verify_state")) {
+    properties.target_desktop = TARGET_DESKTOP_PROP;
   }
-  const required = [...(input.required || []), ...(action ? ["observation_id"] : [])];
-  delete input.required;
-  const summaryDesc = toolDescriptions[tool.name] || tool.description || tool.name;
+
+  const baseRequired: string[] = Array.isArray(schema.required)
+    ? schema.required.filter((req: string) => !HIDDEN_NATIVE_PARAMS.has(req))
+    : [];
+  if (needsObs && !baseRequired.includes("observation_id")) {
+    baseRequired.push("observation_id");
+  }
+
+  const summary = TOOL_DESCRIPTIONS[nativeTool.name] || nativeTool.description || nativeTool.name;
+  const suffix = isAction ? " 动作后须重新读取窗口状态核对结果。" : "";
+
   return {
     type: "function",
     function: {
-      name: `${COMPUTER_USE_TOOL_PREFIX}${tool.name}`,
-      description: `【本机应用操作】${summaryDesc}${action && tool.name !== browserFillForm ? " 动作后重新读取界面并确认结果。" : ""}${guidance}`,
-      parameters: { ...input, type: "object", properties, ...(required.length ? { required } : {}) },
+      name: `${COMPUTER_USE_TOOL_PREFIX}${nativeTool.name}`,
+      description: `【本机应用操作】${summary}${suffix}`,
+      parameters: {
+        type: "object",
+        additionalProperties: false,
+        properties,
+        ...(baseRequired.length ? { required: baseRequired } : {}),
+      },
     },
   };
 }
 
-// 定义缓存由所有任务共享。只在本次任务的副本里改变默认值，不污染切回的旧模型。
+/**
+ * 对 DeepSeek Flash 语义观察模式：默认不截取窗口图像，仅读取无障碍结构；模型明确请求时才截图。
+ */
 export function withSemanticObservation(tools: any[], enabled: boolean) {
   if (!enabled) return tools;
-  return tools.map(tool => {
-    const fn = tool.function;
+  return tools.map((tool) => {
+    const fn = tool?.function;
     const props = fn?.parameters?.properties;
-    if (fn?.name !== COMPUTER_USE_TOOL_PREFIX + "get_app_state" || !props?.include_screenshot) return tool;
-    return { ...tool, function: { ...fn,
-      description: "【本机应用操作】读取目标窗口的控件树并生成观察编号。默认不截图。",
-      parameters: { ...fn.parameters, properties: { ...props,
-        include_screenshot: { ...props.include_screenshot, default: false,
-          description: "只有控件信息不足、需要坐标或外观核对时才传 true；控件可用时省略。" },
-      } },
-    } };
+    const actionName = computerUseAction(fn?.name);
+    if ((actionName !== "get_window_state" && actionName !== "get_app_state") || !props?.include_screenshot) {
+      return tool;
+    }
+    return {
+      ...tool,
+      function: {
+        ...fn,
+        description: "【本机应用操作】读取目标窗口的无障碍控件树并生成观察编号，默认不截图。",
+        parameters: {
+          ...fn.parameters,
+          properties: {
+            ...props,
+            include_screenshot: {
+              ...props.include_screenshot,
+              default: false,
+              description: "只有控件树信息不足、需要坐标点击或核对外观时才传 true；有控件令牌时省略。",
+            },
+          },
+        },
+      },
+    };
   });
 }
 
-type ReviewedAction = Parameters<typeof macControlEvidence>[1];
+function formatListAppsOutput(result: Awaited<ReturnType<ComputerUseClient["callTool"]>>) {
+  const apps = result.structuredContent?.apps;
+  if (!Array.isArray(apps)) return result.text;
+  const running = apps.filter((app: any) => app && app.running !== false);
+  if (!running.length) return "当前没有检测到正在运行的桌面应用。";
+  return running
+    .map((app: any) => {
+      const flags = [
+        app.running !== false ? "running" : "",
+        app.active ? "active/frontmost" : "",
+      ].filter(Boolean).join(", ");
+      const idPart = app.bundle_id || app.bundleId ? ` (${app.bundle_id || app.bundleId})` : "";
+      return `${app.name || "未知应用"}${idPart} — pid ${app.pid} [${flags}]`;
+    })
+    .join("\n");
+}
 
-const defaultNewClient = (options: object) => new McpClient(options);
+function formatWindowStateOutput(
+  result: Awaited<ReturnType<ComputerUseClient["callTool"]>>,
+  observationId: string,
+  {
+    includeScreenshot,
+    isolated,
+    isolatedLabel,
+  }: { includeScreenshot: boolean; isolated: boolean; isolatedLabel?: string },
+) {
+  const sc = result.structuredContent;
+  const elements: any[] = Array.isArray(sc?.elements) ? sc.elements : [];
+  const observations: any[] = Array.isArray(sc?.observations) ? sc.observations : [];
+  const snapshotId = typeof sc?.snapshot_id === "string" ? sc.snapshot_id : "";
+  const tokenByIndex = new Map<string, string>();
+  for (const el of elements) {
+    const idx = el?.element_index ?? el?.elementIndex;
+    const tok = el?.element_token || el?.elementToken;
+    if (idx != null && tok) tokenByIndex.set(String(idx), String(tok));
+  }
+
+  const hasDiff = typeof sc?.tree_diff === "string" && Boolean(sc.tree_diff.trim());
+  const hasMarkdown = typeof sc?.tree_markdown === "string" && Boolean(sc.tree_markdown.trim());
+  const hasTree = Boolean(hasDiff || hasMarkdown || elements.length || observations.length || result.text.trim());
+
+  const headerLines = [
+    `观察编号：${observationId}`,
+    isolated ? `当前上下文：${isolatedLabel || "Linux 独立隔离桌面（Xvfb，零主桌面鼠键占用）"}` : "",
+    sc?.pid != null && sc?.window_id != null
+      ? `目标窗口：pid=${sc.pid} window_id=${sc.window_id}${sc.app_name ? ` (${sc.app_name})` : ""}${sc.window_title ? ` "${sc.window_title}"` : ""}`
+      : "",
+    snapshotId ? `快照编号（snapshot_id）：${snapshotId}` : "",
+    sc?.ui_tree_revision != null ? `树版本号：${sc.ui_tree_revision}` : "",
+    sc?.since_status ? `增量状态：${sc.since_status}` : "",
+  ].filter(Boolean);
+
+  const annotateMarkdownTokens = (md: string) =>
+    md
+      .split(/\r?\n/)
+      .map((line) => {
+        if (/\btoken=s[0-9a-f]{8}:[0-9]+/i.test(line)) return line;
+        const m = /^(\s*(?:[+~-]\s+)?)\[(\d+)\]\s/.exec(line);
+        if (!m) return line;
+        const tok = tokenByIndex.get(m[2]) || (snapshotId ? `${snapshotId}:${m[2]}` : "");
+        return tok ? `${line} token=${tok}` : line;
+      })
+      .join("\n");
+
+  let body = "";
+  if (hasDiff) {
+    body = annotateMarkdownTokens(sc.tree_diff.trim());
+  } else if (hasMarkdown) {
+    body = annotateMarkdownTokens(sc.tree_markdown.trim());
+  } else if (elements.length || observations.length) {
+    const elLines = elements.map((el: any) => {
+      const token = el.element_token || el.elementToken || "";
+      const label = el.label ? ` "${el.label}"` : "";
+      const val = el.value !== undefined && el.value !== "" ? ` Value: ${el.value}` : "";
+      const disabled = el.enabled === false ? " (disabled)" : "";
+      return `${"  ".repeat(Math.min(12, el.depth || 0))}[${el.element_index ?? el.elementIndex ?? "?"}] ${el.role}${disabled}${label}${val}${token ? ` token=${token}` : ""}`;
+    });
+    const obsLines = observations.map((obs: any) => {
+      const label = obs.label ? ` "${obs.label}"` : "";
+      const val = obs.value !== undefined && obs.value !== "" ? ` Value: ${obs.value}` : "";
+      return `${"  ".repeat(Math.min(12, obs.depth || 0))}(只读文本) ${obs.role}${label}${val}`;
+    });
+    body = [...elLines, ...obsLines].join("\n");
+  } else {
+    body = result.text.trim();
+  }
+
+  const notes: string[] = [];
+  if (sc?.truncated) {
+    notes.push(sc.truncation_hint || "控件树已截断，可传更大 max_elements 或使用 query 过滤关键字。");
+  }
+  if (!hasTree || (elements.length === 0 && !hasMarkdown && !hasDiff)) {
+    notes.push(
+      isolated
+        ? "当前隔离窗口未暴露内部无障碍控件，请通过 get_window_state(include_screenshot=true) 截图坐标操作。"
+        : "当前窗口未暴露可操作无障碍控件；网页任务请优先使用 browser__*。如需坐标操作请确保截图已开启且目标支持后台投递。",
+    );
+  }
+  if (!includeScreenshot) {
+    notes.push("本次观察未附带截图（仅控件树）；若需坐标操作请重新读取并传 include_screenshot=true。");
+  }
+
+  return [...headerLines, body, ...notes].filter(Boolean).join("\n");
+}
+
+function mapActionFailure(result: Awaited<ReturnType<ComputerUseClient["callTool"]>>): string {
+  const code = result.errorCode || result.structuredContent?.error?.code || "";
+  const raw = result.text || result.structuredContent?.error?.hint || "操作未能执行。";
+  if (code === "background_unavailable" || /background_unavailable/i.test(raw)) {
+    return `当前控件或应用不支持后台无感操作（已阻止，未移动系统鼠标也未抢占焦点）：${raw}\n建议：改用控件 element_token、set_value 设值或 invoke_menu 菜单触发；网页请用 browser__*。不要改用系统命令或脚本模拟键鼠。`;
+  }
+  if (code === "stale_revision" || /stale_revision/i.test(raw)) {
+    return "窗口状态已发生变化（界面修订号过期），请重新调用 get_window_state 获取最新观察后再试。";
+  }
+  return raw;
+}
+
+function parseRunningPidStatus(
+  listAppsRes: Awaited<ReturnType<ComputerUseClient["callTool"]>>,
+  pid: number,
+): { found: boolean; running: boolean; active: boolean } {
+  const apps = listAppsRes.structuredContent?.apps;
+  if (Array.isArray(apps)) {
+    const matched = apps.find((item: any) => Number(item?.pid) === pid);
+    if (!matched) return { found: false, running: false, active: false };
+    return {
+      found: true,
+      running: matched.running !== false,
+      active: matched.active === true,
+    };
+  }
+  // 兼容旧版或测试文本夹具格式
+  const line = String(listAppsRes.text || "")
+    .split(/\r?\n/)
+    .find((row) => new RegExp(`(?:pid\\s+${pid}\\b|—\\s+${pid}\\s+\\[)`).test(row));
+  if (!line) return { found: false, running: false, active: false };
+  return {
+    found: true,
+    running: /\brunning\b/i.test(line),
+    active: /\b(?:active|frontmost)\b/i.test(line),
+  };
+}
+
+function pngDimensions(base64: string): { width: number; height: number } | undefined {
+  try {
+    const buf = Buffer.from(base64, "base64");
+    if (buf.length >= 24 && buf.readUInt32BE(0) === 0x89504e47) {
+      return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
+    }
+  } catch { /* ignore */ }
+  return undefined;
+}
+
+function mapActionKind(name: string, args: Record<string, any>): DesktopCursorActionKind | undefined {
+  if (name === "double_click") return "double_click";
+  if (name === "click") return args.button === "right" ? "right_click" : "click";
+  if (name === "move_cursor") return "move";
+  if (name === "drag") return "drag";
+  if (name === "scroll") return "scroll";
+  if (name === "type_text" || name === "set_value") return "type";
+  if (name === "hotkey") return "hotkey";
+  return undefined;
+}
+
+function parseWindowBounds(sc: any): { x: number; y: number; width: number; height: number } | undefined {
+  const b = sc?.window_bounds || sc?.windowBounds;
+  if (!b || typeof b !== "object") return undefined;
+  const x = Number(b.x);
+  const y = Number(b.y);
+  const width = Number(b.width);
+  const height = Number(b.height);
+  if (![x, y, width, height].every(Number.isFinite) || width <= 0 || height <= 0) return undefined;
+  return { x, y, width, height };
+}
+
+function resolveCursorEvent(
+  name: string,
+  args: Record<string, any>,
+  obs: {
+    pid: number;
+    windowId: number | string;
+    isolated: boolean;
+    windowBounds?: { x: number; y: number; width: number; height: number };
+    screenshotScale?: number;
+    elements: Map<string, { label?: string; role?: string; index?: string; value?: string; frame?: { x: number; y: number; w: number; h: number } }>;
+  },
+  ctx: { sessionId: string; runId: string },
+): DesktopCursorEvent | undefined {
+  const action = mapActionKind(name, args);
+  if (!action) return undefined;
+  const scale = obs.screenshotScale && obs.screenshotScale > 0 ? obs.screenshotScale : 1;
+  const bounds = obs.windowBounds;
+  let x: number | undefined;
+  let y: number | undefined;
+  let toX: number | undefined;
+  let toY: number | undefined;
+  let hasScreenCoords = Boolean(bounds);
+  let label: string | undefined;
+
+  const toScreenFromLocal = (lx: number, ly: number) => {
+    const scaledX = lx / scale;
+    const scaledY = ly / scale;
+    return bounds
+      ? { gx: Math.round(bounds.x + scaledX), gy: Math.round(bounds.y + scaledY) }
+      : { gx: Math.round(scaledX), gy: Math.round(scaledY) };
+  };
+
+  if (action === "drag" && typeof args.from_x === "number" && typeof args.from_y === "number") {
+    const p1 = toScreenFromLocal(args.from_x, args.from_y);
+    x = p1.gx;
+    y = p1.gy;
+    if (typeof args.to_x === "number" && typeof args.to_y === "number") {
+      const p2 = toScreenFromLocal(args.to_x, args.to_y);
+      toX = p2.gx;
+      toY = p2.gy;
+    }
+  } else if (typeof args.x === "number" && typeof args.y === "number") {
+    const pt = toScreenFromLocal(args.x, args.y);
+    x = pt.gx;
+    y = pt.gy;
+  } else if (typeof args.element_token === "string" && args.element_token) {
+    const el = obs.elements.get(args.element_token);
+    label = el?.label || el?.role;
+    const frame = el?.frame;
+    if (frame && [frame.x, frame.y, frame.w, frame.h].every(Number.isFinite)) {
+      const cx = frame.x + frame.w / 2;
+      const cy = frame.y + frame.h / 2;
+      if (bounds) {
+        const insideScreenBounds = cx >= bounds.x && cx <= bounds.x + bounds.width && cy >= bounds.y && cy <= bounds.y + bounds.height;
+        x = Math.round(insideScreenBounds ? cx : bounds.x + cx);
+        y = Math.round(insideScreenBounds ? cy : bounds.y + cy);
+        hasScreenCoords = true;
+      } else {
+        x = Math.round(cx);
+        y = Math.round(cy);
+        hasScreenCoords = true;
+      }
+    } else if (bounds) {
+      x = Math.round(bounds.x + bounds.width / 2);
+      y = Math.round(bounds.y + bounds.height / 2);
+      hasScreenCoords = true;
+    }
+  } else if (bounds) {
+    x = Math.round(bounds.x + bounds.width / 2);
+    y = Math.round(bounds.y + bounds.height / 2);
+    hasScreenCoords = true;
+  }
+
+  if (x === undefined || y === undefined) return undefined;
+  return {
+    sessionId: ctx.sessionId,
+    runId: ctx.runId,
+    isolated: obs.isolated,
+    action,
+    x,
+    y,
+    ...(toX !== undefined && toY !== undefined ? { toX, toY } : {}),
+    hasScreenCoords,
+    label,
+    pid: obs.pid,
+    windowId: obs.windowId,
+    timestamp: Date.now(),
+  };
+}
 
 export function createComputerUseRuntime(
-  server: ReturnType<typeof import("../computer-use.mts").discoverComputerUseServer>,
-  newClient = defaultNewClient,
+  server: ComputerUseServerConfig | null,
+  newClient?: ComputerUseClientFactory,
   deps: {
-    inspectOcclusion?: (input: { pid: number, points: [number, number][], imageSize?: { width: number, height: number } }) => Promise<OcclusionVerdict>,
-    isScreenLocked?: () => boolean,
+    isScreenLocked?: () => boolean;
+    isolatedProvider?: IsolatedDesktopProvider;
+    /** 仅用于向后兼容测试替身，优先使用 list_apps 探测 active 状态 */
+    checkActiveForeground?: (ctx: { platform: string; pid: number; signal?: AbortSignal }) => Promise<boolean>;
+    onCursorEvent?: (event: DesktopCursorEvent) => void;
+    onIsolatedSessionEvent?: (event: IsolatedSessionEvent) => void;
   } = {},
 ) {
-  const inspectOcclusion = deps.inspectOcclusion ?? (
-    newClient === defaultNewClient && server?.platform === "linux" && process.platform === "linux"
-      ? createLinuxOcclusionChecker()
-      : undefined
-  );
+  const allowSharedInput = Boolean(server?.env?.DYWORKER_CUA_ALLOW_SHARED_INPUT === "1");
+  const clientFactory: ComputerUseClientFactory = newClient ?? ((cfg) => createEmbeddedCuaDriverClient(cfg));
   const isScreenLocked = typeof deps.isScreenLocked === "function" ? deps.isScreenLocked : () => false;
-  type Run = {
-    client: McpClient, connected: Promise<void>, closed: boolean,
-    observation?: { id: string, args: Record<string, any>, controlsOnly: boolean, restricted?: boolean, browserWindow?: string,
-      result: Pick<Awaited<ReturnType<McpClient["callTool"]>>, "text" | "images">,
-      filled?: { snapshot: Awaited<ReturnType<typeof readBrowserForm>>, labels: string[] } },
-    observedBrowsers: Set<string>,
-    lastVisible?: { scope: string; text: string },
-    closing?: Promise<void>,
-    activeInputOp?: boolean,
+  const isolatedProvider = deps.isolatedProvider;
+
+  type Observation = {
+    id: string;
+    pid: number;
+    windowId: number | string;
+    snapshotId?: string;
+    uiTreeRevision?: number;
+    hasScreenshot: boolean;
+    imageSize?: { width: number; height: number };
+    windowBounds?: { x: number; y: number; width: number; height: number };
+    screenshotScale?: number;
+    isolated: boolean;
+    text: string;
+    elements: Map<string, { label?: string; role?: string; index?: string; value?: string; frame?: { x: number; y: number; w: number; h: number } }>;
+    rawArgs: Record<string, any>;
   };
+
+  type Run = {
+    client?: ComputerUseClient;
+    connected?: Promise<void>;
+    closed: boolean;
+    closing?: Promise<void>;
+    observation?: Observation;
+  };
+
+  type IsolatedMeta = {
+    sessionKey: string;
+    sessionId: string;
+    runId: string;
+    session: IsolatedDesktopSession;
+    backend: string;
+    launchedApps: string[];
+    lastCursor?: IsolatedCursorState;
+    updatedAt: number;
+  };
+
   const runs = new Map<string, Run>();
-  let catalog: Promise<any[]> | undefined;
-  // All tasks use one physical desktop, even when their observations are separate.
+  const isolatedMeta = new Map<string, IsolatedMeta>();
+  let catalogPromise: Promise<any[]> | undefined;
+  let isolatedProbePromise: Promise<{ ok: boolean; reason?: string; backend?: string }> | undefined;
+  // 同桌面操作按物理桌面串行排队，避免并发状态踩踏
   let desktopQueue = Promise.resolve();
   let disposed = false;
-  const keyOf = (sessionId: string, runId: string) => JSON.stringify([sessionId, runId]);
 
-  function definitions() {
-    if (!server || disposed) return Promise.resolve([]);
-    catalog ??= (async () => {
-      const probe = newClient(server);
+  const scopeKey = (sessionId: string, runId: string) => JSON.stringify([sessionId, runId]);
+
+  async function probeIsolatedBackend(): Promise<{ ok: boolean; reason?: string; backend?: string }> {
+    if (!isolatedProvider || !server) {
+      return { ok: false, reason: "当前环境未配置隔离桌面后端。" };
+    }
+    isolatedProbePromise ??= isolatedProvider
+      .isAvailable()
+      .catch((err: any) => ({ ok: false, reason: err?.message || String(err) }));
+    return isolatedProbePromise;
+  }
+
+  async function isIsolatedAvailable(): Promise<boolean> {
+    const probe = await probeIsolatedBackend();
+    return Boolean(probe.ok);
+  }
+
+  function registerIsolatedSession(sessionKey: string, sessionId: string, runId: string, session: IsolatedDesktopSession, backendHint?: string): IsolatedMeta {
+    const existing = isolatedMeta.get(sessionKey);
+    if (existing) {
+      existing.session = session;
+      existing.updatedAt = Date.now();
+      return existing;
+    }
+    const created: IsolatedMeta = {
+      sessionKey,
+      sessionId,
+      runId,
+      session,
+      backend: session.backend || backendHint || "isolated-desktop",
+      launchedApps: [],
+      updatedAt: Date.now(),
+    };
+    isolatedMeta.set(sessionKey, created);
+    deps.onIsolatedSessionEvent?.({
+      type: "created",
+      sessionKey,
+      sessionId,
+      runId,
+      backend: created.backend,
+      display: session.display,
+      timestamp: created.updatedAt,
+    });
+    return created;
+  }
+
+  async function definitions() {
+    if (!server || disposed) return [];
+    catalogPromise ??= (async () => {
+      const probeResult = await probeIsolatedBackend();
+      const isolatedAvailable = Boolean(probeResult.ok);
+      const isolatedDescSuffix = server.platform === "linux"
+        ? "Linux 独立隔离桌面（Xvfb）"
+        : `独立隔离桌面（${probeResult.backend || server.platform}）`;
+      const probe = clientFactory(server);
       try {
         await probe.connect();
-        const tools = probe.tools.filter(tool => ["list_apps", "get_app_state"].includes(tool.name) || nativeActions.has(tool.name));
-        if (server.platform === "linux") {
-          const observation = tools.find(tool => tool.name === "get_app_state");
-          if (observation) tools.push({ ...observation, name: sharedObservation,
-            description: "截取 Linux 当前桌面上目标窗口所在区域，可能含有遮住它的其他窗口。仅在用户明确允许使用当前桌面且确认目标窗口可见时使用。" });
+        const nativeTools = (probe.tools || []).filter(
+          (tool) => READ_ONLY_TOOLS.has(tool.name) || ACTION_TOOLS.has(tool.name),
+        );
+        const defs = nativeTools.map((tool) =>
+          buildModelToolDefinition(tool, { allowSharedInput, isolatedAvailable }),
+        );
+        if (isolatedAvailable) {
+          defs.push(
+            {
+              type: "function",
+              function: {
+                name: `${COMPUTER_USE_TOOL_PREFIX}launch_isolated_app`,
+                description: `【本机应用操作】在 ${isolatedDescSuffix} 中启动应用，完全不占用用户主桌面鼠标与键盘。`,
+                parameters: {
+                  type: "object",
+                  additionalProperties: false,
+                  properties: {
+                    command: { type: "string", description: "要启动的应用可执行命令或路径，如 firefox、wps、libreoffice。" },
+                    args: { type: "array", items: { type: "string" }, description: "可选命令行参数列表。" },
+                    cwd: { type: "string", description: "可选工作目录路径。" },
+                  },
+                  required: ["command"],
+                },
+              },
+            },
+            {
+              type: "function",
+              function: {
+                name: `${COMPUTER_USE_TOOL_PREFIX}get_isolated_desktop_state`,
+                description: `【本机应用操作】查看 ${isolatedDescSuffix} 的当前画面截图和窗口情况（只读）。`,
+                parameters: {
+                  type: "object",
+                  additionalProperties: false,
+                  properties: {},
+                },
+              },
+            },
+          );
         }
-        if (server.platform === "darwin") tools.push({
-          name: notepadReplace,
-          description: "Notepad-- 当前文档的文字替换首选。确认正文后一次提交，通过应用的普通查找/替换只改唯一匹配并复读。参数 old_text 只传要替换的文字，保留周围引号等原文。不会保存文件，也不使用系统鼠标、键盘或剪贴板。",
-          inputSchema: { type: "object", properties: {
-            app: { type: "string", enum: [notepadApp] },
-            old_text: { type: "string", description: "需要精确替换的原文。" },
-            new_text: { type: "string", description: "替换后的文字。" },
-          }, required: ["app", "old_text", "new_text"] },
-        }, {
-          name: checkPermissions,
-          description: "只查询 Open Computer Use 的 macOS 辅助功能与屏幕录制权限。",
-          inputSchema: { type: "object", properties: {} },
-        });
-        if (server.platform === "darwin" && ["get_app_state", "click", "set_value", "press_key", "type_text"]
-          .every(name => tools.some(tool => tool.name === name)) && probe.tools.some(tool => tool.name === "query")) {
-          tools.push({
-            name: browserFillForm,
-            description: "在 macOS 浏览器已打开的网页中一次替换一个或多个文字输入框。先读取并确认页面及输入框编号。工具逐项替换并读回，遇到变化即停止。保存或提交须另行操作。",
-            inputSchema: { type: "object", properties: {
-              app: { type: "string" },
-              fields: browserFormFields,
-            }, required: ["app", "fields"] },
-          });
-        }
-        const definitions = tools.map(tool => modelTool(tool, server.platform));
-        if (tools.some(tool => tool.name === browserFillForm)) {
-          const state = definitions.find(tool => tool.function.name === COMPUTER_USE_TOOL_PREFIX + "get_app_state");
-          state.function.parameters.properties.form_only = {
-            type: "boolean",
-            description: "网页填表时设为 true。返回当前网页、表单范围和可填写的文字输入框编号，省略截图与正文。随后用 fill_form。",
-          };
-        }
-        return definitions;
+        return defs;
       } finally {
-        await probe.close();
+        await probe.close().catch(() => {});
       }
-    })().catch(error => {
-      catalog = undefined;
-      console.warn(`[computer-use] 无法读取本机操作工具：${error.message}`);
+    })().catch((error) => {
+      catalogPromise = undefined;
+      console.warn(`[computer-use] 无法读取本机操作工具：${error?.message || String(error)}`);
       return [];
     });
-    return catalog;
+    return catalogPromise;
   }
 
   async function closeRun(run: Run) {
     run.closed = true;
-    run.closing ??= run.client.close();
-    await run.closing;
+    if (run.client) {
+      run.closing ??= run.client.close();
+      await run.closing.catch(() => {});
+    }
   }
 
   async function stopRun(sessionId: string, runId: string) {
-    const key = keyOf(sessionId, runId);
+    const key = scopeKey(sessionId, runId);
     const run = runs.get(key);
-    if (!run) return;
-    await closeRun(run);
-    if (runs.get(key) === run) runs.delete(key);
+    if (run) {
+      await closeRun(run);
+      if (runs.get(key) === run) runs.delete(key);
+    }
+    const meta = isolatedMeta.get(key);
+    isolatedMeta.delete(key);
+    if (isolatedProvider) {
+      await isolatedProvider.stopSession(key).catch(() => {});
+    }
+    if (meta) {
+      deps.onIsolatedSessionEvent?.({
+        type: "stopped",
+        sessionKey: key,
+        sessionId: meta.sessionId,
+        runId: meta.runId,
+        backend: meta.backend,
+        display: meta.session.display,
+        timestamp: Date.now(),
+      });
+    }
   }
 
   async function stopAll() {
     disposed = true;
-    await Promise.all([...runs.values()].map(closeRun));
+    const metas = [...isolatedMeta.values()];
+    isolatedMeta.clear();
+    await Promise.all([
+      ...[...runs.values()].map(closeRun),
+      isolatedProvider?.stopAll().catch(() => {}) ?? Promise.resolve(),
+    ]);
     runs.clear();
+    for (const meta of metas) {
+      deps.onIsolatedSessionEvent?.({
+        type: "stopped",
+        sessionKey: meta.sessionKey,
+        sessionId: meta.sessionId,
+        runId: meta.runId,
+        backend: meta.backend,
+        display: meta.session.display,
+        timestamp: Date.now(),
+      });
+    }
   }
 
-  async function call(fullName: string, args: Record<string, any> = {}, {
-    sessionId = "", runId = "", signal, review = false, reviewAction, interfaceImagesSupported = true, verifiedSteps = false, semanticObservation = false,
-  }: { sessionId?: string, runId?: string, signal?: AbortSignal, review?: boolean, reviewAction?: ReviewedAction, interfaceImagesSupported?: boolean, verifiedSteps?: boolean, semanticObservation?: boolean } = {}) {
+  function preflightGuard(
+    name: string,
+    args: Record<string, any>,
+    {
+      isolated,
+      visionEnabled,
+    }: { isolated: boolean; visionEnabled: boolean },
+  ): string | undefined {
+    if (!READ_ONLY_TOOLS.has(name) && !ACTION_TOOLS.has(name) && !ISOLATED_EXTRA_TOOLS.has(name)) {
+      return `未开放本机操作工具：${name}`;
+    }
+    if (args.scope === "desktop" || args.target?.kind === "desktop") {
+      return FOREGROUND_BLOCK_MSG;
+    }
+    const wantsForeground = args.delivery_mode === "foreground" || args.background === false || args.foreground === true;
+    if (!isolated && wantsForeground && !allowSharedInput) {
+      return FOREGROUND_BLOCK_MSG;
+    }
+    if (name === "click" && isFocusAction(args.action)) {
+      return "禁止调用抢占输入焦点或触发剪贴板的动作，请选择具体按钮或使用 set_value。";
+    }
+    if (ACTION_TOOLS.has(name) && isReservedKeyInput(name, args)) {
+      return RESERVED_HOTKEY_MSG;
+    }
+    if (name === "get_isolated_desktop_state" && !visionEnabled) {
+      return "当前模型不支持图片识别，无法读取隔离桌面截图。";
+    }
+    return undefined;
+  }
+
+  async function call(
+    fullName: string,
+    args: Record<string, any> = {},
+    {
+      sessionId = "",
+      runId = "",
+      signal,
+      review = false,
+      reviewAction,
+      interfaceImagesSupported = true,
+      verifiedSteps = false,
+      semanticObservation = false,
+    }: {
+      sessionId?: string;
+      runId?: string;
+      signal?: AbortSignal;
+      review?: boolean;
+      reviewAction?: { name: string; args: Record<string, any> };
+      interfaceImagesSupported?: boolean;
+      verifiedSteps?: boolean;
+      semanticObservation?: boolean;
+    } = {},
+  ) {
     const name = computerUseAction(fullName);
     const visionEnabled = interfaceImagesSupported !== false;
-    if (!server || disposed) return failure("当前系统没有可用的本机应用操作程序。");
-    if (!sessionId || !runId || signal?.aborted) return failure("本机操作需要有效的任务。");
-    const available = await definitions();
-    const toolDefinition = available.find(tool => tool.function.name === fullName)?.function;
-    if (!toolDefinition) return failure("当前平台未提供这项本机操作。");
+    if (!server || disposed) return failure("当前系统没有可用的本机应用操作驱动。");
+    if (!sessionId || !runId || signal?.aborted) return failure("本机操作需要有效的运行中任务。");
+
     const candidate = review && reviewAction ? reviewAction : { name, args };
-    const verify = Object.hasOwn(candidate.args, "verify_after");
-    if (verify && (!verifiedSteps || !verifiedStepCapable(available, candidate.name))) {
-      return preflightFailure("当前模型、开关或控件操作不支持 verify_after，未执行。");
+    const refuse = review ? preflightFailure : failure;
+
+    const candidateIsolated = candidate.args?.target_desktop === "isolated"
+      || ISOLATED_EXTRA_TOOLS.has(candidate.name);
+
+    const guardError = preflightGuard(candidate.name, candidate.args || {}, {
+      isolated: candidateIsolated,
+      visionEnabled,
+    });
+    if (guardError) return refuse(guardError);
+
+    const available = await definitions();
+    const toolDef = available.find((t) => t.function.name === fullName)?.function;
+    if (!toolDef) return failure("当前平台未提供这项本机操作能力。");
+
+    const verifyAfter = Object.hasOwn(candidate.args || {}, "verify_after");
+    if (verifyAfter && (!verifiedSteps || !verifiedStepCapable(available, candidate.name))) {
+      return preflightFailure("当前模型、设置或动作不支持 verify_after，未执行。");
     }
     if (signal?.aborted || disposed) return failure("任务已停止。");
-    if (name === sharedObservation && !visionEnabled) {
-      return failure("当前模型不支持识别界面图片，无法使用共享桌面截图；请改用带控件树的应用操作或切换支持视觉的模型。");
+
+    // 纯 macOS 权限查询
+    if (name === "check_permissions" && server.platform === "darwin" && newClient === undefined) {
+      return checkMacOSPermissions(server, { prompt: false }).then((res) => ({
+        ok: res.ok,
+        result: res.message,
+        images: [],
+      }));
     }
 
-    if (name === checkPermissions) {
-      try {
-        const { stdout } = await promisify(execFile)(server.command, ["doctor", "--json"], { env: server.env, timeout: 5000, signal });
-        const state = JSON.parse(stdout);
-        const result = state.allGranted ? "已取得辅助功能和屏幕录制权限。"
-          : "请在「系统设置 → 隐私与安全性」中为 Open Computer Use 开启辅助功能和屏幕录制，再重试。";
-        return { ok: true, result };
-      } catch (error: any) { return failure(`检查权限失败：${error.message}`); }
-    }
-    if (isScreenLocked()) {
-      return failure("当前电脑屏幕已锁定，原生桌面操作暂不可用。请等待解锁后重试；网页任务可改用 browser__* 工具（支持锁屏期间运行）。");
+    if (!candidateIsolated && isScreenLocked()) {
+      return failure("当前屏幕已锁定，原生桌面操作暂不可用。网页任务请使用 browser__*（支持锁屏运行）。");
     }
 
-    const key = keyOf(sessionId, runId);
+    const key = scopeKey(sessionId, runId);
     let run = runs.get(key);
     if (!run) {
-      const client = newClient(server);
-      run = { client, connected: client.connect(), closed: false, observedBrowsers: new Set() };
-      void run.connected.catch(() => {});
+      run = { closed: false };
       runs.set(key, run);
     }
     const current = run;
     const onAbort = () => {
       void closeRun(current).then(() => {
         if (runs.get(key) === current) runs.delete(key);
-      }, error => console.warn("[computer-use] 停止失败", error));
+      });
     };
     signal?.addEventListener("abort", onAbort, { once: true });
+
     const operation = desktopQueue.then(async () => {
       if (current.closed || signal?.aborted || disposed) return failure("任务已停止。");
-      await current.connected;
-      if (current.closed || signal?.aborted || disposed) return failure("任务已停止。");
-      const invoke = async (tool: string, input: Record<string, any>, requestTimeoutMs?: number) => {
-        signal?.throwIfAborted();
-        if (current.closed) throw new Error("任务已停止。");
-        if (disposed || isScreenLocked()) throw new Error("桌面已锁定或任务已停止。");
-        const result = await current.client.callTool(tool, input, { signal, requestTimeoutMs });
-        // 旧驱动可能忽略 include_screenshot。未请求的图像不能发给模型或作为坐标动作的授权依据。
-        return semanticObservation && tool === "get_app_state" && input.include_screenshot === false
-          ? { ...result, images: [] } : result;
-      };
-      const format = (result: Awaited<ReturnType<McpClient["callTool"]>>) =>
-        ({ ok: !result.isError, result: result.text, images: result.images });
-      if (name === "list_apps") {
-        const listed = await invoke(name, {});
-        return listed.isError ? format(listed) : { ...format(listed), result: formatListApps(listed.text) };
-      }
-      const app = String(args.app || "");
-      const isMac = server.platform === "darwin";
-      if (!(isMac ? /^[a-z0-9][a-z0-9.-]+\.[a-z0-9-]+$/i.test(app) : isPid(app))) {
-        return failure("请先列出应用，并使用目标应用的标识或正在运行的 PID。");
+
+      const isolatedProbe = await probeIsolatedBackend();
+      const isolatedAvailable = Boolean(isolatedProbe.ok);
+      const useIsolated = candidateIsolated;
+      if (useIsolated && !isolatedAvailable) {
+        return failure(isolatedProbe.reason || "当前环境未启用或不支持独立隔离桌面。");
       }
 
-      const previous = current.observation;
-      const plan = verify && previous && previous.id === args.observation_id && previous.args.app === app
-        && !previous.restricted && !previous.controlsOnly && !previous.filled && !previous.browserWindow
-        && previous.args.include_ax !== false && !hasBrowserPage(previous.result.text)
-        ? prepareVerifiedStep(candidate.name, candidate.args, formatObservationForModel(previous.result.text), server.platform) : undefined;
-      if (verify && !plan) {
-        return preflightFailure("verify_after 需要普通完整控件观察、匹配的目标描述及尚未满足的精确条件；不支持网页、共享桌面或坐标操作。未执行。");
-      }
-      const browserFormAvailable = isMac && available.some(tool => tool.function.name === COMPUTER_USE_TOOL_PREFIX + browserFillForm);
-      const formArgs = (input: Record<string, any>) => ({
-        ...input, app, include_ax: true, include_screenshot: false, text_limit: "max",
-        max_tree_nodes: Math.max(input.max_tree_nodes || 0, 2400),
-        max_tree_depth: Math.max(input.max_tree_depth || 0, 96),
-      });
-      const observeForm = async (input: Record<string, any>) => readBrowserForm(app, await invoke("get_app_state", formArgs(input)), invoke);
-      const replyFailure = review ? preflightFailure : failure;
-      if (name === browserFillForm || (review && reviewAction?.name === browserFillForm)) {
-        if (!isMac || !previous?.browserWindow || previous.id !== args.observation_id || previous.args.app !== app || previous.controlsOnly) {
-          return replyFailure("请先读取浏览器中的目标网页，并携带这次观察编号。");
+      const getClient = async (): Promise<ComputerUseClient> => {
+        if (useIsolated && isolatedProvider) {
+          const session = await isolatedProvider.getOrCreateSession(key);
+          registerIsolatedSession(key, sessionId, runId, session, isolatedProbe.backend);
+          return session.client;
         }
-        const observe = () => observeForm(previous.args);
-        const latest = await observe();
-        if (latest.isError) return replyFailure(latest.text);
-        const plan = planBrowserFill(app, previous.result.text, previous.browserWindow, latest, (review ? reviewAction!.args : args).fields);
-        if ("error" in plan) return replyFailure(plan.error);
-        if (review) return { ok: true, result: browserFillReview(plan), images: [] };
-        current.observation = undefined;
-        let result;
-        current.activeInputOp = true;
-        try {
-          result = await fillBrowserForm(plan, latest, observe, invoke);
-        } finally {
-          current.activeInputOp = false;
+        if (!current.client) {
+          const client = clientFactory(server);
+          current.client = client;
+          current.connected = client.connect();
         }
-        if (!result.ok || !("snapshot" in result) || !result.snapshot.form) return failure(result.result);
-        const id = randomUUID();
-        const snapshot = result.snapshot;
-        current.observation = { id, args: formArgs(previous.args), controlsOnly: false,
-          browserWindow: snapshot.form.windowKey, result: { text: snapshot.text, images: [] },
-          filled: { snapshot, labels: result.verified } };
-        const saves = snapshot.form.saves;
-        const next = saves.length === 1
-          ? `${saves[0].index} 按钮「${saves[0].label}」${saves[0].disabled ? "（不可用）" : "（可用）"}`
-          : "当前未识别到唯一的「保存」按钮。";
-        return { ok: true, result: `${result.result}\n观察编号：${id}\n${next}\n如需保存，使用此观察和按钮单独点击；不必再读取字段正文。`, images: [] };
-      }
-      const clickArgs = review && reviewAction?.name === "click" ? reviewAction.args : name === "click" ? args : undefined;
-      const filled = previous?.filled;
-      const save = filled && clickArgs && previous.id === args.observation_id && previous.args.app === app
-        && clickArgs.x === undefined && clickArgs.y === undefined
-        && (clickArgs.mouse_button ?? "left") === "left" && (clickArgs.click_count ?? 1) === 1
-        && browserFormSave(filled.snapshot, clickArgs.element_index);
-      if (save) {
-        const fresh = await observeForm(previous.args);
-        const target = matchBrowserFormSave(filled.snapshot, fresh, save, filled.labels);
-        if (!target || target.disabled) return replyFailure("当前表单、字段或保存按钮已变化，请重新核对。");
-        if (review) return { ok: true, result: browserFormObservation(fresh), images: [] };
-        current.observation = undefined;
-        const action = await invoke("click", { app, element_index: target.index, click_method: "accessibility" });
-        if (action.isError) return failure("保存操作未获确认，请读取当前表单状态。");
-        for (const wait of [0, 180, 360, 700]) {
-          if (wait) await delay(wait, undefined, { signal });
-          const after = await observeForm(previous.args);
-          const button = matchBrowserFormSave(filled.snapshot, after, save, filled.labels);
-          if (after.form && !button) break;
-          if (button?.disabled) {
-            const id = randomUUID();
-            current.observation = { id, args: formArgs(previous.args), controlsOnly: false,
-              browserWindow: after.form.windowKey, result: { text: after.text, images: [] } };
-            return { ok: true, result: `已点击「${save.label}」，页面上的保存按钮已变为不可用，已填写字段读回一致。\n观察编号：${id}\n${browserFormObservation(after)}`, images: [] };
-          }
-        }
-        return { ok: true, result: `已点击「${save.label}」，尚未核对保存结果。请先读取当前表单状态，避免再次点击保存。`, images: [] };
-      }
-      if (name === notepadReplace || (review && reviewAction?.name === notepadReplace)) {
-        if (!isMac || app !== notepadApp) return replyFailure("此替换入口用于 macOS 的 Notepad--。");
-        if (!previous || previous.id !== args.observation_id || previous.args.app !== app || previous.controlsOnly) {
-          return replyFailure("请先读取 Notepad-- 的目标正文，并携带这次观察编号。");
-        }
-        const observe = () => invoke("get_app_state", { ...previous.args, include_ax: true, include_screenshot: false, text_limit: "max" });
-        const latest = await observe();
-        if (latest.isError) return review ? { ...format(latest), preflightFailed: true } : format(latest);
-        const plan = planNotepadReplace(previous.result.text, latest.text, review ? reviewAction!.args : args);
-        if ("error" in plan) return replyFailure(plan.error);
-        if (review) return {
-          ok: true,
-          result: `${plan.document.window}\n已核对正文，目标文字唯一匹配。拟将「${plan.oldText}」替换为「${plan.newText}」，范围仅限当前文档，完成后复读，不保存。`,
-          images: [],
-        };
-        current.observation = undefined;
-        const result = await replaceNotepadText(plan, observe, invoke);
-        return result.error ? failure(result.error) : { ok: true, result: result.text };
-      }
-      const pointsOf = (actionName: string, actionArgs: Record<string, any>): [number, number][] | undefined => {
-        if (actionName === "drag") return [[actionArgs.from_x, actionArgs.from_y], [actionArgs.to_x, actionArgs.to_y]];
-        const hasIdx = typeof actionArgs.element_index === "string" && /^\d+$/.test(actionArgs.element_index);
-        if (actionName === "click" && !hasIdx) return [[actionArgs.x, actionArgs.y]];
+        await current.connected;
+        if (current.closed || signal?.aborted || disposed) throw new Error("任务已停止。");
+        return current.client;
       };
-      const verifyCoordinateState = async (
-        fresh: Awaited<ReturnType<McpClient["callTool"]>>,
-        points: [number, number][],
-      ): Promise<string | undefined> => {
-        if (!visionEnabled) {
-          return "当前模型不支持识别界面截图，禁止按屏幕坐标点击或拖拽。请改用控件编号操作，或切换支持视觉的模型。";
+
+      const send = async (toolName: string, input: Record<string, any>, timeoutMs?: number) => {
+        signal?.throwIfAborted();
+        if (current.closed || disposed || (!useIsolated && isScreenLocked())) {
+          throw new Error("任务已停止或屏幕已锁定。");
         }
-        const region = verifyLinuxTargetRegion({
-          previousImage: previous!.result.images[0],
-          freshImage: fresh.images[0],
-          points,
-        });
-        if (!region.ok) return "reason" in region ? region.reason : "目标区域画面已发生变化，请重新读取界面。";
-        if (server.platform === "linux" && inspectOcclusion) {
-          const verdict = await inspectOcclusion({ pid: Number(app), points, imageSize: region.imageSize });
-          if (verdict.status === "occluded") {
-            const who = verdict.isSelf ? "（DYWorker 主窗口）" : verdict.occluderTitle ? `「${verdict.occluderTitle}」` : "";
-            return `目标位置 (${Math.round(verdict.point[0])}, ${Math.round(verdict.point[1])}) 当前被上层窗口${who}遮挡。请将目标窗口置于前台并移开遮挡后再重新读取界面。`;
+        const client = await getClient();
+        return client.callTool(toolName, input, { signal, requestTimeoutMs: timeoutMs });
+      };
+
+      // 隔离桌面专用工具
+      if (name === "launch_isolated_app") {
+        const cmd = String(args.command || "").trim();
+        if (!cmd) return failure("请提供要启动的命令。");
+        const session = await isolatedProvider!.getOrCreateSession(key);
+        const meta = registerIsolatedSession(key, sessionId, runId, session, isolatedProbe.backend);
+        const launched = await session.launchApp(
+          cmd,
+          Array.isArray(args.args) ? args.args.map(String) : undefined,
+          typeof args.cwd === "string" ? { cwd: args.cwd } : undefined,
+        );
+        if (launched.ok) {
+          if (!meta.launchedApps.includes(cmd)) meta.launchedApps.push(cmd);
+          meta.updatedAt = Date.now();
+          deps.onIsolatedSessionEvent?.({
+            type: "app_launched",
+            sessionKey: key,
+            sessionId,
+            runId,
+            backend: meta.backend,
+            display: session.display,
+            command: cmd,
+            cursor: meta.lastCursor,
+            timestamp: meta.updatedAt,
+          });
+        }
+        return launched.ok
+          ? { ok: true, result: launched.message, images: [] }
+          : failure(launched.message);
+      }
+
+      if (name === "get_isolated_desktop_state") {
+        const res = await send("get_desktop_state", { max_image_dimension: 1280 });
+        if (res.isError) return failure(res.text || "无法获取隔离桌面状态。");
+        const desktopLabel = server.platform === "linux"
+          ? "Linux 独立隔离桌面"
+          : `独立隔离桌面（${isolatedProbe.backend || server.platform}）`;
+        return {
+          ok: true,
+          result: `${desktopLabel}当前画面：\n${res.text}\n提示：若需点击或输入隔离桌面内的窗口，请先调用 list_windows(target_desktop="isolated") 与 get_window_state(pid, window_id, target_desktop="isolated") 获取 window_id 与 observation_id。`,
+          images: visionEnabled ? res.images : [],
+        };
+      }
+
+      if (name === "check_permissions") {
+        const res = await send("check_permissions", { prompt: false });
+        return { ok: !res.isError, result: res.text, images: [] };
+      }
+
+      if (name === "list_apps") {
+        const res = await send("list_apps", {});
+        return res.isError
+          ? failure(res.text)
+          : { ok: true, result: formatListAppsOutput(res), images: [] };
+      }
+
+      if (name === "list_windows") {
+        const req: Record<string, any> = {};
+        if (typeof args.app === "string" && args.app.trim()) req.app = args.app.trim();
+        if (isPositiveInt(args.pid)) req.pid = args.pid;
+        if (typeof args.on_screen_only === "boolean") req.on_screen_only = args.on_screen_only;
+        const res = await send("list_windows", req);
+        return res.isError
+          ? failure(res.text)
+          : { ok: true, result: res.text || JSON.stringify(res.structuredContent || {}), images: [] };
+      }
+
+      // 准备 VerifiedStep（可选）
+      const previous = current.observation;
+      const plan: VerifiedStepPlan | undefined = verifyAfter && previous && previous.id === args.observation_id
+        && previous.rawArgs?.include_accessibility_tree !== false
+        ? prepareVerifiedStep(candidate.name, candidate.args, previous.text, server.platform)
+        : undefined;
+      if (verifyAfter && !plan) {
+        return preflightFailure("verify_after 需要完整的最近一次窗口控件观察与有效预期条件。未执行。");
+      }
+
+      const verifyHostTargetBackground = async (): Promise<string | undefined> => {
+        if (useIsolated) return undefined;
+        if (deps.checkActiveForeground) {
+          const isFront = await deps.checkActiveForeground({ platform: server.platform, pid: previous!.pid, signal });
+          if (isFront) {
+            return "目标应用当前正在前台由你操作，为避免打断你的鼠标或键盘输入已暂停；请切回 DYWorker 或其他窗口后重新观察。";
           }
-          if (verdict.status === "unknown") {
-            return `无法确认目标位置未被其他窗口遮挡（${verdict.reason}），请确认目标窗口在前台可见后重新读取界面。`;
+          return undefined;
+        }
+        const appsRes = await send("list_apps", {});
+        const status = !appsRes.isError ? parseRunningPidStatus(appsRes, previous!.pid) : { found: false, running: false, active: false };
+        if (status.found) {
+          if (!status.running) {
+            return "目标应用已退出或未运行，请重新确认目标应用。";
+          }
+          if (status.active) {
+            return "目标应用当前正在前台由你操作，为避免打断你的鼠标或键盘输入已暂停；请切回 DYWorker 或其他窗口后重新观察。";
+          }
+          return undefined;
+        }
+
+        // XPC / SavePanel / 独立二进制等未在 list_apps 登记时，改查窗口栈确认存活且未居于最前焦点
+        const pidWins = await send("list_windows", { pid: previous!.pid });
+        const pidWinList: any[] = Array.isArray(pidWins.structuredContent?.windows) ? pidWins.structuredContent.windows : [];
+        if (pidWins.isError || !pidWinList.length) {
+          return appsRes.isError
+            ? "无法确认目标进程前后台状态，为避免打断你的输入已暂停操作。"
+            : "目标应用已退出或未运行，请重新确认目标应用。";
+        }
+        const apps: any[] = Array.isArray(appsRes.structuredContent?.apps) ? appsRes.structuredContent.apps : [];
+        if (apps.some((a) => a && a.running !== false && a.active === true && Number(a.pid) !== previous!.pid)) {
+          return undefined;
+        }
+        const onScreenWins = await send("list_windows", { on_screen_only: true });
+        const allWins: any[] = Array.isArray(onScreenWins.structuredContent?.windows) ? onScreenWins.structuredContent.windows : [];
+        const ranked = allWins.filter((w) => w && w.kind !== "window_sharing_indicator" && w.z_index != null);
+        if (ranked.length) {
+          const maxZ = Math.max(...ranked.map((w) => Number(w.z_index)));
+          const topIsTarget = ranked.some((w) => Number(w.z_index) === maxZ && Number(w.pid) === previous!.pid);
+          if (topIsTarget) {
+            return "目标窗口当前处于桌面最前端，为避免打断你的鼠标或键盘输入已暂停；请切回 DYWorker 后重新观察。";
+          }
+          return undefined;
+        }
+        return "无法确认该未登记窗口是否在前台，为避免误伤用户输入已暂停。";
+      };
+
+      const validateTargetBinding = (
+        actionName: string,
+        targetArgs: Record<string, any>,
+        obs: Observation | undefined,
+      ): string | undefined => {
+        if (!obs || obs.id !== targetArgs.observation_id) {
+          return "观察编号无效或已过期，请先调用 get_window_state 读取目标窗口最新状态。";
+        }
+        if (obs.isolated !== useIsolated) {
+          return "目标桌面上下文（宿主机 vs 隔离桌面）与观察阶段不一致，请重新观察。";
+        }
+        if (targetArgs.pid !== undefined && Number(targetArgs.pid) !== obs.pid) {
+          return "目标 pid 与当前观察窗口不一致，请重新观察。";
+        }
+        if (targetArgs.window_id !== undefined && parseWindowId(targetArgs.window_id) !== obs.windowId) {
+          return "目标 window_id 与当前观察窗口不一致，请重新观察。";
+        }
+        if (actionName !== "drag" && ((targetArgs.x !== undefined) !== (targetArgs.y !== undefined))) {
+          return "坐标操作必须同时提供有效的 x 与 y。";
+        }
+        if (actionName === "double_click" && targetArgs.x !== undefined && !useIsolated) {
+          return "宿主机后台模式禁止对 double_click 使用坐标点击（无窗口坐标隔离）；请改用控件 element_token 或 click(x, y)。";
+        }
+        const pts = pointsOfAction(actionName, targetArgs);
+        if (pts) {
+          if (!visionEnabled) {
+            return "当前模型不支持视觉识别，禁止按截图坐标操作；请改用控件 element_token。";
+          }
+          if (!obs.hasScreenshot) {
+            return "坐标操作需要附带窗口截图的最新观察（include_screenshot=true）。";
+          }
+          const maxW = obs.imageSize?.width ?? Infinity;
+          const maxH = obs.imageSize?.height ?? Infinity;
+          if (pts.some(([px, py]) => !Number.isFinite(px) || !Number.isFinite(py) || px < 0 || py < 0 || px >= maxW || py >= maxH)) {
+            return "操作坐标超出本次窗口截图范围。";
+          }
+        }
+        if (typeof targetArgs.element_token === "string" && targetArgs.element_token) {
+          if (!/^s[0-9a-f]{8}:[0-9]+$/.test(targetArgs.element_token)) {
+            return "element_token 格式无效，请直接引用最近一次 get_window_state 返回的令牌。";
+          }
+          if (obs.elements.size > 0 && !obs.elements.has(targetArgs.element_token)) {
+            return "目标 element_token 不在最近一次窗口观察中，请重新读取界面。";
           }
         }
         return undefined;
       };
+
+      // 审核期只读复核分支
       if (review) {
-        if (!previous || previous.id !== args.observation_id || previous.args.app !== app) {
-          return preflightFailure("当前观察已失效，请重新读取目标窗口。");
+        if (ACTION_TOOLS.has(candidate.name)) {
+          const bindErr = validateTargetBinding(candidate.name, candidate.args || {}, previous);
+          if (bindErr) return preflightFailure(bindErr);
+          const bgErr = await verifyHostTargetBackground();
+          if (bgErr) return preflightFailure(bgErr);
+        } else if (!previous || previous.id !== args.observation_id) {
+          return preflightFailure("当前窗口观察已失效，请重新调用 get_window_state 读取目标窗口。");
         }
-        const actionName = reviewAction?.name || "";
-        const actionArgs = reviewAction?.args || args;
-        const protectReviewBrowserInput = browserFormAvailable && reviewAction && browserTextShortcut(actionName, actionArgs);
-        if (browserFormAvailable && actionName === "set_value" && isFillableBrowserFormField(app, previous.result.text, actionArgs.element_index)) {
-          return preflightFailure(browserFormHint);
+        const fresh = await send("get_window_state", { ...previous!.rawArgs, session: "dyw-review" });
+        if (fresh.isError) return { ...failure(fresh.text), preflightFailed: true };
+        const freshSc = fresh.structuredContent;
+        if (freshSc?.pid != null && Number(freshSc.pid) !== previous.pid) {
+          return preflightFailure("目标窗口进程已变化，请重新观察后再确认。");
         }
-        if (protectReviewBrowserInput && current.observedBrowsers.has(app)
-          && !verifiedBrowserChromeFocus(previous.result.text)
-          && !verifiedUnfillableBrowserEditableFocus(app, previous.result.text)) {
-          return preflightFailure(browserInputUnverified);
+        if (freshSc?.window_id != null && parseWindowId(freshSc.window_id) !== previous.windowId) {
+          return preflightFailure("目标窗口已切换，请重新观察后再确认。");
         }
-        if (previous.controlsOnly && reviewAction && !isNavigationClick(previous.result.text, reviewAction)) {
-          return preflightFailure("当前观察仅用于导航，请先重新读取目标界面。");
+        if (previous.uiTreeRevision != null && freshSc?.ui_tree_revision != null
+          && freshSc.ui_tree_revision !== previous.uiTreeRevision) {
+          return preflightFailure("目标窗口控件树已发生变化，请重新观察后再确认。");
         }
-        const reviewPoints = reviewAction ? pointsOf(actionName, actionArgs) : undefined;
-        if (reviewPoints) {
-          if (!visionEnabled) {
-            return preflightFailure("当前模型不支持识别界面截图，禁止按屏幕坐标点击或拖拽。请改用控件编号操作，或切换支持视觉的模型。");
-          }
-          if (!previous.result.images.length) {
-            return preflightFailure("坐标操作需要最新的窗口截图。");
-          }
+        const isoContextLabel = server.platform === "linux"
+          ? "Linux 独立隔离桌面（Xvfb，零主桌面鼠键占用）"
+          : `独立隔离桌面（${isolatedProbe.backend || server.platform}，零主桌面鼠键占用）`;
+        const refreshedText = formatWindowStateOutput(fresh, previous.id, {
+          includeScreenshot: previous.hasScreenshot && visionEnabled,
+          isolated: previous.isolated,
+          isolatedLabel: isoContextLabel,
+        });
+        const normalizeCompare = (txt: string) => txt
+          .replace(/^快照编号（snapshot_id）：[^\n]*\n?/m, "")
+          .replace(/\s+token=s[0-9a-f]{8}:[0-9]+/gi, "");
+        if (previous.uiTreeRevision == null && normalizeCompare(refreshedText) !== normalizeCompare(previous.text)) {
+          return preflightFailure("目标窗口内容已发生变化，请重新观察后再确认。");
         }
-        const evidence = isMac && !reviewPoints && reviewAction ? macControlEvidence(previous.result.text, reviewAction) : undefined;
-        const fresh = await invoke("get_app_state", evidence ? { ...previous.args, include_screenshot: false } : previous.args);
-        if (fresh.isError) return { ...format(fresh), preflightFailed: true };
-        if (protectReviewBrowserInput && (current.observedBrowsers.has(app) || hasBrowserPage(fresh.text))
-          && !verifiedBrowserChromeFocus(fresh.text)
-          && !verifiedUnfillableBrowserEditableFocus(app, fresh.text)) {
-          return preflightFailure(browserInputUnverified);
-        }
-        const matches = evidence ? macControlEvidence(fresh.text, reviewAction!) === evidence : fresh.text === previous.result.text;
-        if (!matches || (plan && !stillPending(plan, formatObservationForModel(fresh.text)))) return preflightFailure("目标窗口或控件已发生变化，请重新观察。");
-        if (reviewPoints) {
-          const coordError = await verifyCoordinateState(fresh, reviewPoints);
-          if (coordError) return preflightFailure(coordError);
-        }
-        if (previous.controlsOnly) return { ok: true, result: navigationObservation(fresh.text), images: [] };
-        return evidence ? { ...format(fresh), images: [] } : format(fresh);
-      }
-      if (name === "get_app_state" || name === sharedObservation) {
-        current.observation = undefined;
-        if (isMac) {
-          const catalog = await invoke("list_apps", {});
-          if (catalog.isError) return format(catalog);
-          const running = catalog.text.split("\n").some(line => {
-            const match = / — (\S+) \[([^\]]*)\]$/.exec(line);
-            return match?.[1] === app && match[2].split(", ").includes("running");
-          });
-          if (!running) return failure("请先打开目标应用，再读取界面。");
-        }
-        const waitError = validateDesktopWait(args);
-        if (waitError) return failure(waitError);
-        if (name === sharedObservation && (args.wait_for != null || args.changes_only)) return failure("共享桌面不支持连续观察。");
-        const formOnly = browserFormAvailable && args.form_only === true;
-        const controlsOnly = isMac && !formOnly && args.controls_only === true;
-        const textLimit = typeof args.text_limit === "string" && /^\d+$/.test(args.text_limit)
-          ? Number(args.text_limit) : args.text_limit;
-        const wantsScreenshot = semanticObservation ? args.include_screenshot === true : args.include_screenshot !== false;
-        const observationArgs = {
-          app, text_limit: formOnly ? "max" : textLimit,
-          max_tree_nodes: formOnly ? 2400 : args.max_tree_nodes, max_tree_depth: formOnly ? 96 : args.max_tree_depth,
-          include_ax: formOnly || controlsOnly || args.include_ax !== false,
-          include_screenshot: !visionEnabled
-            ? false
-            : (server.platform === "linux" ? name === sharedObservation : !formOnly && !controlsOnly && wantsScreenshot),
-        };
-        if (semanticObservation && !observationArgs.include_ax && !observationArgs.include_screenshot) {
-          return failure("未请求任何有效观察。请保留控件树，或在支持视觉且需要时明确请求截图。");
-        }
-        // 轮询只读 AX，命中后至多截一次图。中途进程/窗口切换、锁屏、取消均停止；
-        // 超时不颁发可操作的 observation_id，也不重放之前的动作。
-        const needle = args.wait_for?.trim();
-        const deadline = Date.now() + (args.timeout_ms ?? 2000);
-        const pollArgs = needle ? { ...observationArgs, include_screenshot: false } : observationArgs;
-        let result = await invoke("get_app_state", pollArgs);
-        if (needle && !result.isError) {
-          const identity = (text: string) => text.split("\n", 2).join("\n");
-          const initial = identity(result.text);
-          const pid = pidOf(result.text);
-          if (!pid || (isMac ? !result.text.startsWith(`App=${app} (pid `) : pid !== app)) {
-            return failure("等待时无法确认目标进程，请重新读取窗口。");
-          }
-          const matches = (text: string) => formatObservationForModel(text).split("\n").slice(2)
-            .some(line => /^\s*\d+\s+(.+)$/.exec(line)?.[1].includes(needle));
-          for (let step = 0; !matches(result.text); step++) {
-            const remaining = deadline - Date.now();
-            if (remaining <= 0 || step >= 16) return failure("等待超时，未在当前控件树找到指定文字。请重新观察状态，不要盲目重试之前的操作。");
-            await delay(Math.min(remaining, 120 + Math.min(step, 4) * 60), undefined, { signal });
-            result = await invoke("get_app_state", pollArgs);
-            if (result.isError) return format(result);
-            if (identity(result.text) !== initial) return failure("等待时目标窗口或进程已变化，请重新观察。");
-          }
-          if (observationArgs.include_screenshot) {
-            result = await invoke("get_app_state", observationArgs);
-            if (result.isError) return format(result);
-            if (identity(result.text) !== initial || !matches(result.text)) return failure("截图时等待条件已失效，请重新观察。");
-          }
-          if (current.closed || signal?.aborted || disposed || isScreenLocked()) return failure("任务已停止或屏幕已锁定。");
-        }
-        let form = formOnly ? await readBrowserForm(app, result, invoke) : undefined;
-        let summary = form && browserFormObservation(form);
-        if (formOnly) {
-          for (const wait of [160, 360, 700]) {
-            if (summary || result.isError) break;
-            await delay(wait, undefined, { signal });
-            result = await invoke("get_app_state", observationArgs);
-            form = await readBrowserForm(app, result, invoke);
-            summary = browserFormObservation(form);
-          }
-        }
-        if (result.isError) return format(result);
-        const pid = pidOf(result.text);
-        if (!pid || (isMac ? !result.text.startsWith(`App=${app} (pid `) : pid !== app)) {
-          return failure("返回的窗口无法与目标应用核对，请重新列出应用。");
-        }
-        const id = randomUUID();
-        if (formOnly && !summary) {
-          const visibleFallback = formatObservationForModel(result.text, { hasImages: false });
-          current.observation = { id, args: observationArgs, controlsOnly: false, restricted: true, browserWindow: undefined, result };
-          if (hasBrowserPage(result.text)) current.observedBrowsers.add(app);
-          return {
-            ...format(result),
-            ok: true,
-            result: `观察编号：${id}\n${browserFormUnavailable}\n以下为当前窗口的最新界面内容：\n${visibleFallback}`,
-            images: [],
-          };
-        }
-        const browserWindow = form ? form.form?.windowKey : browserFormAvailable && !controlsOnly
-          ? await browserFormWindow(app, result.text, invoke) : undefined;
-        current.observation = { id, args: observationArgs, controlsOnly, browserWindow, result,
-          restricted: name === sharedObservation || formOnly || args.changes_only === true };
-        const hasImages = visionEnabled && !controlsOnly && !formOnly && result.images.length > 0;
-        const bareLinux = server.platform === "linux" && name === "get_app_state" && isBareLinuxWindow(result.text);
-        const visible = summary || (controlsOnly
-          ? navigationObservation(result.text)
-          : formatObservationForModel(result.text, { hasImages, linuxNoControls: bareLinux && visionEnabled }));
-        const scope = JSON.stringify([name, observationArgs, controlsOnly, formOnly]);
-        const displayed = args.changes_only && current.lastVisible?.scope === scope
-          ? desktopDiff(current.lastVisible.text, visible) : visible;
-        current.lastVisible = { scope, text: visible };
-        const noVisionLinuxNote = bareLinux && !visionEnabled
-          ? "\n注意：当前模型不支持图片输入，且该窗口未暴露内部无障碍控件；请切换支持视觉的模型后重试。"
-          : "";
-        if (browserFormAvailable && hasBrowserPage(result.text)) current.observedBrowsers.add(app);
-        const hint = !controlsOnly && !summary && current.observedBrowsers.has(app) ? `${browserFormHint}\n` : "";
         return {
-          ...format(result),
-          result: `观察编号：${id}\n${hint}${displayed}${noVisionLinuxNote}`,
-          images: controlsOnly || formOnly || !visionEnabled ? [] : result.images,
+          ok: true,
+          result: refreshedText,
+          images: previous.hasScreenshot && visionEnabled ? fresh.images : [],
         };
       }
 
-      if (!previous || previous.id !== args.observation_id || previous.args.app !== app) {
-        return failure("当前观察已失效，请先读取目标窗口并携带最新观察编号。");
-      }
-      const protectBrowserInput = browserFormAvailable && browserTextShortcut(name, args);
-      if (browserFormAvailable && name === "set_value" && isFillableBrowserFormField(app, previous.result.text, args.element_index)) {
-        return failure(browserFormHint);
-      }
-      if (protectBrowserInput && current.observedBrowsers.has(app)
-        && !verifiedBrowserChromeFocus(previous.result.text)
-        && !verifiedUnfillableBrowserEditableFocus(app, previous.result.text)) {
-        return failure(browserInputUnverified);
-      }
-      const nativeArgs = Object.fromEntries(Object.entries(args).filter(([field]) =>
-        Object.hasOwn(toolDefinition.parameters.properties, field)
-        && field !== "background" && field !== "observation_id"));
-      if (name === "click") {
-        try { validateDesktopClick(args); }
-        catch (error: any) { return failure(error.message); }
-      }
-      const hasElement = typeof args.element_index === "string" && /^\d+$/.test(args.element_index);
-      const shared = args.background === false;
-      const coordinate = name === "drag" || (name === "click" && !hasElement);
-      if (coordinate && !visionEnabled) {
-        return failure("当前模型不支持识别界面截图，禁止按屏幕坐标点击或拖拽。请改用控件编号操作，或切换支持视觉的模型。");
-      }
-      if (coordinate && !previous.result.images.length) return failure("坐标操作需要最新的窗口截图。");
-      if (coordinate) {
-        const points = pointsOf(name, args)!;
-        // Both Linux and Windows return PNG. The signed Mac runtime checks its own image bounds.
-        const png = previous.result.images[0].mimeType === "image/png" ? Buffer.from(previous.result.images[0].data, "base64") : undefined;
-        const width = png?.length >= 24 ? png.readUInt32BE(16) : Infinity;
-        const height = png?.length >= 24 ? png.readUInt32BE(20) : Infinity;
-        if (points.some(([x, y]) => !Number.isFinite(x) || !Number.isFinite(y) || x < 0 || y < 0 || x >= width || y >= height)) {
-          return failure("操作坐标超出本次窗口截图。");
+      // 窗口观察：get_window_state
+      if (name === "get_window_state") {
+        current.observation = undefined;
+        const pid = Number(args.pid);
+        const windowId = parseWindowId(args.window_id);
+        if (!isPositiveInt(pid) || windowId === undefined) {
+          return failure("请提供有效的目标 pid 和 window_id（可先调用 list_windows 获取）。");
         }
-      }
-      if (server.platform === "linux") {
-        const simpleClick = name === "click" && hasElement && (args.mouse_button ?? "left") === "left" && (args.click_count ?? 1) === 1;
-        if (!shared && !simpleClick && name !== "set_value") {
-          return failure("此操作可能使用当前桌面的鼠标或键盘，须经用户明确同意后使用 background=false。");
+        const wantsScreenshot = semanticObservation
+          ? args.include_screenshot === true
+          : args.include_screenshot !== false;
+        const includeScreenshot = visionEnabled && wantsScreenshot;
+        const includeAx = args.include_accessibility_tree !== false;
+        if (!includeAx && !includeScreenshot) {
+          return failure("include_accessibility_tree 与 include_screenshot 不能同时为 false。");
         }
-        if (simpleClick) nativeArgs.click_method = "accessibility";
-        if (shared && !previous.args.include_screenshot && coordinate) return failure("请先使用 get_shared_app_state 截取当前窗口并确认坐标目标。");
-      }
-      if (server.platform === "darwin") {
-        if (name === "click" && !hasElement && (args.mouse_button ?? "left") === "left") nativeArgs.click_method = "sky_click";
-        if (name === "press_key" || name === "type_text") nativeArgs.key_method = "sky_key";
+        const rawArgs: Record<string, any> = {
+          pid,
+          window_id: Number(windowId),
+          include_accessibility_tree: includeAx,
+          include_screenshot: includeScreenshot,
+          tree_format: "both",
+          ...(typeof args.query === "string" && args.query.trim() ? { query: args.query.trim() } : {}),
+          ...(isPositiveInt(args.max_elements) ? { max_elements: args.max_elements } : {}),
+          ...(isPositiveInt(args.max_depth) ? { max_depth: args.max_depth } : {}),
+          ...(typeof args.since === "string" && args.since.trim() ? { since: args.since.trim() } : {}),
+        };
+        const res = await send("get_window_state", rawArgs);
+        if (res.isError) return failure(res.text || "无法读取目标窗口状态。");
+
+        const id = randomUUID();
+        const sc = res.structuredContent;
+        const elementsMap = new Map<string, { label?: string; role?: string; index?: string; value?: string; frame?: { x: number; y: number; w: number; h: number } }>();
+        if (Array.isArray(sc?.elements)) {
+          for (const el of sc.elements) {
+            const token = el.element_token || el.elementToken;
+            if (token) {
+              const f = el.frame && typeof el.frame === "object"
+                ? {
+                    x: Number(el.frame.x),
+                    y: Number(el.frame.y),
+                    w: Number(el.frame.w ?? el.frame.width),
+                    h: Number(el.frame.h ?? el.frame.height),
+                  }
+                : undefined;
+              const validFrame = f && [f.x, f.y, f.w, f.h].every(Number.isFinite) ? f : undefined;
+              elementsMap.set(String(token), {
+                label: el.label,
+                role: el.role,
+                index: el.element_index != null ? String(el.element_index) : undefined,
+                value: el.value,
+                frame: validFrame,
+              });
+            }
+          }
+        }
+        const firstImg = includeScreenshot ? res.images[0] : undefined;
+        const actualHasScreenshot = Boolean(includeScreenshot && firstImg?.data);
+        const imageSize = actualHasScreenshot && firstImg?.data
+          ? (sc?.screenshot_width && sc?.screenshot_height
+            ? { width: Number(sc.screenshot_width), height: Number(sc.screenshot_height) }
+            : pngDimensions(firstImg.data))
+          : undefined;
+        const isoContextLabel = server.platform === "linux"
+          ? "Linux 独立隔离桌面（Xvfb，零主桌面鼠键占用）"
+          : `独立隔离桌面（${isolatedProbe.backend || server.platform}，零主桌面鼠键占用）`;
+        const formatted = formatWindowStateOutput(res, id, {
+          includeScreenshot: actualHasScreenshot,
+          isolated: useIsolated,
+          isolatedLabel: isoContextLabel,
+        });
+        const screenshotScale = Number(sc?.screenshot_scale || sc?.screenshotScale || 1) || 1;
+        const windowBounds = parseWindowBounds(sc);
+        current.observation = {
+          id,
+          pid,
+          windowId,
+          snapshotId: sc?.snapshot_id,
+          uiTreeRevision: typeof sc?.ui_tree_revision === "number" ? sc.ui_tree_revision : undefined,
+          hasScreenshot: actualHasScreenshot,
+          imageSize,
+          windowBounds,
+          screenshotScale,
+          isolated: useIsolated,
+          text: formatted,
+          elements: elementsMap,
+          rawArgs,
+        };
+        return {
+          ok: true,
+          result: formatted,
+          images: actualHasScreenshot ? res.images : [],
+        };
       }
 
-      const action = { name, args };
-      if (previous.controlsOnly) {
-        if (!isNavigationClick(previous.result.text, action)) return failure("当前观察仅用于导航，请先重新读取目标界面。");
-        nativeArgs.click_method = "accessibility";
+      // 后续动作和 verify_state 必须绑定最新的观察编号
+      const bindingError = validateTargetBinding(name, args, previous);
+      if (bindingError) return failure(bindingError);
+      const activeObs = previous!;
+
+      // verify_state 为只读验证
+      if (name === "verify_state") {
+        const res = await send("verify_state", {
+          pid: activeObs.pid,
+          window_id: Number(activeObs.windowId),
+          expect: args.expect,
+          ...(isPositiveInt(args.timeout_ms) ? { timeout_ms: args.timeout_ms } : {}),
+          ...(isPositiveInt(args.stable_samples) ? { stable_samples: args.stable_samples } : {}),
+          include_screenshot: Boolean(visionEnabled && args.include_screenshot),
+        });
+        return {
+          ok: !res.isError,
+          result: res.text,
+          images: visionEnabled && args.include_screenshot ? res.images : [],
+          verification: res.verification,
+        };
       }
-      // Preserve the target and relevant UI state at the same native index.
-      // Coordinate actions still check target patch pixels and Linux X11 window stacking occlusion.
-      const evidence = isMac && !coordinate ? macControlEvidence(previous.result.text, action) : undefined;
+
+      // 同桌面模式下，检查目标应用是否正被用户在前台交互（防打断用户输入）
+      const bgError = await verifyHostTargetBackground();
+      if (bgError) return failure(bgError);
+
+      // 消费当前观察（防重复重放同一动作）
       current.observation = undefined;
-      const fresh = await invoke("get_app_state", evidence ? { ...previous.args, include_screenshot: false } : previous.args);
-      if (fresh.isError) return format(fresh);
-      if (protectBrowserInput && (current.observedBrowsers.has(app) || hasBrowserPage(fresh.text))
-        && !verifiedBrowserChromeFocus(fresh.text)
-        && !verifiedUnfillableBrowserEditableFocus(app, fresh.text)) {
-        return failure(browserInputUnverified);
+
+      // 组装干净的底层调用参数
+      const nativeArgs: Record<string, any> = {};
+      for (const field of Object.keys(toolDef.parameters.properties || {})) {
+        if (field === "observation_id" || field === "foreground" || field === "target_desktop" || field === "verify_after") continue;
+        if (args[field] !== undefined) nativeArgs[field] = args[field];
       }
-      const matches = evidence ? macControlEvidence(fresh.text, action) === evidence : fresh.text === previous.result.text;
-      if (!matches || (plan && !stillPending(plan, formatObservationForModel(fresh.text)))) {
-        return failure("窗口或控件已发生变化。请重新读取界面，再选择操作目标。");
+      nativeArgs.pid = previous.pid;
+      nativeArgs.window_id = Number(previous.windowId);
+      if (previous.uiTreeRevision !== undefined && name !== "invoke_menu") {
+        nativeArgs.ui_tree_revision = previous.uiTreeRevision;
       }
-      if (coordinate) {
-        const coordError = await verifyCoordinateState(fresh, pointsOf(name, args)!);
-        if (coordError) return failure(coordError);
+      if (SCOPE_WINDOW_TOOLS.has(name)) {
+        nativeArgs.scope = "window";
       }
-      if (evidence && name === "click" && macObservationText(fresh.text) !== macObservationText(previous.result.text)) {
-        nativeArgs.click_method = "accessibility";
+      if (DELIVERY_MODE_TOOLS.has(name)) {
+        const explicitForeground = allowSharedInput && args.foreground === true;
+        nativeArgs.delivery_mode = useIsolated || explicitForeground ? "foreground" : "background";
       }
-      // 显式指定无障碍单击，避免原生 auto 方法选择其他输入路径。取消必须在派发前截止。
-      if (plan) {
-        if (name === "click") nativeArgs.click_method = "accessibility";
-        if (current.closed || signal?.aborted || disposed || isScreenLocked()) return preflightFailure("任务已停止或屏幕已锁定，未执行。");
+
+      if (current.closed || signal?.aborted || disposed || (!useIsolated && isScreenLocked())) {
+        return failure("任务已停止或屏幕已锁定。");
       }
-      const isStatefulKeyMouse = name === "drag" || name === "press_key" || name === "type_text";
-      if (isStatefulKeyMouse) current.activeInputOp = true;
-      let result;
+
+      const cursorEvent = resolveCursorEvent(name, args, previous, { sessionId, runId });
+      const emitActionCursor = () => {
+        if (!cursorEvent) return;
+        deps.onCursorEvent?.(cursorEvent);
+        if (useIsolated) {
+          const meta = isolatedMeta.get(key);
+          const cursorState: IsolatedCursorState = {
+            x: cursorEvent.x,
+            y: cursorEvent.y,
+            toX: cursorEvent.toX,
+            toY: cursorEvent.toY,
+            action: cursorEvent.action,
+            label: cursorEvent.label,
+            timestamp: cursorEvent.timestamp,
+          };
+          if (meta) {
+            meta.lastCursor = cursorState;
+            meta.updatedAt = cursorEvent.timestamp;
+            deps.onIsolatedSessionEvent?.({
+              type: "action",
+              sessionKey: key,
+              sessionId,
+              runId,
+              backend: meta.backend,
+              display: meta.session.display,
+              cursor: cursorState,
+              timestamp: cursorEvent.timestamp,
+            });
+          }
+        }
+      };
+
+      let actionResult;
       try {
-        result = await invoke(name, nativeArgs);
-      } catch (error) {
+        actionResult = await send(name, nativeArgs);
+      } catch (error: any) {
         if (plan) {
-          // 动作超时时不复用状态未知的连接，已排队操作也必须停止。
           await closeRun(current).catch(() => {});
           if (runs.get(key) === current) runs.delete(key);
           return stepReceipt("dispatch_unknown");
         }
         throw error;
-      } finally {
-        if (isStatefulKeyMouse) current.activeInputOp = false;
       }
+
+      if (!actionResult.isError) {
+        emitActionCursor();
+      }
+
       if (plan) {
-        if (result.isError) return stepReceipt("dispatch_unknown");
+        if (actionResult.isError) return stepReceipt("dispatch_unknown");
         const read = async (remaining: number) => {
-          const after = await invoke("get_app_state", { ...previous.args, include_screenshot: false }, remaining);
-          return { text: formatObservationForModel(after.text), isError: after.isError || hasBrowserPage(after.text) };
+          const after = await send("get_window_state", {
+            ...previous.rawArgs,
+            include_screenshot: false,
+          }, remaining);
+          return {
+            text: formatWindowStateOutput(after, "verify", {
+              includeScreenshot: false,
+              isolated: useIsolated,
+              isolatedLabel: server.platform === "linux"
+                ? undefined
+                : `独立隔离桌面（${isolatedProbe.backend || server.platform}，零主桌面鼠键占用）`,
+            }),
+            isError: after.isError,
+          };
         };
-        return readBackStep(plan, read, () => current.closed || disposed || signal?.aborted || isScreenLocked(), signal);
+        return readBackStep(plan, read, () => current.closed || disposed || signal?.aborted || (!useIsolated && isScreenLocked()), signal);
       }
-      if (isMac && result.isError && /^set_value could not verify/.test(result.text)) {
-        return failure(`${result.text} 请先复读。正文没有变化时，优先使用应用自带的「查找/替换」或其他适用的编辑入口；不要重复同一次写入。`);
+
+      if (actionResult.isError) {
+        return failure(mapActionFailure(actionResult));
       }
-      if (result.isError) return format(result);
-      // Native key actions can return a snapshot without a usable observation ID.
-      const receipt = computerUseKeyReceipt(name, result.text);
-      return receipt
-        ? { ok: true, result: receipt, images: [] }
-        : { ...format(result), result: `${result.text}\n请重新读取界面，确认操作结果。` };
+
+      const receipt = KEY_INPUT_TOOLS.has(name) ? computerUseKeyReceipt(name, actionResult.text) : undefined;
+      return {
+        ok: true,
+        result: receipt || `${actionResult.text}\n请重新调用 get_window_state 核对界面变化。`,
+        images: [],
+        action: actionResult.action,
+      };
     }).catch(async (error: any) => {
       await closeRun(current);
       if (runs.get(key) === current && !signal?.aborted) runs.delete(key);
-      return failure(signal?.aborted ? "任务已停止。" : `本机操作未获得响应：${error.message}`);
+      return failure(signal?.aborted ? "任务已停止。" : `本机操作未获得响应：${error?.message || String(error)}`);
     }).finally(() => signal?.removeEventListener("abort", onAbort));
+
     desktopQueue = operation.then(() => {}, () => {});
     return operation;
   }
 
-  return { definitions, call, stopRun, stopAll };
+  async function getIsolatedStatus() {
+    const probe = await probeIsolatedBackend();
+    const sessions: IsolatedSessionSnapshot[] = [...isolatedMeta.values()]
+      .sort((a, b) => b.updatedAt - a.updatedAt)
+      .map((meta) => ({
+        sessionKey: meta.sessionKey,
+        id: meta.session.id,
+        display: meta.session.display,
+        backend: meta.backend,
+        lastCursor: meta.lastCursor,
+        launchedApps: [...meta.launchedApps],
+        updatedAt: meta.updatedAt,
+      }));
+    return {
+      available: Boolean(probe.ok),
+      backend: probe.backend,
+      reason: probe.reason,
+      sessions,
+    };
+  }
+
+  function pickTargetSessionMeta(sessionKey?: string): IsolatedMeta | undefined {
+    if (sessionKey && isolatedMeta.has(sessionKey)) return isolatedMeta.get(sessionKey);
+    const list = [...isolatedMeta.values()].sort((a, b) => b.updatedAt - a.updatedAt);
+    return list[0];
+  }
+
+  async function captureIsolatedFrame(sessionKey?: string, options?: { maxDimension?: number }): Promise<IsolatedFrameResult> {
+    const meta = pickTargetSessionMeta(sessionKey);
+    if (!meta) {
+      return { ok: false, message: "当前没有运行中的隔离桌面会话。" };
+    }
+    const frame = meta.session.captureFrame
+      ? await meta.session.captureFrame(options)
+      : await captureFrameFromClient(meta.session.client, {
+          backend: meta.backend,
+          display: meta.session.display,
+          lastCursor: meta.lastCursor,
+          maxDimension: options?.maxDimension,
+        });
+    return {
+      ...frame,
+      cursor: meta.lastCursor ?? frame.cursor,
+      backend: frame.backend || meta.backend,
+      display: frame.display || meta.session.display,
+    };
+  }
+
+  async function sendIsolatedInput(
+    sessionKey: string | undefined,
+    input: IsolatedHumanInputEvent,
+  ): Promise<{ ok: boolean; message?: string }> {
+    const meta = pickTargetSessionMeta(sessionKey);
+    if (!meta) {
+      return { ok: false, message: "当前没有运行中的隔离桌面会话。" };
+    }
+    const res = meta.session.sendHumanInput
+      ? await meta.session.sendHumanInput(input)
+      : await dispatchHumanInputToClient(meta.session.client, input);
+    if (res.ok) {
+      meta.updatedAt = Date.now();
+    }
+    return res;
+  }
+
+  async function stopIsolatedSession(sessionKey: string): Promise<{ ok: boolean }> {
+    const meta = isolatedMeta.get(sessionKey);
+    if (!meta) {
+      await isolatedProvider?.stopSession(sessionKey).catch(() => {});
+      return { ok: true };
+    }
+    isolatedMeta.delete(sessionKey);
+    await (isolatedProvider?.stopSession(sessionKey) ?? meta.session.close()).catch(() => {});
+    deps.onIsolatedSessionEvent?.({
+      type: "stopped",
+      sessionKey,
+      sessionId: meta.sessionId,
+      runId: meta.runId,
+      backend: meta.backend,
+      display: meta.session.display,
+      timestamp: Date.now(),
+    });
+    return { ok: true };
+  }
+
+  return {
+    definitions,
+    call,
+    stopRun,
+    stopAll,
+    getIsolatedStatus,
+    captureIsolatedFrame,
+    sendIsolatedInput,
+    stopIsolatedSession,
+  };
 }

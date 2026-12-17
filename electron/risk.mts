@@ -35,6 +35,10 @@ export function computerUseActionNeedsApproval(name, platform = process.platform
   if (
     !action
     || action === "list_apps"
+    || action === "list_windows"
+    || action === "get_window_state"
+    || action === "verify_state"
+    || action === "get_isolated_desktop_state"
     || action === "get_app_state"
     || action === "get_shared_app_state"
     || action === "query"

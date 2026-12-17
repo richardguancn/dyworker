@@ -407,9 +407,9 @@ test("决策模型设置：端点与阈值往返保存，阈值越界夹取，de
   assert.equal(serializeSettings({ reviewerEndpoint: "https://x.example/v1", reviewerModel: "m1" }, secretStorage).reviewerBackend, "custom");
 });
 
-test("fullCdpAccess 默认为 false，且序列化与反序列化往返保持一致", () => {
-  assert.equal(deserializeSettings({}, secretStorage).fullCdpAccess, false);
-  assert.equal(serializeSettings({}, secretStorage).fullCdpAccess, false);
+test("fullCdpAccess 默认为 true，且序列化与反序列化往返保持一致", () => {
+  assert.equal(deserializeSettings({}, secretStorage).fullCdpAccess, true);
+  assert.equal(serializeSettings({}, secretStorage).fullCdpAccess, true);
 
   const storedOn = serializeSettings({ fullCdpAccess: true }, secretStorage);
   assert.equal(storedOn.fullCdpAccess, true);

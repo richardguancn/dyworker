@@ -152,6 +152,16 @@ contextBridge.exposeInMainWorld("dyworker", {
     ipcRenderer.on("browser-control:resumed", listener);
     return () => ipcRenderer.removeListener("browser-control:resumed", listener);
   },
+  getIsolatedDesktopStatus: () => ipcRenderer.invoke("isolated-desktop:status"),
+  captureIsolatedDesktopFrame: (payload) => ipcRenderer.invoke("isolated-desktop:capture-frame", payload),
+  sendIsolatedDesktopInput: (payload) => ipcRenderer.invoke("isolated-desktop:input", payload),
+  stopIsolatedDesktopSession: (payload) => ipcRenderer.invoke("isolated-desktop:stop-session", payload),
+  setAiCursorOverlay: (payload) => ipcRenderer.invoke("isolated-desktop:set-cursor-overlay", payload),
+  onIsolatedDesktopState: (callback) => {
+    const listener = (_event, payload) => callback(payload);
+    ipcRenderer.on("isolated-desktop:state", listener);
+    return () => ipcRenderer.removeListener("isolated-desktop:state", listener);
+  },
   mcpStats: () => ipcRenderer.invoke("settings:mcp-stats"),
   importMcpBundle: () => ipcRenderer.invoke("settings:import-mcp-bundle"),
   saveSettings: (settings) => ipcRenderer.invoke("settings:save", settings),

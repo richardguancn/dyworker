@@ -8,6 +8,11 @@ module.exports = {
   forceCodeSigning: true,
   publish: null,
   extraResources: [],
+  files: [
+    ...(build.files || []),
+    '!node_modules/@trycua/**',
+    '!node_modules/@ubjs/**',
+  ],
   directories: { ...build.directories, output: 'output/mac-app-store' },
   mac: {
     ...build.mac,

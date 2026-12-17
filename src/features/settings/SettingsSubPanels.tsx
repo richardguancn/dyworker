@@ -436,14 +436,24 @@ export function HooksPanel({ value, onSave }: {
   const [rules, setRules] = useState<StandingRule[]>([]);
   const [cdpConfirmOpen, setCdpConfirmOpen] = useState(false);
   const [savingCdp, setSavingCdp] = useState(false);
-  const cdpEnabled = Boolean(value.fullCdpAccess);
+  const cdpEnabled = value.fullCdpAccess !== false;
   const [savingStep, setSavingStep] = useState(false);
-  const stepEnabled = value.verifiedDesktopSteps === true;
+  const stepEnabled = value.verifiedDesktopSteps !== false;
+  const cursorOverlayEnabled = value.aiCursorOverlay !== false;
   const toggleStep = async () => {
     if (savingStep) return;
     setSavingStep(true);
     try {
       await onSave({ ...value, verifiedDesktopSteps: !stepEnabled });
+    } finally {
+      setSavingStep(false);
+    }
+  };
+  const toggleCursorOverlay = async () => {
+    if (savingStep) return;
+    setSavingStep(true);
+    try {
+      await onSave({ ...value, aiCursorOverlay: !cursorOverlayEnabled });
     } finally {
       setSavingStep(false);
     }
@@ -517,6 +527,31 @@ export function HooksPanel({ value, onSave }: {
         </div>
         <p className="cdp-access-desc" id="verified-step-hint">
           {t("hooks.verifiedStepHint", "仅官方 DeepSeek Flash 1214。模型可在单击或填写字段后自动读回控件状态，不改变审批，不自动重试。下次任务生效。")}
+        </p>
+      </div>
+      <div className="cdp-access-card">
+        <div className="cdp-access-header">
+          <div className="cdp-access-title-group">
+            <strong id="ai-cursor-overlay-label">显示 AI 操作鼠标指示</strong>
+            <span className={`cdp-access-badge ${cursorOverlayEnabled ? "on" : "off"}`}>
+              {cursorOverlayEnabled ? "已开启" : "已关闭"}
+            </span>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={cursorOverlayEnabled}
+            aria-labelledby="ai-cursor-overlay-label"
+            aria-describedby="ai-cursor-overlay-hint"
+            className={`cdp-switch${cursorOverlayEnabled ? " on" : ""}`}
+            disabled={savingCdp || savingStep}
+            onClick={() => void toggleCursorOverlay()}
+          >
+            <span className="cdp-switch-thumb" aria-hidden="true" />
+          </button>
+        </div>
+        <p className="cdp-access-desc" id="ai-cursor-overlay-hint">
+          在宿主机后台操作目标时于目标位置展示不抢焦点的透明 AI 指针与点击波纹，同时在「隔离桌面」预览面板叠显示操作轨迹。
         </p>
       </div>
       <div className="dialog-section-title">{t("hooks.standingRules", "免问授权（常用操作不再重复提示）")}</div>

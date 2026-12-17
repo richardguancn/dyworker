@@ -3,7 +3,7 @@
 // 机械搬运，不改类名/文案/aria；App 内部逻辑（focusToolPanelTab、closeToolPanelTab、
 // scrollToolPanelTabStrip、openToolPanelTab、浏览器工具函数、各种 useState/useEffect 等）
 // 仍留在 App.tsx，这里只通过 props 接收状态与回调。
-import { AlertTriangle, ArrowUpRight, Check, ChevronLeft, ChevronRight, Diff, FileText, FolderOpen, Globe, History, KeyRound, Maximize2, Minimize2, MessageSquarePlus, MonitorSmartphone, MoreVertical, Plus, RefreshCw, Search, X } from "lucide-react";
+import { AlertTriangle, ArrowUpRight, Check, ChevronLeft, ChevronRight, Diff, FileText, FolderOpen, Globe, History, KeyRound, Maximize2, Minimize2, MessageSquarePlus, Monitor, MonitorSmartphone, MoreVertical, Plus, RefreshCw, Search, X } from "lucide-react";
 import { Activity, createElement, lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { Dispatch, PointerEvent as ReactPointerEvent, ReactNode, RefObject, SetStateAction } from "react";
 import { t } from "../../i18n";
@@ -14,6 +14,7 @@ import { BrowserControlOverlay } from "../../BrowserControlOverlay";
 import { FilePreviewPanel } from "../../FilePreviewPanel";
 import { SideChatPanel } from "../sessions/SideChatPanel";
 import { BackgroundTasksPanel } from "../../BackgroundTasksPanel";
+import { DesktopPreviewPanel } from "./DesktopPreviewPanel";
 import { GitReviewPanel } from "../review/GitReviewPanel";
 import { useViewStore } from "../../state/viewStore";
 import { reviewFileRoot } from "../review/reviewModel";
@@ -353,9 +354,11 @@ export function ToolPanel(props: ToolPanelProps) {
                       ? <Diff size={15} />
                       : tab.kind === "chat"
                         ? <MessageSquarePlus size={16} />
-                        : tab.kind === "plugin" && pluginVisual
-                          ? <PluginGlyph iconId={pluginVisual.iconId} color={pluginVisual.iconColor} size={16} />
-                          : <FolderOpen size={16} />}
+                        : tab.kind === "desktop"
+                          ? <Monitor size={16} />
+                          : tab.kind === "plugin" && pluginVisual
+                            ? <PluginGlyph iconId={pluginVisual.iconId} color={pluginVisual.iconColor} size={16} />
+                            : <FolderOpen size={16} />}
                 <span>{tabTitle}</span>
               </button>
               <button className="tool-panel-tab-close" aria-label={`${t("common.close", "关闭")} ${tabTitle}`} onClick={(event) => { event.stopPropagation(); closeToolPanelTab(tab.id); }}>
@@ -607,8 +610,8 @@ export function ToolPanel(props: ToolPanelProps) {
                       <div className="browser-more-sep" />
                       <button role="menuitem" className="browser-more-cdp-item" onClick={() => { setBrowserMoreOpen(false); onOpenCdpSettings(); }}>
                         <span>{t("cdpAccess.title", "完整 CDP 访问权限")}</span>
-                        <span className={`browser-more-cdp-status${settings.fullCdpAccess ? " on" : ""}`}>
-                          {settings.fullCdpAccess ? t("cdpAccess.statusOn", "已开启") : t("cdpAccess.statusOff", "未开启")}
+                        <span className={`browser-more-cdp-status${settings.fullCdpAccess !== false ? " on" : ""}`}>
+                          {settings.fullCdpAccess !== false ? t("cdpAccess.statusOn", "已开启") : t("cdpAccess.statusOff", "未开启")}
                         </span>
                       </button>
                     </div>
@@ -666,7 +669,7 @@ export function ToolPanel(props: ToolPanelProps) {
                 <BrowserControlOverlay
                   controlState={browserControlState}
                   activeTabId={activeToolPanelTabId}
-                  fullCdpAccess={Boolean(settings.fullCdpAccess)}
+                  fullCdpAccess={settings.fullCdpAccess !== false}
                 />
                 {resizingViewport && <div className="browser-viewport-drag-shield" aria-hidden="true" />}
                 {activeToolPanelTab.fillHint && !activeToolPanelTab.loading && activeToolPanelTab.loadedUrl && (
@@ -806,6 +809,10 @@ export function ToolPanel(props: ToolPanelProps) {
                 onError={setError}
               />
             </section>
+          )}
+
+          {!menuPageShown && activeToolPanelKind === "desktop" && (
+            <DesktopPreviewPanel active={!menuPageShown && activeToolPanelKind === "desktop" && rightPanelOpen} />
           )}
 
           {/* 从审阅跳到文件预览后保留范围、目录筛选和折叠状态；隐藏时暂停观察和 Git 读取。 */}

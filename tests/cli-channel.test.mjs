@@ -397,3 +397,66 @@ test("策略拒绝宽权限、符号链接与宿主根；沙箱 argv 与 socket 
   }
   assert.throws(() => socketFilter("ia32"));
 });
+
+test("QQ 工作区复用同服务账号保存的 HTTPS Responses 模型，区分凭据缺失和端点问题", async t => {
+  const home = await scratch(t);
+  const otherHome = await scratch(t);
+  const replies = [];
+  const requests = [];
+  let receive;
+  let invalidOutput = false;
+  const service = await startDirectChannels({
+    userDataDir: home, env: fixtureEnv, stderr: { write() {} },
+    clients: { qq: ({ onMessage }) => {
+      receive = onMessage;
+      return { async start() {}, async stop() {}, async sendText(_, text) { replies.push(text); } };
+    } },
+    fetchImpl: async (url, init) => {
+      requests.push({ url: String(url), init });
+      return Response.json({ status: "completed", output: [
+        { type: "reasoning", summary: [{ type: "summary_text", text: "不得发到 QQ" }] },
+        { type: "message", role: "assistant", status: "completed", content: [{ type: "output_text", text: "已复用 Responses" }] },
+        ...(invalidOutput ? [{ type: "function_call", name: "do_not_execute" }] : []),
+      ] });
+    },
+  });
+  t.after(() => service.stopAll());
+  let n = 0;
+  const send = async text => {
+    const count = replies.length;
+    await receive(message(text, "responses-fixture-" + ++n));
+    return replies[count];
+  };
+  const { code } = await call(home, ["channel", "bind", "qq"], fixtureEnv);
+  await call(home, ["channel", "confirm", "qq", receipt(await send("/bind " + code))], fixtureEnv);
+  await mkdir(path.join(home, "cli-private"), { recursive: true, mode: 0o700 });
+  const filename = path.join(home, "cli-private", "workspaces.json");
+  await writeFile(filename, JSON.stringify({ qq: { projects: {}, modelProfile: "@default" } }), { mode: 0o600 });
+  const login = (dir, endpoint) => call(dir, ["auth", "login", "--base-url", endpoint, "--model", "deepseek-flash", "--api-key", "fake-only"]);
+  await login(otherHome, "https://fixture.invalid/v1/responses");
+  const enable = ["channel", "workspace-enable", "qq"];
+  assert.match(await call(home, enable, fixtureEnv, 1), /当前服务账号.*没有保存完整/);
+  await login(home, "http://fixture.invalid/v1/responses");
+  assert.match(await call(home, enable, fixtureEnv, 1), /不是 HTTPS/);
+  await login(home, "https://fixture.invalid/v1/unknown");
+  assert.match(await call(home, enable, fixtureEnv, 1), /路径不是受支持/);
+  await login(home, "https://fixture.invalid/v1/responses?key=never-print-this");
+  assert.doesNotMatch(await call(home, enable, fixtureEnv, 1), /never-print-this|fake-only/);
+  assert.equal(requests.length, 0);
+  await login(home, "https://fixture.invalid/v1/responses/");
+  const result = await call(home, enable, fixtureEnv);
+  assert.equal(result.workspace, true);
+  assert.equal(await send("/ask 回复一句话"), "已复用 Responses");
+  const [{url, init}] = requests;
+  assert.equal(url, "https://fixture.invalid/v1/responses");
+  assert.equal(init.redirect, "error");
+  assert.equal(init.headers.Authorization, "Bearer fake-only");
+  const payload = JSON.parse(init.body);
+  assert.deepEqual(Object.keys(payload).sort(), ["input", "max_output_tokens", "model", "store", "stream"]);
+  assert.equal(payload.store, false);
+  assert.equal(payload.input[1].content, "回复一句话");
+  assert.equal(payload.model, "deepseek-flash");
+  invalidOutput = true;
+  assert.match(await send("/ask 再问一句"), /问答暂不可用，未执行工具或自动重试/);
+  assert.equal(requests.length, 2);
+});

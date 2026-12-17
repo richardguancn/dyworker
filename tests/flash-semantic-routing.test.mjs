@@ -161,48 +161,75 @@ test("同轮并行看图按原请求编号保留 4 张，超过上限明示未�
 
 for (const platform of ["darwin", "win32", "linux"]) {
   test(platform + "：真实 MCP 路由用控件观察，视觉回退必须明确，驱动误返图片也不外发，1017 不变", async t => {
-    const app = platform === "darwin" ? "org.demo.fixture" : "1234";
+    const pid = 1234;
+    const window_id = 99;
     const calls = [];
-    const runtime = createComputerUseRuntime({ platform }, () => ({
+    const schemaProps = {
+      pid: { type: "integer" },
+      window_id: { type: "integer" },
+      element_token: { type: "string" },
+      x: { type: "number" },
+      y: { type: "number" },
+      include_screenshot: { type: "boolean", default: true },
+      include_accessibility_tree: { type: "boolean", default: true },
+    };
+    const runtime = createComputerUseRuntime({ platform, arch: "x64", kind: "cua-driver" }, () => ({
       connect: async () => {}, close: async () => {},
-      tools: ["list_apps", "get_app_state", "click"].map(name => ({ name, inputSchema: {
-        type: "object", properties: { app: { type: "string" }, include_screenshot: { type: "boolean", default: true } },
+      tools: ["list_apps", "list_windows", "get_window_state", "click"].map(name => ({ name, inputSchema: {
+        type: "object", properties: schemaProps,
       } })),
       callTool: async (name, args) => {
-        if (name === "list_apps") return { text: "Demo — " + app + " [running]", images: [] };
+        if (name === "list_apps") {
+          return {
+            text: `Demo (org.demo.fixture) — pid ${pid} [running]`,
+            structuredContent: { apps: [{ name: "Demo", pid, running: true, active: false }] },
+            images: [],
+          };
+        }
         calls.push(args);
-        return { text: 'App=' + app + ' (pid 1234)\nWindow: "Fixture"\n0 window\n\t1 text Example',
-          images: [{ mimeType: "image/png", data: png }] };
+        return {
+          text: "",
+          structuredContent: {
+            pid,
+            window_id,
+            app_name: "Demo",
+            window_title: "Fixture",
+            ui_tree_revision: 1,
+            elements: [{ element_index: 1, depth: 0, role: "text", label: "Example", element_token: "s00000001:1" }],
+          },
+          images: [{ mimeType: "image/png", data: png }],
+        };
       },
     }));
     const mcp = createMcpRuntime({ computerUseRuntime: runtime, mcpShuttingDown: false });
     t.after(() => mcp.closeAllMcpClients());
-    const get = "mcp__computer-use__get_app_state";
-    const read = (settings, extra = {}, overrides = {}) => mcp.callMcpTool(settings, get, { app, ...extra },
+    const get = "mcp__computer-use__get_window_state";
+    const read = (settings, extra = {}, overrides = {}) => mcp.callMcpTool(settings, get, { pid, window_id, ...extra },
       { sessionId: "fixture", runId: "offline", ...overrides });
     for (const settings of [gateway, official]) {
       const defs = await mcp.mcpExtraTools(settings);
       const prop = defs.find(x => x.function.name === get).function.parameters.properties.include_screenshot;
-      assert.equal(prop?.default, platform === "linux" ? undefined : false);
+      assert.equal(prop?.default, false);
       const res = await read(settings);
       assert.ok(res.ok, res.result);
       assert.equal(calls.at(-1).include_screenshot, false);
-      assert.equal(calls.at(-1).include_ax, true);
+      assert.equal(calls.at(-1).include_accessibility_tree, true);
       assert.equal(res.images.length, 0);
-      const coord = await mcp.callMcpTool(settings, "mcp__computer-use__click", { app,
-        observation_id: res.result.match(/观察编号：([^\n]+)/)[1], x: 1, y: 1 }, { sessionId: "fixture", runId: "offline" });
+      const coord = await mcp.callMcpTool(settings, "mcp__computer-use__click", {
+        pid, window_id, observation_id: res.result.match(/观察编号：([^\n]+)/)[1], x: 1, y: 1,
+      }, { sessionId: "fixture", runId: "offline" });
       assert.ok(!coord.ok);
       assert.match(coord.result, /截图/);
       const shot = await read(settings, { include_screenshot: true });
-      assert.equal(calls.at(-1).include_screenshot, platform !== "linux");
-      assert.equal(shot.images.length, platform === "linux" ? 0 : 1);
+      assert.equal(calls.at(-1).include_screenshot, true);
+      assert.equal(shot.images.length, 1);
       const textOnly = await read(settings, { include_screenshot: true }, { interfaceImagesSupported: false });
       assert.equal(textOnly.images.length, 0);
     }
     const original = await mcp.mcpExtraTools(old);
     const prop = original.find(x => x.function.name === get).function.parameters.properties.include_screenshot;
-    assert.equal(prop?.default, platform === "linux" ? undefined : true);
+    assert.equal(prop?.default, true);
     await read(old);
-    assert.equal(calls.at(-1).include_screenshot, platform !== "linux");
+    assert.equal(calls.at(-1).include_screenshot, true);
   });
 }

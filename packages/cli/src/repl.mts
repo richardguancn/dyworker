@@ -828,7 +828,7 @@ export async function runRepl(options: ReplOptions): Promise<number> {
         const cuStatus = cu?.active
           ? `已启用（已就绪，来源 ${cu.source}）`
           : cu?.enabled
-            ? "已启用（未检测到 open-computer-use 二进制）"
+            ? "已启用（未检测到 @trycua/cua-driver 运行组件）"
             : cu?.available
               ? "可用未启用（可通过 --computer-use 或 config set computerUse true 开启）"
               : "未安装";

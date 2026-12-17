@@ -17,7 +17,6 @@ import { builtinHooks,evaluateHooks } from "./agent/hooks.mts";
 import { compactDesktopHistory,compactDesktopObservations,enforceModelImageBudget,estimateMessagesTokens,estimateTextTokens,hasInterfaceImages,hasToolImages,messageText,messagesForDebug,omitHistoricalToolImage,recoveredDesktopHistoryPrefix,replaceAllToolImagesWithText,replaceInterfaceImagesWithText,replaceOlderUserImagesWithText,replaceViewImagesWithText,sanitizeToolCalls } from "./agent/messages.mts";
 import { requestModel } from "./agent/model-request.mts";
 import { resolveSubAgentSettings, summarizationSettings } from "./agent/model-settings.mts";
-import { notepadApp, notepadReplace } from "./desktop/notepad-replace.mts";
 import { isModelTransportError,modelTransportError,waitModelRetry } from "./agent/model-transport.mts";
 import { calculateWorkdays,checkOfficialDocument,currentDatetime,exportExcelWorkbook,exportWordDocument,recalculateExcelWorkbook,renderOfficePages,runOcrFile,scanSensitiveInfo,sliceLines } from "./agent/office-tools.mts";
 import { approvalDecision,needsApproval } from "./agent/permissions.mts";
@@ -951,12 +950,7 @@ export async function runAgent({
         ? reviewContextFingerprint(`${getApprovalMode?.() || approvalMode}\n${reviewerContext()}`, inlinePolicy?.hash || '') : '';
       // 端点不回 usage 时退化为本地估算（estimated: true），统计与上下文环都保持可用
       let usageSeen = false;
-      const lastAction = executedTools.at(-1);
-      const choosingNotepadReplace = !settings.reasoningEffort && /替换|\breplace\b/i.test(decisionQuery)
-        && lastAction?.name === "mcp__computer-use__get_app_state" && lastAction.status === "success"
-        && lastAction.args?.app === notepadApp && lastAction.args?.controls_only !== true
-        && sentTools.some(tool => tool.function?.name === `mcp__computer-use__${notepadReplace}`);
-      const requestSettings = choosingNotepadReplace ? summarizationSettings(settings) : settings;
+      const requestSettings = settings;
       const requestCurrentModelOnce = () => withModelTimeout((signal) => requestModel({
           settings: requestSettings,
           messages,
@@ -1244,11 +1238,11 @@ export async function runAgent({
             },
           };
         }
-        const appKey = String(args.app || "").trim().toLocaleLowerCase();
+        const appKey = String(args.pid ?? args.app ?? "").trim().toLocaleLowerCase();
         const windowKey = String(args.observation_id || args.window_id || "").trim().toLocaleLowerCase();
-        const elementKey = String(args.element_index || "").trim().toLocaleLowerCase();
+        const elementKey = String(args.element_token || args.element_index || "").trim().toLocaleLowerCase();
         const controlKey = `${appKey}:${windowKey}:${elementKey}`;
-        const targetControl = isComputerUseTool(name) && args.element_index
+        const targetControl = isComputerUseTool(name) && (args.element_token || args.element_index)
           ? (computerUseControls.get(controlKey) || computerUseControls.get(`${appKey}::${elementKey}`))
           : "";
         const displayArgs = targetControl ? { ...args, target_control: targetControl } : args;
@@ -1656,9 +1650,10 @@ export async function runAgent({
               }
               if (steps.length === planSteps?.length && steps.every((step, index) =>
                 step.title === planSteps[index].title && step.status === planSteps[index].status)) {
-                const desktopReady = visibleTools.some(tool => tool?.function?.name === "mcp__computer-use__get_app_state");
+                const desktopReady = visibleTools.some(tool =>
+                  ["mcp__computer-use__get_window_state", "mcp__computer-use__get_app_state"].includes(tool?.function?.name));
                 result = "计划没有变化。请执行当前步骤，有新进展时再更新计划。"
-                  + (desktopReady ? "若当前步骤需要查看桌面应用，请先用 get_app_state 读取当前界面。" : "");
+                  + (desktopReady ? "若当前步骤需要查看桌面应用，请先用 get_window_state 读取当前窗口状态。" : "");
                 break;
               }
               // 稳定步骤 id（process-chain）：与上轮同位置的同名步骤保持同一 id，用于把活动挂到具体步骤下
@@ -2073,21 +2068,26 @@ export async function runAgent({
                     supplementalMessages = [...supplementalMessages, ...contexts];
                   }
                 }
-                const stateRead = isComputerUseTool(name) && ["get_app_state", "get_shared_app_state", "fill_form"].includes(computerUseAction(name));
+                const stateRead = isComputerUseTool(name) && ["get_window_state", "get_app_state", "get_shared_app_state", "fill_form"].includes(computerUseAction(name));
                 if (stateRead && extra.ok) {
                   const returnedWindowId = String(result || "").match(/^(?:观察编号|窗口编号)：(.+)$/m)?.[1]?.trim().toLocaleLowerCase()
                     || String(args.window_id || "").trim().toLocaleLowerCase();
-                  const key = appKey;
+                  const key = appKey || String(result || "").match(/pid=(\d+)/)?.[1]?.toLocaleLowerCase() || "";
                   for (const oldKey of computerUseControls.keys()) {
                     if (oldKey.startsWith(`${key}:`)) computerUseControls.delete(oldKey);
                   }
                   for (const line of String(result || "").split(/\r?\n/)) {
-                  const match = line.match(/^\s*(?:\[(e\d+)\]|(\d+))\s+(.+)$/i);
-                    if (!match) continue;
-                    computerUseControls.set(
-                      `${key}:${returnedWindowId}:${(match[1] || match[2]).toLocaleLowerCase()}`,
-                      clipped(match[3], 160),
-                    );
+                    const tokenMatch = /token=(s[0-9a-f]{8}:[0-9]+)/i.exec(line);
+                    const match = line.match(/^\s*(?:\[(\d+)\]|\[(e\d+)\]|(\d+))\s+(.+)$/i);
+                    if (!match && !tokenMatch) continue;
+                    const desc = match ? match[4] : line.trim();
+                    const idPart = (match?.[1] || match?.[2] || match?.[3] || "").toLocaleLowerCase();
+                    if (idPart) {
+                      computerUseControls.set(`${key}:${returnedWindowId}:${idPart}`, clipped(desc, 160));
+                    }
+                    if (tokenMatch?.[1]) {
+                      computerUseControls.set(`${key}:${returnedWindowId}:${tokenMatch[1].toLocaleLowerCase()}`, clipped(desc, 160));
+                    }
                   }
                 }
                 const images = (Array.isArray(extra.images) ? extra.images : [])
@@ -2180,7 +2180,7 @@ export async function runAgent({
           },
           supplementalMessages,
           invalidateInterfaceImages: isComputerUseTool(name)
-            && !["list_apps", "check_permissions"].includes(computerUseAction(name)),
+            && !["list_apps", "list_windows", "check_permissions"].includes(computerUseAction(name)),
         };
       };
 
@@ -2272,7 +2272,7 @@ export async function runAgent({
           if (outcome?.message) {
             if (singleImageRounds === 2 && toolCalls[idx]?.function?.name === "view_image") {
               outcome.message = { ...outcome.message, content: outcome.message.content
-                + "\n如还有独立图片需要核对，请同轮发出多个 view_image，最多 " + batchReadLimit + " 个；优先查原始表格或页面文字，避免逐图裁剪。" };
+                + "\n注意：若目标已有 HTML、原始文本或表格数据，请直接 read_file 或脚本解析，不要继续截图调用 view_image；确属图片分析或视觉排版核对且还有独立图片时，同轮最多合并发 " + batchReadLimit + " 个 view_image，避免逐图裁剪。" };
             }
             messages.push(outcome.message);
           }

@@ -109,7 +109,7 @@ export function requiresFullParameterReview(action: any) {
   const args = extractActionArgs(action);
   if (kind === "run_command" && literalShellFileWrite(args.command ?? action.command ?? action.details)) return true;
   if (isStatefulUiOperation(kind, args) || isLinuxSharedDesktopTool(kind)) return true;
-  if (isComputerUseTool(kind) && args.background === false) return true;
+  if (isComputerUseTool(kind) && (args.background === false || args.foreground === true || args.delivery_mode === "foreground" || computerUseAction(kind) === "launch_isolated_app")) return true;
   if (kind === "browser__cdp") return true;
   if (kind === "browser__connect" && String(args.action || "").trim() === "connect") return true;
   if (kind === "browser__open") {
@@ -126,8 +126,10 @@ export function reviewActionFacts(action: any) {
     ? (args.use_shared_desktop === true
       ? '【当前操作环境】本次通过 Linux 共享桌面插件直接在用户当前可见桌面会话中执行，可能移动系统鼠标指针、发送按键或切换窗口焦点；请结合用户任务授权判断。'
       : '【当前操作环境】Linux 共享桌面插件调用（未显式传 use_shared_desktop=true 时插件自身不会触碰当前桌面）。')
-    : isComputerUseTool(kind) && (args.background === false || computerUseAction(kind) === 'get_shared_app_state')
-      ? '【当前操作模式】本次会使用 Linux 当前桌面，截图可能包含遮挡目标的其他窗口，输入可能使用系统鼠标或键盘；请核对用户是否允许。'
+    : isComputerUseTool(kind) && (args.background === false || args.foreground === true || args.delivery_mode === "foreground" || computerUseAction(kind) === 'get_shared_app_state')
+      ? '【当前操作模式】本次可能使用当前桌面共享输入或截图，可能移动系统鼠标或切换窗口焦点；请核对用户是否明确允许。'
+      : isComputerUseTool(kind) && (args.target_desktop === 'isolated' || computerUseAction(kind) === 'launch_isolated_app')
+        ? '【当前操作模式】本次在 Linux 独立隔离桌面（Xvfb）中执行，不会占用或干扰用户主桌面的鼠标、键盘与焦点。'
       : kind === 'browser__cdp'
         ? `【完整 CDP 访问】本次通过完整 Chrome DevTools Protocol 访问权限调用 ${args.action === "events" ? "读取 CDP 事件" : args.action === "clear_events" ? "清空 CDP 事件缓冲" : `CDP 命令 ${String(args.method || "（未指定）")}`}，可能检查或修改敏感浏览器内部状态、脚本执行、Cookie/本地存储或网络请求；请严格按用户任务授权核对完整参数。`
         : kind === 'browser__connect' && String(args.action || '').trim() === 'connect'
@@ -146,7 +148,7 @@ export function reviewActionFacts(action: any) {
 export function isStatefulUiOperation(name: string, args: any = {}) {
   if (typeof name !== "string" || !name) return false;
   return (isComputerUseTool(name) && classify(name, args).consequential
-    && !["launch_app", "install_dependencies", "get_shared_app_state"].includes(computerUseAction(name)))
+    && !["launch_app", "launch_isolated_app", "install_dependencies", "get_shared_app_state", "get_isolated_desktop_state"].includes(computerUseAction(name)))
     || (name.startsWith("browser__") && classify(name, args).consequential
       && name !== "browser__open" && name !== "browser__connect"
       && !(name === "browser__tabs" && String(args?.action || "").trim() === "open"));
@@ -157,19 +159,23 @@ export function isStatefulUiOperation(name: string, args: any = {}) {
 export function reviewObservationText(name: string, args: any, raw: unknown) {
   const text = String(raw || "");
   if (text.length <= 6000 || !isComputerUseTool(name)) return clip(text, 6000);
-  const ids = new Set([args?.element_index, ...(Array.isArray(args?.fields) ? args.fields.map(f => f?.element_index) : [])]
-    .map(id => String(id ?? "")).filter(id => /^\d{1,10}$/.test(id)).slice(0, 12));
+  const ids = new Set([args?.element_token, args?.element_index, ...(Array.isArray(args?.fields) ? args.fields.map(f => f?.element_index) : [])]
+    .map(id => String(id ?? "")).filter(id => /^(?:s[0-9a-f]{8}:[0-9]+|\d{1,10})$/.test(id)).slice(0, 12));
   if (!ids.size) return clip(text, 6000);
   const lines = text.split("\n");
   const matches = new Map<string, number[]>();
   const parents: number[] = [];
   for (const [index, row] of lines.entries()) {
-    const match = /^(\t*)(\d+)\s/.exec(row);
-    if (!match) continue;
-    parents.length = Math.min(parents.length, match[1].length);
-    if (ids.has(match[2])) {
-      if (matches.has(match[2])) matches.set(match[2], []);
-      else matches.set(match[2], [...parents.slice(-3), index - 1, index, index + 1]);
+    const tokenMatch = /token=(s[0-9a-f]{8}:[0-9]+)/i.exec(row);
+    const numMatch = /^(\t*| *)(\[\d+\]|\d+)\s/.exec(row);
+    if (!numMatch && !tokenMatch) continue;
+    const indent = numMatch ? (numMatch[1].includes("\t") ? numMatch[1].length : Math.floor(numMatch[1].length / 2)) : 0;
+    const rowId = tokenMatch?.[1] || (numMatch ? numMatch[2].replace(/^\[|\]$/g, "") : "");
+    parents.length = Math.min(parents.length, indent);
+    const matchedKey = [...ids].find((id) => id === rowId || id.endsWith(`:${rowId}`));
+    if (matchedKey) {
+      if (matches.has(matchedKey)) matches.set(matchedKey, []);
+      else matches.set(matchedKey, [...parents.slice(-3), index - 1, index, index + 1]);
     }
     parents.push(index);
   }
@@ -204,11 +210,20 @@ export async function readReviewObservation({ name, args = {}, availableNames = 
       || args.to_y !== undefined
     );
   const reader = isComputerUseTool(name)
-    ? (useSharedDesktop ? "mcp__computer-use__get_shared_app_state" : "mcp__computer-use__get_app_state")
+    ? (availableNames.includes("mcp__computer-use__get_window_state")
+      ? "mcp__computer-use__get_window_state"
+      : (useSharedDesktop ? "mcp__computer-use__get_shared_app_state" : "mcp__computer-use__get_app_state"))
     : ["browser__inspect", "browser__snapshot", "browser__observe"].find(value => availableNames.includes(value));
   if (!reader || !availableNames.includes(reader) || !execute) return { available: false, text: "没有可用的当前界面读取入口" };
   const readArgs = isComputerUseTool(name)
-    ? { app: args.app, ...(args.observation_id ? { observation_id: args.observation_id } : {}), ...(args.window_id ? { window_id: args.window_id } : {}), ...(args.window_title ? { window_title: args.window_title } : {}) }
+    ? (reader.endsWith("get_window_state")
+      ? {
+          ...(args.pid !== undefined ? { pid: args.pid } : {}),
+          ...(args.window_id !== undefined ? { window_id: args.window_id } : {}),
+          ...(args.observation_id ? { observation_id: args.observation_id } : {}),
+          ...(args.target_desktop ? { target_desktop: args.target_desktop } : {}),
+        }
+      : { app: args.app, ...(args.observation_id ? { observation_id: args.observation_id } : {}), ...(args.window_id ? { window_id: args.window_id } : {}), ...(args.window_title ? { window_title: args.window_title } : {}) })
     : (reader === "browser__inspect" && args?.observationId
       ? { observationId: args.observationId, ...(args?.action?.point || args?.point || args?.action?.type === "drag" ? { captureScreenshot: true } : {}) }
       : {});

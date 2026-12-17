@@ -29,7 +29,7 @@ export function getInlineReviewerGuidance(locale: string = 'zh-CN'): string {
 
 export function needsInlineApprovalSchema(name: string): boolean {
   if (!name || isStatefulUiOperation(name)) return false;
-  if (isComputerUseTool(name) && computerUseAction(name) === 'install_dependencies') return false;
+  if (isComputerUseTool(name) && ["install_dependencies", "launch_isolated_app"].includes(computerUseAction(name))) return false;
   return name === 'ocr_file' || classify(name).consequential;
 }
 

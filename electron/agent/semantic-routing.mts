@@ -33,8 +33,8 @@ export function semanticGuidance(locale: string, surface: Surface | undefined, a
     ? "独立且参数已知的只读操作，在同一回复内并列发出多个工具调用，不要每读一项就等一轮。审批、写入、依赖结果的操作和同一界面的交互必须有序。"
     : "Issue independent reads with known inputs as multiple tool calls in one response. Keep approvals, effects, dependent steps and interactions with the same UI ordered."];
   lines.push(zh
-    ? "先查结构化数据和文本。核对本地图片时，同轮可发 " + batchReadLimit + " 个 view_image；只对确实看不清的区域放大，不要反复裁图逐张猜读。旧画面不能证明实时状态。"
-    : "Prefer structured data and text. For local images issue up to " + batchReadLimit + " view_image calls per turn; zoom only into unreadable details. Old images do not prove live state.");
+    ? "凡有 HTML、代码、表格或原始文本可读时，直接 read_file 或脚本解析，禁止截图后调 view_image 读字/数据。仅在非文本扫描件、设计排版视觉自检或用户指定分析图片时用 view_image（同轮最多 " + batchReadLimit + " 张），避免逐图裁剪；向用户展示图片直接用 Markdown 路径。旧画面不能证明实时状态。"
+    : "Read HTML, code, tables, and plain text directly via read_file or scripts—never render screenshots to read text/data with view_image. Use view_image only for non-text scans, visual design/layout checks, or user-requested image analysis (up to " + batchReadLimit + " per turn), and show images to users via Markdown links. Old images do not prove live state.");
   if (!surface) return lines.join("\n");
   if (!available) {
     lines.push(zh

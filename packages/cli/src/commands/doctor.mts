@@ -161,7 +161,7 @@ export async function runDoctorCommand(
         `  Office脚本: ${officeScripts.every((s) => s.exists) ? "齐全" : "部分缺失"}`,
         `  已配 MCP : ${mcpServers.length} 个`,
         `  外部 CDP : ${cdpBrowsers.length} 个运行中实例`,
-        `  本机操作: ${cu.server ? (computerUseEnabled ? "已启用（已就绪）" : "可用（未启用，可加 --computer-use 或 dyw config set computerUse true）") : "未检测到 open-computer-use 二进制"}`,
+        `  本机操作: ${cu.server ? (computerUseEnabled ? "已启用（已就绪）" : "可用（未启用，可加 --computer-use 或 dyw config set computerUse true）") : "未检测到 @trycua/cua-driver 运行组件"}`,
         "",
       ].join("\n"),
     );

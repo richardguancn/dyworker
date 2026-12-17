@@ -40,7 +40,7 @@ export const openToolPanelTab = (kind: ToolPanelTab["kind"], createNew = false, 
   const tab: ToolPanelTab = {
     id: `${kind}-${sequence}`,
     kind,
-    title: kind === "browser" ? (initialUrl || "新标签页") : kind === "review" ? "变更" : kind === "chat" ? "侧边聊天" : kind === "tasks" ? "后台任务" : "打开文件",
+    title: kind === "browser" ? (initialUrl || "新标签页") : kind === "review" ? "变更" : kind === "chat" ? "侧边聊天" : kind === "tasks" ? "后台任务" : kind === "desktop" ? "隔离桌面" : "打开文件",
     ...(kind === "browser" ? { url: initialUrl || "" } : {}),
   };
   setToolPanelTabs((current) => [...current, tab]);

@@ -91,6 +91,11 @@ jobs:
         run: npm ci
       - name: 构建并运行检查
         run: npm run verify
+      - name: 补齐 Linux ARM64 原生 Cua Driver 依赖
+        if: matrix.name == 'Linux ARM64'
+        run: |
+          cua_ver="$(node -p "require('./node_modules/@trycua/cua-driver/package.json').version")"
+          npm install --no-save --force "@trycua/cua-driver-linux-arm64-gnu@${cua_ver}"
       - name: 生成发布包
         run: ${{ matrix.command }}
       - name: 保存发布产物
