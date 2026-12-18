@@ -7,6 +7,7 @@ import SandboxPolicy from '@deepseek-ai/dsh-sandbox-policy';
 import LocalSandbox from '@deepseek-ai/dsh-sandbox-local';
 import LocalSubprocess from '@deepseek-ai/dsh-subprocess-local';
 import NodePtcRuntime from '@deepseek-ai/dsh-ptc-runtime-node';
+import { spawnDshNodeWorker } from './node-worker.mts';
 import fs from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
@@ -42,7 +43,9 @@ export class PtcExecutor {
       await ctx.plugin(SandboxPolicy, { mode: 'workspace-write', workspaceRoot: workspace });
       await ctx.plugin(LocalSubprocess); await ctx.plugin(RestrictedSandbox);
       const spawn = ctx.subprocess.spawn.bind(ctx.subprocess);
-      ctx.subprocess.spawn = (spec: any) => spawn({ ...spec, env: { ...spec.env, ELECTRON_RUN_AS_NODE: '1', NODE_NO_WARNINGS: '1' } });
+      ctx.subprocess.spawn = (spec: any) => spawnDshNodeWorker(spawn, {
+        ...spec, env: { ...spec.env, ELECTRON_RUN_AS_NODE: '1', NODE_NO_WARNINGS: '1' },
+      });
       await ctx.plugin(NodePtcRuntime, {
         executionMode: 'per-call',
         launch: { kind: 'node-script', executable, bootstrapPath: bootstrap },

@@ -37,6 +37,14 @@ exports.default = async function afterPack(context) {
   // Mac App Store 沙箱版严禁夹带跨应用控制与提权组件，由运行期自动降级关闭。
   if (context.electronPlatformName === "mas") return;
 
+  if (isMac) {
+    const helpers = path.join(context.packager.projectDir, "dist/electron/Helpers");
+    const helper = path.join(helpers, "DYWorker Computer Use.app");
+    execFileSync("codesign", ["--verify", "--deep", "--strict", helper]);
+    execFileSync("lipo", [path.join(helper, "Contents/MacOS/dyworker-cua-native"), "-verify_arch", arch === "x64" ? "x86_64" : arch]);
+    fs.cpSync(helper, path.join(appPath, "Contents/Helpers", path.basename(helper)), { recursive: true });
+  }
+
   if (context.electronPlatformName === 'win32') {
     stageKoffiNative({ projectDir: context.packager.projectDir, unpackedDir, platform: 'win32', arch });
     if (process.platform === 'win32') {

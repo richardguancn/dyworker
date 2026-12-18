@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import path from 'node:path';
 import test from 'node:test';
+import { macCuaHelperPath } from '../dist/electron/desktop/mac-cua-helper.mjs';
 
 const require = createRequire(import.meta.url);
 const { build, scripts } = require('../package.json');
@@ -46,15 +50,27 @@ test('应用、辅助程序和所有原生模块继续签名，其他 bundle 也
   for (const file of executables) assert.equal(ignored(file), false, file);
 });
 
-test('保留原版 DSH Computer Use 及其内部程序的签名，避免 macOS 无法沿用已有授权', () => {
-  for (const arch of ['arm64', 'x64']) {
-    const root = app + '/Contents/Resources/app.asar.unpacked/node_modules/@deepseek-ai/dsh-cua-macos/native/bin/darwin-' + arch + '/' + 'a'.repeat(64);
-    const helper = root + '/DSH Computer Use.app';
-    for (const subpath of ['', '/Contents/MacOS/dsh-cua-native', '/Contents/Helpers/dsh-app-cast-helper']) {
-      assert.equal(ignored(helper + subpath), true);
-    }
-    assert.equal(ignored(helper + '.other'), false);
-    assert.equal(ignored(root + '/unrelated.node'), false);
-    assert.equal(ignored(app + '/Contents/Helpers/DSH Computer Use.app'), false);
+test('安装版使用独立的 DYWorker 助手，并随主应用签名，不分发上游应用', () => {
+  const helper = path.join(app, 'Contents/Helpers/DYWorker Computer Use.app');
+  const executable = macCuaHelperPath(path.join(app, 'Contents/Resources'));
+  assert.equal(executable, path.join(helper, 'Contents/MacOS/dyworker-cua-native'));
+  for (const file of [helper, executable, path.join(helper, 'Contents/Helpers/dyworker-app-cast-helper')]) {
+    assert.equal(ignored(file), false, file);
   }
+  assert.ok(build.files.includes('!node_modules/@deepseek-ai/dsh-cua-macos/native/**'));
+  assert.ok(build.files.includes('!dist/electron/Helpers/**'));
+});
+
+test('macOS 开发版助手的应用名、图标、身份和签名与授权目标一致', { skip: process.platform !== 'darwin' }, () => {
+  const executable = macCuaHelperPath();
+  const contents = path.resolve(executable, '../..');
+  const helper = path.dirname(contents);
+  const info = JSON.parse(execFileSync('plutil', ['-convert', 'json', '-o', '-', path.join(contents, 'Info.plist')]));
+  assert.equal(path.basename(helper), 'DYWorker Computer Use.app');
+  assert.equal(info.CFBundleName, 'DYWorker Computer Use');
+  assert.equal(info.CFBundleDisplayName, info.CFBundleName);
+  assert.equal(info.CFBundleIdentifier, build.appId + '.computer-use');
+  assert.equal(info.CFBundleExecutable, path.basename(executable));
+  assert.deepEqual(readFileSync(path.join(contents, 'Resources', info.CFBundleIconFile)), readFileSync('build/icon.icns'));
+  execFileSync('codesign', ['--verify', '--strict', '--deep', helper]);
 });

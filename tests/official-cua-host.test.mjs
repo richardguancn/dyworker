@@ -69,7 +69,7 @@ test("CUA 脚本在沙箱内也使用 Node 模式，只识别实际执行的 DYW
     { ...spec, argv: ["/bin/echo", self] },
     { ...spec, argv: ["sandbox-exec", "-p", self, "--", "/bin/echo", self] },
     { ...spec, argv: ["sandbox-exec", "-p", "profile", "--"] },
-    { ...spec, argv: ["dsh-cua-native", "--ensure-shared"], stdio: {} },
+    { ...spec, argv: ["dyworker-cua-native", "--ensure-shared"], stdio: {} },
     { ...spec, argv: [self], stdio: {} },
   ]) assert.equal(withCuaWorkerEnvironment(input, self, self), input);
 });
@@ -77,7 +77,7 @@ test("CUA 脚本在沙箱内也使用 Node 模式，只识别实际执行的 DYW
 test("macOS 桌面权限仅由受信任的设置页按项请求，查询不发起授权", async () => {
   const handlers = new Map();
   const requests = [];
-  const status = { application: "DSH Computer Use.app", accessibility: true, screenRecording: false };
+  const status = { application: "DYWorker Computer Use.app", accessibility: true, screenRecording: false };
   const deps = {
     trustedHandle: (name, handler) => handlers.set(name, handler),
     isTrustedRendererUrl: url => url === "app://settings",

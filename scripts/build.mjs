@@ -101,7 +101,7 @@ try {
     }
     // 两端输出目录独立；插件生成完成后才允许开始，避免读到旧模块。
     const stages = await Promise.allSettled([
-      stage('electron', ['electron'], ['dist/electron'], () => node('桌面构建', 'scripts/build-electron.mjs')),
+      stage('electron', ['electron', 'build/icon.icns'], ['dist/electron'], () => node('桌面构建', 'scripts/build-electron.mjs')),
       stage('renderer', ['src', 'builtin-plugins', 'vendor', 'public'], ['dist/client'], async () => {
         await node('页面类型检查', 'node_modules/typescript/bin/tsc', ['--noEmit']);
         await node('页面构建', 'node_modules/vite/bin/vite.js', ['build']);
