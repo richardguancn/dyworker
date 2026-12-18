@@ -161,18 +161,32 @@ async function handleRpc(req) {
     };
   }
   if (req.method === "humanInput") {
+    await ensureConnected();
+    const accepts = (toolName, prop) => {
+      const props = tools.find((t) => t?.name === toolName)?.inputSchema?.properties;
+      return !props || Object.hasOwn(props, prop);
+    };
     const ev = req.input || {};
     const desktopTarget = { kind: "desktop", display_id: "primary" };
     let res = { isError: true, text: "不支持的输入事件" };
-    if (ev.type === "move") res = await callTool("move_cursor", { x: Math.round(ev.x), y: Math.round(ev.y), target: desktopTarget, delivery_mode: "foreground" });
-    else if (ev.type === "click") {
+    if (ev.type === "move") {
+      res = await callTool("move_cursor", {
+        x: Math.round(ev.x), y: Math.round(ev.y), target: desktopTarget,
+        ...(accepts("move_cursor", "delivery_mode") ? { delivery_mode: "foreground" } : {}),
+      });
+    } else if (ev.type === "click") {
       const count = Math.max(1, Math.min(3, Math.round(ev.count ?? 1)));
       res = await callTool("click", {
         x: Math.round(ev.x), y: Math.round(ev.y), ...(ev.button ? { button: ev.button } : {}),
-        ...(count > 1 ? { count } : {}), target: desktopTarget, delivery_mode: "foreground",
+        ...(count > 1 ? { count } : {}), target: desktopTarget,
+        ...(accepts("click", "delivery_mode") ? { delivery_mode: "foreground" } : {}),
       });
     } else if (ev.type === "scroll") {
-      res = await callTool("scroll", { x: Math.round(ev.x), y: Math.round(ev.y), direction: ev.direction, by: "line", amount: Math.max(1, Math.round(ev.amount ?? 3)), target: desktopTarget, delivery_mode: "foreground" });
+      res = await callTool("scroll", {
+        x: Math.round(ev.x), y: Math.round(ev.y), direction: ev.direction, by: "line",
+        amount: Math.max(1, Math.round(ev.amount ?? 3)), target: desktopTarget,
+        ...(accepts("scroll", "delivery_mode") ? { delivery_mode: "foreground" } : {}),
+      });
     } else if (ev.type === "type") {
       res = await callTool("type_text", { text: String(ev.text || ""), target: desktopTarget });
     } else if (ev.type === "key") {

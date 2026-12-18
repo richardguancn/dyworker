@@ -164,6 +164,13 @@ export async function captureFrameFromClient(
   }
 }
 
+function toolAcceptsProperty(client: ComputerUseClient, toolName: string, prop: string): boolean {
+  const tool = client.tools?.find((item) => item?.name === toolName);
+  const props = tool?.inputSchema?.properties;
+  if (!props || typeof props !== "object") return true;
+  return Object.hasOwn(props, prop);
+}
+
 export async function dispatchHumanInputToClient(
   client: ComputerUseClient,
   input: IsolatedHumanInputEvent,
@@ -176,7 +183,7 @@ export async function dispatchHumanInputToClient(
           x: Math.round(input.x),
           y: Math.round(input.y),
           target: desktopTarget,
-          delivery_mode: "foreground",
+          ...(toolAcceptsProperty(client, "move_cursor", "delivery_mode") ? { delivery_mode: "foreground" } : {}),
         });
         return { ok: !res.isError, message: res.text };
       }
@@ -188,7 +195,7 @@ export async function dispatchHumanInputToClient(
           ...(input.button ? { button: input.button } : {}),
           ...(count > 1 ? { count } : {}),
           target: desktopTarget,
-          delivery_mode: "foreground",
+          ...(toolAcceptsProperty(client, "click", "delivery_mode") ? { delivery_mode: "foreground" } : {}),
         });
         return { ok: !res.isError, message: res.text };
       }
@@ -200,7 +207,7 @@ export async function dispatchHumanInputToClient(
           by: "line",
           amount: Math.max(1, Math.round(input.amount ?? 3)),
           target: desktopTarget,
-          delivery_mode: "foreground",
+          ...(toolAcceptsProperty(client, "scroll", "delivery_mode") ? { delivery_mode: "foreground" } : {}),
         });
         return { ok: !res.isError, message: res.text };
       }

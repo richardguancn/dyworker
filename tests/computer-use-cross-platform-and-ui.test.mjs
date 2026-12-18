@@ -680,18 +680,55 @@ test("真实验收契约：人工接管动作参数 100% 符合真实 @trycua/cu
     ];
     for (const ev of inputs) {
       const res = await dispatchHumanInputToClient(verifyingClient, ev);
-      assert.equal(res.ok, true);
+      assert.equal(res.ok, true, res.message);
     }
     assert.ok(recorded.some((r) => r.name === "click" && r.args.count === 2));
     assert.ok(!recorded.some((r) => r.name === "double_click"));
+
+    // 2.5 Linux/Windows 原生驱动的 move_cursor Schema 不含 delivery_mode（additionalProperties: false），必须自动省略
+    const strictLinuxWinMoveArgs = [];
+    const strictMoveClient = {
+      tools: [
+        {
+          name: "move_cursor",
+          inputSchema: {
+            type: "object",
+            additionalProperties: false,
+            required: ["x", "y"],
+            properties: {
+              x: { type: "number" },
+              y: { type: "number" },
+              cursor_id: { type: "string" },
+              scope: { type: "string" },
+              target: { type: "object" },
+            },
+          },
+        },
+      ],
+      connect: async () => {},
+      close: async () => {},
+      callTool: async (name, args) => {
+        assert.equal(name, "move_cursor");
+        assert.equal(Object.hasOwn(args || {}, "delivery_mode"), false, "Linux/Windows move_cursor 不允许携带 delivery_mode");
+        strictLinuxWinMoveArgs.push(args);
+        return { isError: false, text: "ok", images: [] };
+      },
+    };
+    const strictMoveRes = await dispatchHumanInputToClient(strictMoveClient, { type: "move", x: 100, y: 200 });
+    assert.equal(strictMoveRes.ok, true, strictMoveRes.message);
+    assert.equal(strictLinuxWinMoveArgs.length, 1);
 
     // 3. 跨沙箱/VM 传入宿主机不可达路径时，Worker 自动回退到本地 discoverComputerUseServer()
     const inStream = new PassThrough();
     const outStream = new PassThrough();
     const lines = [];
+    let outBuf = "";
     outStream.on("data", (chunk) => {
-      for (const line of chunk.toString("utf8").split("\n").filter(Boolean)) {
-        lines.push(JSON.parse(line));
+      outBuf += chunk.toString("utf8");
+      const parts = outBuf.split("\n");
+      outBuf = parts.pop() ?? "";
+      for (const line of parts) {
+        if (line.trim()) lines.push(JSON.parse(line));
       }
     });
     const workerLoop = runIsolatedDriverWorker(inStream, outStream);

@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 export const COMPUTER_USE_SERVER_ID = "computer-use";
 export const COMPUTER_USE_TOOL_PREFIX = `mcp__${COMPUTER_USE_SERVER_ID}__`;
@@ -106,6 +106,8 @@ function findPackageJson(
   return null;
 }
 
+const CURRENT_MODULE_PATH = import.meta.url.startsWith("file:") ? fileURLToPath(import.meta.url) : "";
+
 /**
  * 探测当前平台是否已就绪 @trycua/cua-driver 核心包及匹配的原生平台二进制。
  */
@@ -114,7 +116,7 @@ export function discoverComputerUseServer({
   platform = process.platform,
   arch = process.arch,
   resourcesPath = "",
-  developmentPath = path.resolve(path.dirname(new URL(import.meta.url).pathname), ".."),
+  developmentPath = CURRENT_MODULE_PATH ? path.resolve(path.dirname(CURRENT_MODULE_PATH), "..") : process.cwd(),
   pathExists = existsSync,
   hostEnv = process.env,
 }: {
@@ -135,7 +137,7 @@ export function discoverComputerUseServer({
     resourcesPath || "",
     developmentPath,
     path.resolve(developmentPath, ".."),
-    import.meta.url.startsWith("file:") ? new URL(import.meta.url).pathname : "",
+    CURRENT_MODULE_PATH,
   ].filter(Boolean);
 
   const corePkgJson = findPackageJson("@trycua/cua-driver", anchors, pathExists);
