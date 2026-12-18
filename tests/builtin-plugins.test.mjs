@@ -14,16 +14,22 @@ import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
+import { createRequire } from "node:module";
 import { createClientRuntime } from "../src/pluginRuntime/index.ts";
 import { ClientPluginHost } from "../src/pluginRuntime/clientHost.ts";
 import { resolveClientEntries } from "../electron/host/plugin-client.mts";
+import { createHost, disposeHost } from "../electron/host/context.mts";
 
+const require = createRequire(import.meta.url);
 const repoRoot = fileURLToPath(new URL("..", import.meta.url));
 const builtinRoot = path.join(repoRoot, "builtin-plugins");
-const PLUGINS = ["dyworker-trajectory", "dyworker-context", "dyworker-terminal", "ds-bot"];
+const PLUGINS = ["dyworker-context", "dyworker-terminal", "ds-bot"];
+const OFFICIAL_TRAJECTORY = "@deepseek-ai/dsh-client-ui-trajectory";
 
 async function readManifest(name) {
-  const dir = path.join(builtinRoot, name);
+  const dir = name === OFFICIAL_TRAJECTORY
+    ? path.dirname(require.resolve(`${OFFICIAL_TRAJECTORY}/package.json`))
+    : path.join(builtinRoot, name);
   const manifest = JSON.parse(await fs.readFile(path.join(dir, "package.json"), "utf8"));
   return { dir, manifest };
 }
@@ -50,10 +56,11 @@ function installDomStub() {
 
 /** 用真实加载器执行 bundle，返回 { exports, missing, requires } */
 async function loadRealBundle(name) {
-  const { dir } = await readManifest(name);
-  const source = await fs.readFile(path.join(dir, "client.js"), "utf8");
-  assert.match(source, /window\.__ModuleLoader__\.load\(/, `${name} 的 client.js 必须是 DSH 客户端 bundle 形状`);
-  assert.match(source, new RegExp(`id: "${name}"`), "bundle id 必须等于包名（宿主靠它复用同一份实例）");
+  const { dir, manifest } = await readManifest(name);
+  const clientRelative = manifest?.exports?.["./client"]?.default || manifest?.exports?.["./client"] || "client.js";
+  const source = await fs.readFile(path.join(dir, String(clientRelative)), "utf8");
+  assert.match(source, /window\.__ModuleLoader__\.load\(/, `${name} 的客户端入口必须是 DSH 客户端 bundle 形状`);
+  assert.match(source, new RegExp(`id:\\s*["\`]${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}["\`]`), "bundle id 必须等于包名（宿主靠它复用同一份实例）");
   const target = {};
   const runtime = createClientRuntime({ target });
   new Function("window", "globalThis", source)(target, globalThis);
@@ -121,7 +128,7 @@ test("内置插件：包形状能被宿主扫描并解析出两半", async () =>
 test("内置插件：客户端 bundle 在插槽表里留下轨迹 / 上下文的贡献", async () => {
   installDomStub();
   const host = new ClientPluginHost();
-  for (const name of PLUGINS) {
+  for (const name of [...PLUGINS, OFFICIAL_TRAJECTORY]) {
     const record = await loadRealBundle(name);
     const loaded = await host.load(record.exports, record.id || name);
     assert.equal(loaded.ok, true, `${name} 容器加载失败：${loaded.error}`);
@@ -134,7 +141,7 @@ test("内置插件：客户端 bundle 在插槽表里留下轨迹 / 上下文的
   assert.equal(host.contributionsFor("workspace.page")[0]?.meta.key, "bot-team");
   assert.equal(host.contributionsFor("workspace.terminal")[0]?.meta.key, "terminal");
   // 标签文案来自插件自己（壳层直接渲染 meta.label()）
-  const trajectory = host.contributionsFor("conversation.view").find((item) => item.meta.key === "trajectory");
+  const trajectory = host.contributionsFor("conversation.view").find((item) => String(item.meta.key ?? item.meta.id) === "trajectory");
   assert.equal(trajectory.meta.label(), "轨迹");
   const context = host.contributionsFor("conversation.view").find((item) => item.meta.key === "context");
   assert.equal(context.meta.label(), "上下文");
@@ -145,40 +152,30 @@ test("内置插件：客户端 bundle 在插槽表里留下轨迹 / 上下文的
   assert.equal(host.contributionsFor("workspace.page")[0]?.meta.key, "bot-team");
 });
 
-test("轨迹插件主机半边：按 offset 分页读本会话 trace，非法 id 与缺文件都如实回答", async () => {
-  const hostDir = await fs.mkdtemp(path.join(os.tmpdir(), "dyw-traj-"));
-  const sessionId = "session-demo-1";
-  const records = [
-    { seq: 1, time: "2026-10-04T10:00:00.000Z", turn: 1, step: 0, kind: "model-request", direction: "in", target: "model", title: "请求模型（第 1 轮）", content: "{}" },
-    { seq: 2, time: "2026-10-04T10:00:02.000Z", turn: 1, step: 0, kind: "model-response", direction: "out", target: "model", title: "模型响应", content: "{}", parentSeq: 1 },
-    { seq: 3, time: "2026-10-04T10:00:03.000Z", turn: 1, step: 1, kind: "tool-call", direction: "in", target: "tool", title: "调用工具 run_command", content: "{}" },
-  ];
-  await fs.mkdir(path.join(hostDir, "traces"), { recursive: true });
-  await fs.writeFile(path.join(hostDir, "traces", `${sessionId}.jsonl`), records.map((record) => JSON.stringify(record)).join("\n") + "\n", "utf8");
+test("官方轨迹插件：作为内置视图插件默认启用，并平滑迁移旧 dyworker-trajectory 配置", async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "dyw-traj-mig-"));
+  const pluginsDir = path.join(root, "plugins");
+  await fs.mkdir(pluginsDir, { recursive: true });
+  // 写入旧版 dyworker.yml（用户曾停用 dyworker-trajectory）
+  await fs.writeFile(path.join(pluginsDir, "dyworker.yml"), "- id: dyworker-trajectory\n  name: dyworker-trajectory\n  disabled: true\n", "utf8");
+  const host = await createHost({ userDataDir: root, builtinPluginsDir: builtinRoot, mountPlugins: true });
+  t.after(async () => { await disposeHost(host); await fs.rm(root, { recursive: true, force: true }); });
 
-  const { ctx, routes } = makeFakeCtx({ hostDir });
-  const plugin = await import(pathToFileURL(path.join(builtinRoot, "dyworker-trajectory", "index.js")).href);
-  plugin.apply(ctx);
-  assert.deepEqual(routes.map((route) => route.path), ["/api/dyworker-trajectory/read"]);
+  const entries = host.plugins.entries();
+  const migrated = entries.find((item) => item.name === OFFICIAL_TRAJECTORY);
+  assert.ok(migrated, "官方轨迹插件必须出现在内置条目里");
+  assert.equal(migrated.builtin, true);
+  assert.equal(migrated.disabled, true, "迁移时保留原 dyworker.yml 中的停用偏好");
+  assert.equal(entries.some((item) => item.name === "dyworker-trajectory"), false, "不再保留已移除的 dyworker-trajectory");
 
-  const first = await (await post(routes[0], { sessionId, offset: 0, limit: 2 })).json();
-  assert.equal(first.ok, true);
-  assert.equal(first.total, 3);
-  assert.equal(first.records.length, 2);
-  assert.equal(first.hasMore, true);
-  assert.equal(first.records[0].kind, "model-request");
-
-  const second = await (await post(routes[0], { sessionId, offset: 2, limit: 2 })).json();
-  assert.equal(second.records.length, 1);
-  assert.equal(second.hasMore, false);
-
-  const bad = await post(routes[0], { sessionId: "../../etc/passwd" });
-  assert.equal(bad.status, 400, "带路径分隔的会话 id 必须被拒绝");
-
-  const empty = await (await post(routes[0], { sessionId: "not-there" })).json();
-  assert.equal(empty.ok, true);
-  assert.deepEqual(empty.records, [], "没有落盘文件时回空数组，不是错误");
-  await fs.rm(hostDir, { recursive: true, force: true });
+  const enabled = await host.plugins.setEnabled(migrated.id, true);
+  assert.equal(enabled.ok, true);
+  const after = host.plugins.entries().find((item) => item.name === OFFICIAL_TRAJECTORY);
+  assert.equal(after.active, true);
+  const bundles = await host.plugins.clientBundles(migrated.id);
+  assert.equal(bundles.ok, true, bundles.error);
+  assert.equal(bundles.name, OFFICIAL_TRAJECTORY);
+  assert.deepEqual(bundles.missingModules, []);
 });
 
 test("上下文插件主机半边：detail 汇总构成/事件/文件活动/计时，balance 汇总跨会话用量", async () => {

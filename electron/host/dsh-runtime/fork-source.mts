@@ -1,7 +1,8 @@
 import {Context} from '@deepseek-ai/cordis';
-import Sessions from '@deepseek-ai/dsh-session';
+import Sessions from '@deepseek-ai/dsh-session-store';
+import SessionDataPersisted from '@deepseek-ai/dsh-session-data-persisted';
 import Projections from '@deepseek-ai/dsh-session-projection';
-import Persistence from '@deepseek-ai/dsh-session-persistence-jsonl';
+import * as Persistence from '@deepseek-ai/dsh-session-persistence-jsonl';
 import Query from '@deepseek-ai/dsh-session-query-sqlite';
 import Attachments from '@deepseek-ai/dsh-attachment-local';
 import {SessionPersistence,SessionReadOnlyError} from '@deepseek-ai/dsh-session-persistence';
@@ -20,7 +21,7 @@ export async function readDshForkSource(options:{dataDir:string;rootId:string;cw
       await reader.plugin(Persistence,{root:path.join(options.dataDir,'sessions'),compression:'none'});
       provider=reader.sessionPersistence;
     }
-    await ctx.plugin(Sessions);await ctx.plugin(Projections);
+    await ctx.plugin(Sessions);await ctx.plugin(SessionDataPersisted);await ctx.plugin(Projections);
     class ReadOnly extends SessionPersistence{
       async create(header:any):Promise<any>{throw new SessionReadOnlyError(header.id,'create');}
       async open(id:any,access:any,input:any={}):Promise<any>{

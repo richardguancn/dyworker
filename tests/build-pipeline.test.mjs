@@ -160,3 +160,14 @@ test('生成包途中改写输入不会报告成功，并撤销检查记录', t 
   assert.match(result.stderr, /打包期间/);
   assert.equal(existsSync(path.join(root, 'output/.build-cache/verify.json')), false);
 });
+
+test('mac-signed 目标传入 Developer ID 签名配置', t => {
+  const { root, write, run } = fixture(t);
+  write('node_modules/electron-builder/cli.js', "import fs from 'node:fs'; fs.mkdirSync('output',{recursive:true}); fs.writeFileSync('output/builder-args.json', JSON.stringify(process.argv.slice(2)));");
+  const result = run('package', 'mac-signed');
+  assert.equal(result.status, 0, result.stderr + result.stdout);
+  assert.deepEqual(
+    JSON.parse(readFileSync(path.join(root, 'output/builder-args.json'), 'utf8')),
+    ['--config', 'build/mac-developer-id.cjs', '--mac', 'dmg', 'zip', '--publish', 'never'],
+  );
+});

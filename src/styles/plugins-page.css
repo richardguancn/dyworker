@@ -157,12 +157,15 @@ html[data-theme="dark"] {
   /* 边框 */
   --dsw-alias-border-l1: var(--border);
   --dsw-alias-border-l2: var(--border);
+  --dsw-alias-border-l2-darkmode-thin: var(--border);
   --dsw-alias-border-l3: var(--border-strong);
+  --dsw-alias-border-l4: var(--border-strong);
   /* 交互态 */
   --dsw-alias-interactive-bg-hover: var(--sidebar-hover);
   --dsw-alias-interactive-bg-active: var(--sidebar-active);
   /* 品牌 / 语义色 */
   --dsw-alias-brand-primary-new-colorprimary-new-color: var(--accent);
+  --dsw-alias-trajectory-accent: var(--accent);
   --dsw-alias-state-business-primary: var(--accent);
   --dsw-alias-state-business-tertiary: color-mix(in srgb, var(--accent) 18%, transparent);
   --dsw-alias-state-error-primary: #d4380d;
@@ -172,10 +175,18 @@ html[data-theme="dark"] {
   --dsw-alias-state-warn-label: #d46b08;
   --dsw-alias-state-warn-tertiary: rgba(212, 107, 8, 0.18);
   --dsw-static-blue-500: var(--accent);
+  --dsw-radius-xs: 4px;
   --dsw-radius-sm: 6px;
+  --dsw-radius-md: 8px;
+  --dsw-radius-lg: 12px;
+  --dsw-elevation-panel: var(--shadow-md);
+  --dsw-focus-ring-color: color-mix(in srgb, var(--accent) 45%, transparent);
+  --dsw-focus-ring-width: 2px;
   --dsw-alias-tooltip-bg: #303134;
   --dsw-static-neutral-bluish-00: #ffffff;
   --ds-ease-in-out: cubic-bezier(0.4, 0, 0.2, 1);
+  --ds-font-family-code: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace);
+  --dsh-composer-height: 0px;
   /* 原样上下文图表使用的语义色；缺失时柱形和选中标记会透明。 */
   --color-blue-500: #3b82f6;
   --color-green-500: #22c55e;

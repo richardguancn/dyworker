@@ -1072,7 +1072,12 @@ export function createComputerUseRuntime(
         const res = await send("list_apps", {});
         return res.isError
           ? failure(res.text)
-          : { ok: true, result: formatListAppsOutput(res), images: [] };
+          : {
+              ok: true,
+              result: formatListAppsOutput(res),
+              images: [],
+              ...(res.structuredContent !== undefined ? { structuredContent: res.structuredContent } : {}),
+            };
       }
 
       if (name === "list_windows") {
@@ -1083,7 +1088,12 @@ export function createComputerUseRuntime(
         const res = await send("list_windows", req);
         return res.isError
           ? failure(res.text)
-          : { ok: true, result: res.text || JSON.stringify(res.structuredContent || {}), images: [] };
+          : {
+              ok: true,
+              result: res.text || JSON.stringify(res.structuredContent || {}),
+              images: [],
+              ...(res.structuredContent !== undefined ? { structuredContent: res.structuredContent } : {}),
+            };
       }
 
       // 准备 VerifiedStep（可选）
@@ -1210,7 +1220,82 @@ export function createComputerUseRuntime(
         if (freshSc?.window_id != null && parseWindowId(freshSc.window_id) !== previous.windowId) {
           return preflightFailure("目标窗口已切换，请重新观察后再确认。");
         }
-        if (previous.uiTreeRevision != null && freshSc?.ui_tree_revision != null
+
+        // 不再用整窗微秒级 ui_tree_revision 一刀切拒审（动态窗口思考期间必跳变），
+        // 改为核验目标控件或目标窗口尺寸是否发生实质变化。
+        const freshElements: any[] = Array.isArray(freshSc?.elements) ? freshSc.elements : [];
+        const extractFrame = (el: any) => {
+          const f = el?.frame;
+          if (!f || typeof f !== "object") return undefined;
+          const x = Number(f.x);
+          const y = Number(f.y);
+          const w = Number(f.w ?? f.width);
+          const h = Number(f.h ?? f.height);
+          return [x, y, w, h].every(Number.isFinite) ? { x, y, w, h } : undefined;
+        };
+        const targetToken = typeof candidate.args?.element_token === "string" ? candidate.args.element_token : "";
+        if (targetToken && previous.elements.has(targetToken)) {
+          const prevEl = previous.elements.get(targetToken)!;
+          let matched = freshElements.find((el) => String(el?.element_token || el?.elementToken || "") === targetToken);
+          // 注意：当底层使用固定编号 token（例如 mock 测试里同一个 s00000001:1 被替换成另一个控件 label）时，
+          // 即使 token 字符串碰巧相同，只要 role 或 label 已经改变，也视为原目标控件消失。
+          if (matched && ((prevEl.role && String(matched?.role || "") !== prevEl.role)
+            || (prevEl.label && String(matched?.label || "") !== prevEl.label))) {
+            matched = undefined;
+          }
+          if (!matched && (prevEl.role || prevEl.label)) {
+            const sameSemantic = freshElements.filter((el) => {
+              const roleOk = prevEl.role ? String(el?.role || "") === prevEl.role : true;
+              const labelOk = prevEl.label ? String(el?.label || "") === prevEl.label : true;
+              return roleOk && labelOk;
+            });
+            if (sameSemantic.length === 1) {
+              matched = sameSemantic[0];
+            } else if (sameSemantic.length > 1 && prevEl.frame) {
+              const px = prevEl.frame.x + prevEl.frame.w / 2;
+              const py = prevEl.frame.y + prevEl.frame.h / 2;
+              let bestDist = Infinity;
+              for (const el of sameSemantic) {
+                const f = extractFrame(el);
+                if (!f) continue;
+                const d = Math.hypot((f.x + f.w / 2) - px, (f.y + f.h / 2) - py);
+                if (d < bestDist) {
+                  bestDist = d;
+                  matched = el;
+                }
+              }
+            } else if (sameSemantic.length > 1) {
+              matched = sameSemantic[0];
+            }
+          }
+          if (!matched && freshElements.length > 0) {
+            return preflightFailure("目标控件已消失，请重新观察后再确认。");
+          }
+          if (matched && prevEl.frame) {
+            const freshFrame = extractFrame(matched);
+            if (freshFrame) {
+              const drift = Math.hypot(
+                (freshFrame.x + freshFrame.w / 2) - (prevEl.frame.x + prevEl.frame.w / 2),
+                (freshFrame.y + freshFrame.h / 2) - (prevEl.frame.y + prevEl.frame.h / 2),
+              );
+              if (drift > 32) {
+                return preflightFailure("目标控件位置明显变化，请重新观察后再确认。");
+              }
+            }
+          }
+        } else if (pointsOfAction(candidate.name, candidate.args || {})) {
+          const freshBounds = parseWindowBounds(freshSc);
+          if (previous.windowBounds && freshBounds) {
+            const dw = Math.abs(freshBounds.width - previous.windowBounds.width);
+            const dh = Math.abs(freshBounds.height - previous.windowBounds.height);
+            if (dw > 16 || dh > 16) {
+              return preflightFailure("目标窗口尺寸已变化，请重新观察后再确认。");
+            }
+          }
+        }
+
+        // 同类只读工具（get_window_state / verify_state）：仅在非动作复核时要求无实质树变动
+        if (!ACTION_TOOLS.has(candidate.name) && previous.uiTreeRevision != null && freshSc?.ui_tree_revision != null
           && freshSc.ui_tree_revision !== previous.uiTreeRevision) {
           return preflightFailure("目标窗口控件树已发生变化，请重新观察后再确认。");
         }
@@ -1225,7 +1310,10 @@ export function createComputerUseRuntime(
         const normalizeCompare = (txt: string) => txt
           .replace(/^快照编号（snapshot_id）：[^\n]*\n?/m, "")
           .replace(/\s+token=s[0-9a-f]{8}:[0-9]+/gi, "");
-        if (previous.uiTreeRevision == null && normalizeCompare(refreshedText) !== normalizeCompare(previous.text)) {
+        if (previous.uiTreeRevision == null
+          && !freshElements.length
+          && !parseWindowBounds(freshSc)
+          && normalizeCompare(refreshedText) !== normalizeCompare(previous.text)) {
           return preflightFailure("目标窗口内容已发生变化，请重新观察后再确认。");
         }
         return {
@@ -1327,6 +1415,8 @@ export function createComputerUseRuntime(
           ok: true,
           result: formatted,
           images: actualHasScreenshot ? res.images : [],
+          observationId: id,
+          ...(sc !== undefined ? { structuredContent: sc } : {}),
         };
       }
 
@@ -1368,9 +1458,7 @@ export function createComputerUseRuntime(
       }
       nativeArgs.pid = previous.pid;
       nativeArgs.window_id = Number(previous.windowId);
-      if (previous.uiTreeRevision !== undefined && name !== "invoke_menu") {
-        nativeArgs.ui_tree_revision = previous.uiTreeRevision;
-      }
+      // 不再向底层动作透传易过期的整窗微秒级 ui_tree_revision，避免动态窗口触发 stale_revision 死循环。
       if (SCOPE_WINDOW_TOOLS.has(name)) {
         nativeArgs.scope = "window";
       }

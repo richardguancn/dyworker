@@ -13,6 +13,7 @@ import {createOfficialDshContext} from '../electron/host/dsh-runtime/official-co
 import {OfficialDshSession} from '../electron/host/dsh-runtime/full-session.mts';
 import {ApiSessionList} from '../electron/host/dsh-runtime/vendor/session-history.mjs';
 import {listDshSessions} from '../electron/host/dsh-runtime/global-catalog.mts';
+import {createTestDshSession} from './helpers/dsh-session.mjs';
 
 async function fixture(t){
  const dir=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'dyw-global-catalog-'))),host=await createHost({userDataDir:dir,mountPlugins:true});
@@ -22,11 +23,11 @@ async function fixture(t){
  const stored=async(id,cwd,title)=>{
   const ctx=await createOfficialDshContext({dataDir:data(id),workspacePath:cwd});
   try{
-   new ApiSessionList(ctx,16);const session=ctx.sessions.create(id,{meta:{cwd}});
+   new ApiSessionList(ctx,16);const session=createTestDshSession(ctx,id,{meta:{cwd}});
    ctx.sessionTitle.rename(session,title);
    session.append('user/message',createUserMessage({source:{kind:'user'},content:[{type:'text',text:'真实目录消息'}]}),{surfaceOp:'append'});
    const handle=await ctx.sessionPersistence.create(session.header);
-   try{await handle.append(session.snapshotEvents());await handle.flush();}finally{await handle.close();}
+   try{await handle.append(session.snapshotEvents());await handle.flush();await ctx.sessionProjectionCache.write(session);}finally{await handle.close();}
    await host.sessions.upsert({id,runtime:'dsh',workspacePath:cwd,title:'原生列表标题不能冒充原始标题',createdAt:new Date(session.header.createdAt).toISOString(),messages:[]});
   }finally{await ctx.fiber.dispose();}
  };
@@ -64,7 +65,7 @@ test('全局目录读取真实父子关系和地址；冷读取不增加模型�
  assert.equal(entry.origin,'subagent');assert.equal(entry.parentSessionId,'parent');
  assert.equal(result.rootIdBySession[child.id],'parent');
  assert.deepEqual(result.addresses[child.id],{parentSessionId:'parent',childSessionId:child.id,mode:child.projectionValues.subagent.mode});
- assert.equal(result.addresses[child.id].mode,'one-shot');
+ assert.equal(result.addresses[child.id].mode,'continuable');
  assert.equal(calls,baseline);assert.equal(host.dshRuntime.sessions.size,0);
  const old=globalThis.dyworker,opened=[],client=new ClientPluginHost({onOpenSession:id=>opened.push(id)});
  let rows=await host.sessions.loadAll();client.setSessionProvider(id=>rows.find(row=>row.id===id));

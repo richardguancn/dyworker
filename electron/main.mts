@@ -1137,6 +1137,7 @@ const aiCursorOverlay = createAiCursorOverlayController({
 const autoOpenedIsolatedSessions = new Set<string>();
 
 const mcpRuntime = createMcpRuntime({
+  enableOfficialCua: !process.mas,
   resourcesPath: app.isPackaged ? process.resourcesPath : undefined,
   getMainWindow: () => mainWindow,
   isScreenLocked: () => screenLocked,
@@ -1340,6 +1341,7 @@ function createExtraToolRouter(settings, workspacePath, { signal, renderer, sess
   route.dispose = async () => {
     desktopLifetime.abort(new Error("任务已结束"));
     signal?.removeEventListener('abort', onBrowserAbort);
+    aiCursorOverlay.hide();
     await taskBrowser.dispose();
     const results = await Promise.allSettled([ctx.plugins.stopRun(sessionId, runId), mcpRuntime.stopComputerUse(desktopRun.sessionId, desktopRun.runId)]);
     const failure = results.find(result => result.status === 'rejected');
@@ -1946,6 +1948,7 @@ ctx.plugin(browserIpcPlugin({ trustedHandle, ...shellDeps }));
 ctx.plugin(desktopIpcPlugin({
   trustedHandle,
   isTrustedRendererUrl,
+  macPermissions: process.platform === "darwin" && !process.mas ? mcpRuntime.macPermissions : undefined,
   getIsolatedStatus: mcpRuntime.getIsolatedStatus,
   captureIsolatedFrame: mcpRuntime.captureIsolatedFrame,
   sendIsolatedInput: mcpRuntime.sendIsolatedInput,

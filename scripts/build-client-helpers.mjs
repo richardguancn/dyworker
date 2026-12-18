@@ -16,7 +16,7 @@ export async function buildClientHelpers(checkOnly = false) {
   await buildUiSession(checkOnly);
   await buildConnection(checkOnly);
   const result = await build({
-    stdin: { contents: `export * from '@deepseek-ai/dsh-client-ui-dockkit';
+    stdin: { contents: `export * from '@deepseek-ai/dsh-client-ui-dockkit/src/client/index.ts';
       export { Tooltip as dyworkerTooltip } from './primitives/Tooltip.tsx';`, resolveDir: vendor, loader: 'js' },
     bundle: true, write: false, outfile: path.join(vendor, 'bundle.js'),
     platform: 'browser', format: 'cjs', target: 'es2022', minify: true,
@@ -24,7 +24,7 @@ export async function buildClientHelpers(checkOnly = false) {
     external: ['react', 'react-dom', 'react/jsx-runtime', 'dyworker/primitives'],
     legalComments: 'none', logLevel: 'silent',
     plugins: [{ name: 'shared-primitives', setup(builder) {
-      builder.onResolve({ filter: /^@deepseek-ai\/dsh-client-ui-primitives$/ }, () => ({ path: 'dock-primitives', namespace: 'dyworker' }));
+      builder.onResolve({ filter: /^@deepseek-ai\/dsh-client-ui-primitives(?:\/client)?$/ }, () => ({ path: 'dock-primitives', namespace: 'dyworker' }));
       builder.onLoad({ filter: /.*/, namespace: 'dyworker' }, () => ({ loader: 'js', resolveDir: vendor, contents: `
         export { IconCloseFillRegular, IconCloseOutlineRegular, IconPanelLeftOutlineRegular, IconPlusOutlineRegular, Tooltip } from 'dyworker/primitives';
         export { MenuSurface } from './primitives/MenuSurface.tsx';
@@ -104,8 +104,8 @@ async function buildSessionController(checkOnly) {
     {target:path.join(root,'electron/host/dsh-runtime/vendor/session-history.mjs'),platform:'node',contents:`export { SessionHistoryController } from './packages/api/session-controller/src/history.ts';
       export { SessionControlController } from './packages/api/session-controller/src/control.ts';
       export { ApiSessionList } from './packages/api/session-controller/src/list.ts';
-      export { subagentCatalogProjectionDefinition } from './packages/subagent/subagent/src/catalog.ts';
-      export { subagentIdentityProjectionDefinition } from './packages/subagent/subagent/src/projection.ts';
+      export { subagentCatalogProjectionDefinition } from ${JSON.stringify(path.join(root, 'node_modules/@deepseek-ai/dsh-subagent/src/catalog.ts'))};
+      export { subagentIdentityProjectionDefinition } from ${JSON.stringify(path.join(root, 'node_modules/@deepseek-ai/dsh-subagent/src/projection.ts'))};
       export { foldSubagentDescriptor } from '@deepseek-ai/dsh-subagent';
       export ${forkBoundary}`},
   ];
@@ -115,7 +115,8 @@ async function buildSessionController(checkOnly) {
       platform:output.platform,format:'esm',target:'es2022',legalComments:'inline',logLevel:'silent',
       external:output.platform==='node' ? ['@deepseek-ai/cordis','@deepseek-ai/dsh-session','@deepseek-ai/dsh-session-query','@deepseek-ai/dsh-subagent','@deepseek-ai/dsh-typert-protocol','@deepseek-ai/dsh-llm','zod'] : ['@deepseek-ai/cordis'],
       alias:{'@deepseek-ai/dsh-deque':path.join(source,'packages/util/deque/src/index.ts'),
-        '@deepseek-ai/dsh-util-workspace-path':path.join(source,'packages/util/workspace-path/src/index.ts')},
+        '@deepseek-ai/dsh-util-workspace-path':path.join(source,'packages/util/workspace-path/src/index.ts'),
+        '@deepseek-ai/dsh-session/surface':path.join(root,'node_modules/@deepseek-ai/dsh-session/src/surface.ts')},
       banner:{js:`/*!\n${license}\n*/`},
       plugins:[{name:'original-gateway-session-primitives',setup(builder) {
         builder.onResolve({filter:/^@deepseek-ai\/dsh-api-gateway\/client$/},()=>({path:'session-primitives',namespace:'fixed-gateway'}));
@@ -144,6 +145,7 @@ async function buildConversationAssembly(checkOnly) {
       export { MutableSessionEventSource } from './packages/api/session-controller/src/client/contract/events.ts';`, resolveDir: source, loader: 'ts' },
     bundle: true, write: false, outfile: target, platform: 'browser', format: 'esm', target: 'es2022',
     external: ['@deepseek-ai/cordis'], legalComments: 'inline',
+    alias: { '@deepseek-ai/dsh-session/surface': path.join(root, 'node_modules/@deepseek-ai/dsh-session/src/surface.ts') },
     banner: {js: `/*!\n${license}\n*/`}, logLevel: 'silent',
   });
   const output = '// 生成物：scripts/build-client-helpers.mjs；官方来源见 vendor/dsh-conversation-assembly/README.md。\n' + result.outputFiles[0].text;

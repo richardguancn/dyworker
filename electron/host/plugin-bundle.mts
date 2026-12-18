@@ -129,7 +129,7 @@ export async function readBundlePatch(pkgDir, manifest) {
  */
 export function composeRows(baseRows, bundlePatches, warn: any = () => {}) {
   // 官方启动时将所有层合成一次；克隆插入项，避免后续覆盖污染保存的原层。
-  return applyEntryPatches(structuredClone(baseRows || []), structuredClone((bundlePatches || []).flat()), warn).map(applyConfigDefaults);
+  return applyEntryPatches(structuredClone(baseRows || []), structuredClone((bundlePatches || []).flat()), warn).data.map(applyConfigDefaults);
 }
 
 /** 包名（spec）→ 默认条目 id：取最后一段并去掉 scope */

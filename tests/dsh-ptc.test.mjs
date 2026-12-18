@@ -22,7 +22,7 @@ test('官方程序执行器返回真实绑定结果，读写工作目录；私�
       assert.equal(global, 'fixture'); assert.equal(member, 'plus'); return args.value + 1;
     });
   assert.equal(result.error, undefined, JSON.stringify(result)); assert.deepEqual(result.value, { value: 5 });
-  assert.ok(result.logs.some(line => line.includes('实际日志')));
+  assert.ok(result.output.some(entry => entry.type === 'text' && entry.text.includes('实际日志')));
   const write = await run('const fs = await import("node:fs/promises"); await fs.writeFile("actual.txt", "实际工作流文件"); return await fs.readFile("actual.txt", "utf8");');
   assert.equal(write.error, undefined, JSON.stringify(write)); assert.equal(write.value, '实际工作流文件');
   assert.equal(await fs.readFile(path.join(work, 'actual.txt'), 'utf8'), '实际工作流文件');

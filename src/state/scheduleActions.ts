@@ -19,7 +19,7 @@ export const saveSchedule = async (draft: ScheduleDraft) => {
     setError(result?.error || "保存计划失败");
     return false;
   }
-  setNotice("定时计划已保存");
+  setNotice(draft.id ? "定时计划已更新" : "定时计划已保存");
   setSchedules(await window.dyworker?.listSchedules() || []);
   return true;
 };

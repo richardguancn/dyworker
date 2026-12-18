@@ -38,6 +38,7 @@ const computerUseToolLabels = {
   launch_app: "启动本机应用",
   launch_isolated_app: "在隔离桌面启动应用",
   get_isolated_desktop_state: "查看隔离桌面画面",
+  cua_run_code: "执行本机桌面操作",
   get_window_state: "读取窗口界面",
   verify_state: "核对窗口控件状态",
   get_shared_app_state: "截取 Linux 当前桌面上的窗口区域",

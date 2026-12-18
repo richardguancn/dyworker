@@ -5,11 +5,7 @@ import Loader from '@deepseek-ai/cordis-plugin-loader';
 import ConfigEditor from '@deepseek-ai/dsh-config-editor';
 import Settings from '@deepseek-ai/dsh-settings';
 import { mountRootInclude, readProfilePatches, readProfileVersionExemptions, PROFILE_COMPATIBILITY_FILENAME } from '@deepseek-ai/dsh-app-boot';
-import { entryListSchema } from '@deepseek-ai/cordis-plugin-include';
-import { createRequire } from 'node:module';
-
-// include 的 YAML 方言必须与其自身解析器配对；宿主另有 js-yaml 5，不能混用 schema。
-const yaml = createRequire(import.meta.resolve('@deepseek-ai/cordis-plugin-include'))('js-yaml');
+import { parseEntryYaml, stringifyEntryYaml } from '@deepseek-ai/cordis-plugin-include';
 
 function stablePluginName(name: string) {
   try {
@@ -33,7 +29,7 @@ async function restoreStablePatchNames(file: string, plugins: any[]) {
   let source: string;
   try { source = await fs.readFile(file, 'utf8'); }
   catch (error: any) { if (error.code === 'ENOENT') return; throw error; }
-  const patches = yaml.load(source, { schema: entryListSchema });
+  const patches = parseEntryYaml(source);
   if (!Array.isArray(patches)) return;
   const names = new Map(flatEntries(profileEntries(plugins)).map(item => [item.id, item.name]));
   let changed = false;
@@ -45,7 +41,7 @@ async function restoreStablePatchNames(file: string, plugins: any[]) {
   }
   if (!changed) return;
   const temporary = `${file}.dyworker-stable-name.tmp`;
-  await fs.writeFile(temporary, yaml.dump(patches, { schema: entryListSchema }));
+  await fs.writeFile(temporary, stringifyEntryYaml(patches));
   await fs.rename(temporary, file);
 }
 
@@ -72,7 +68,7 @@ export async function mountDshProfile(ctx: any, input: any) {
   const rows = profileEntries(input.plugins || []);
   await fs.writeFile(path.join(bundleDir, 'cordis.patch.yml'), JSON.stringify([{ insert: rows }], null, 2));
   ctx.provide('profileContext', { name: 'dyworker-session', dir, home, cwd: input.workspacePath,
-    patchPath: path.join(dir, 'cordis.patch.yml'), installAnchor: manifest, startedBundles: [], overlays: [], telemetryDisabledEnv: '1' });
+    patchPath: path.join(dir, 'cordis.patch.yml'), installAnchor: manifest, startedBundles: [], overlays: [], overlayPaths: [], telemetryDisabledEnv: '1' });
   await ctx.plugin(Loader, { baseUrl: pathToFileURL(configPath).href });
   await ctx.plugin(ConfigEditor); await ctx.plugin(Settings);
   await mountRootInclude(ctx, configPath, readProfilePatches('dyworker-dsh', ctx.profileContext));

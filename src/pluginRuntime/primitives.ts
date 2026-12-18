@@ -214,6 +214,168 @@ export function createPrimitives(host: PrimitivesHost = {}): Record<string, any>
     throw new Error("当前环境没有可用的剪贴板");
   };
 
+  const TRAJECTORY_ICON_PATHS: Record<string, string> = {
+    IconCheckOutlineRegular: "M3.5 8.5L6.5 11.5L12.5 4.5",
+    IconChevronRightOutlineRegular: "M6 4L10 8L6 12",
+    IconCodeOutlineRegular: "M5.5 5L2.5 8L5.5 11M10.5 5L13.5 8L10.5 11M9 3.5L7 12.5",
+    IconCopyOutlineRegular: "M5.5 5.5H12.5V12.5H5.5ZM3.5 10.5H2.5V3.5H9.5V4.5",
+    IconSearchOutlineRegular: "M7 11.5A4.5 4.5 0 1 0 7 2.5A4.5 4.5 0 0 0 7 11.5ZM10.2 10.2L13.5 13.5",
+    IconSettingsOutlineRegular: "M8 10A2 2 0 1 0 8 6A2 2 0 0 0 8 10ZM8 2V3.5M8 12.5V14M2 8H3.5M12.5 8H14M3.8 3.8L4.9 4.9M11.1 11.1L12.2 12.2M12.2 3.8L11.1 4.9M4.9 11.1L3.8 12.2",
+    IconSparkleRegular: "M8 2L9.4 6.6L14 8L9.4 9.4L8 14L6.6 9.4L2 8L6.6 6.6Z",
+    IconUserOutlineRegular: "M8 7.5A2.5 2.5 0 1 0 8 2.5A2.5 2.5 0 0 0 8 7.5ZM3 13.5C3.4 10.9 5.3 9.5 8 9.5C10.7 9.5 12.6 10.9 13 13.5",
+    IconWrapLinesOutlineRegular: "M2.5 4.5H13.5M2.5 8H11.5C12.9 8 13.5 8.8 13.5 9.8C13.5 10.8 12.9 11.5 11.5 11.5H9.5M11 10L9.5 11.5L11 13M2.5 11.5H6.5",
+  };
+
+  const trajectoryIcons: Record<string, React.ComponentType<any>> = {};
+  for (const [iconName, d] of Object.entries(TRAJECTORY_ICON_PATHS)) {
+    const IconComp = (props: any) => h(
+      "svg",
+      {
+        width: props?.size || 16,
+        height: props?.size || 16,
+        viewBox: "0 0 16 16",
+        fill: "none",
+        className: cx("plugin-ui-icon", props?.className),
+        "data-icon": iconName,
+        "aria-hidden": true,
+      },
+      h("path", { d, stroke: "currentColor", strokeWidth: 1.4, strokeLinecap: "round", strokeLinejoin: "round" }),
+    );
+    IconComp.displayName = iconName;
+    trajectoryIcons[iconName] = IconComp;
+  }
+
+  const fileExtension = (filePath: unknown): string => {
+    const name = String(filePath ?? "").split(/[\\/]/).pop() || "";
+    const dot = name.lastIndexOf(".");
+    return dot > 0 && dot < name.length - 1 ? name.slice(dot + 1).toLowerCase() : "";
+  };
+
+  const fileSizeText = (bytes: unknown): string => {
+    if (typeof bytes !== "number" || !Number.isFinite(bytes) || bytes < 0) return "";
+    if (bytes < 1024) return `${Math.round(bytes)} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1).replace(/\.0$/, "")} KB`;
+    if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1).replace(/\.0$/, "")} MB`;
+    return `${(bytes / (1024 * 1024 * 1024)).toFixed(1).replace(/\.0$/, "")} GB`;
+  };
+
+  const FileTypeIcon = (props: any) => {
+    const size = props?.size || 16;
+    const ext = fileExtension(props?.path).slice(0, 4).toUpperCase();
+    return h(
+      "svg",
+      {
+        width: size,
+        height: size,
+        viewBox: "0 0 16 16",
+        fill: "none",
+        className: cx("plugin-ui-file-icon", props?.className),
+        "data-ext": ext.toLowerCase(),
+        "aria-hidden": true,
+      },
+      h("path", { d: "M3.5 2H9.5L12.5 5V14H3.5V2Z", stroke: "currentColor", strokeWidth: 1.2, strokeLinejoin: "round" }),
+      h("path", { d: "M9.5 2V5H12.5", stroke: "currentColor", strokeWidth: 1.2, strokeLinejoin: "round" }),
+    );
+  };
+  FileTypeIcon.displayName = "DshPrimitives(FileTypeIcon)";
+
+  const CodeBlock = (props: any) => {
+    const { code = "", lang = "", lineNumbers = false, showHeader = true, className, copyLabel = "复制", copiedLabel = "已复制" } = props || {};
+    const [copied, setCopied] = React.useState(false);
+    const text = String(code ?? "");
+    const lines = React.useMemo(() => text.split("\n"), [text]);
+    const handleCopy = () => {
+      void Promise.resolve(writeClipboard(text)).then(() => {
+        setCopied(true);
+        setTimeout(() => setCopied(false), 1500);
+      }).catch(() => {});
+    };
+    return h(
+      "div",
+      { className: cx("plugin-ui-code-block", className), "data-lang": lang || undefined },
+      showHeader
+        ? h(
+            "div",
+            { style: { display: "flex", justifyContent: "space-between", alignItems: "center", padding: "4px 10px", fontSize: "11px", color: "var(--dsw-alias-label-secondary)", borderBottom: "1px solid var(--dsw-alias-border-l1)" } },
+            h("span", null, lang || "text"),
+            h("button", { type: "button", className: "plugin-ui-button", onClick: handleCopy, style: { fontSize: "11px", cursor: "pointer" } }, copied ? copiedLabel : copyLabel),
+          )
+        : null,
+      h(
+        "pre",
+        { style: { margin: 0, padding: "8px 10px", overflowX: "auto", fontFamily: "var(--ds-font-family-code)", fontSize: "12px", lineHeight: 1.5, background: "var(--dsw-alias-markdown-code-block, transparent)", borderRadius: "var(--dsw-radius-sm)" } },
+        h(
+          "code",
+          null,
+          lineNumbers
+            ? lines.map((line, idx) => h(
+                "div",
+                { key: idx, style: { display: "flex", gap: "12px" } },
+                h("span", { style: { minWidth: "24px", textAlign: "right", color: "var(--dsw-alias-label-tertiary)", userSelect: "none" } }, String(idx + 1)),
+                h("span", { style: { whiteSpace: "pre-wrap", wordBreak: "break-word" } }, line || " "),
+              ))
+            : text,
+        ),
+      ),
+    );
+  };
+  CodeBlock.displayName = "DshPrimitives(CodeBlock)";
+
+  const JsonTree = (props: any) => {
+    const { data, stringWrapping, label, className } = props || {};
+    const [wrap, setWrap] = React.useState<boolean>(() => Boolean(stringWrapping?.getDefault?.()));
+    const formatted = React.useMemo(() => {
+      try {
+        return typeof data === "string" ? data : JSON.stringify(data, null, 2) ?? String(data);
+      } catch {
+        return String(data);
+      }
+    }, [data]);
+    return h(
+      "div",
+      { className: cx("plugin-ui-json-tree", className), "aria-label": label },
+      stringWrapping
+        ? h(
+            "div",
+            { style: { display: "flex", justifyContent: "flex-end", marginBottom: "4px" } },
+            h(
+              "button",
+              {
+                type: "button",
+                className: "plugin-ui-button",
+                style: { fontSize: "11px", color: "var(--dsw-alias-label-secondary)", cursor: "pointer" },
+                onClick: () => {
+                  const next = !wrap;
+                  setWrap(next);
+                  stringWrapping.setDefault?.(next);
+                },
+              },
+              wrap ? "取消换行" : "自动换行",
+            ),
+          )
+        : null,
+      h(
+        "pre",
+        {
+          style: {
+            margin: 0,
+            padding: "8px 10px",
+            overflowX: "auto",
+            fontFamily: "var(--ds-font-family-code)",
+            fontSize: "12px",
+            lineHeight: 1.5,
+            whiteSpace: wrap ? "pre-wrap" : "pre",
+            wordBreak: wrap ? "break-word" : "normal",
+            background: "var(--dsw-alias-markdown-code-block, transparent)",
+            borderRadius: "var(--dsw-radius-sm)",
+          },
+        },
+        formatted,
+      ),
+    );
+  };
+  JsonTree.displayName = "DshPrimitives(JsonTree)";
+
   const base: Record<string, any> = {
     Button,
     Input,
@@ -223,6 +385,12 @@ export function createPrimitives(host: PrimitivesHost = {}): Record<string, any>
     StateDot,
     MarkdownText,
     writeClipboard,
+    CodeBlock,
+    JsonTree,
+    FileTypeIcon,
+    fileExtension,
+    fileSizeText,
+    ...trajectoryIcons,
     // Markdown → 纯文本：插件会直接对返回值做字符串操作，必须是真实现
     extractMarkdownPlainText,
   };

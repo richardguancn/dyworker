@@ -68,7 +68,7 @@ export async function* generateWithDyworker(settings: any, request: any, options
     if (!options.attachments) throw new Error('当前任务没有图片读取入口');
     const ref = block.attachment;
     const version = await options.attachments.readImageRequest(ref, { width: ref.width, height: ref.height,
-      maxBytes: 4 * 1024 * 1024 }, request.signal);
+      maxImageBytes: 4 * 1024 * 1024, imageTargetBytes: 4 * 1024 * 1024 }, request.signal);
     images.set(ref.attachmentId, version);
   }
   const messages = toProviderMessages(request.messages || [], { ...options, images, targetModel: settings.model });

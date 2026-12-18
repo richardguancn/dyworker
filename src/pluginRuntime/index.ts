@@ -12,6 +12,7 @@ import * as JsxRuntime from "react/jsx-runtime";
 // DSH 的客户端模块（如 dsh-client-ui-settings）会 require("@deepseek-ai/cordis")——
 // 必须给出**同一个** cordis 包，客户端插件与我们的容器才共用一套 Context/Service
 import * as Cordis from "@deepseek-ai/cordis";
+import * as ReactVirtual from "@tanstack/react-virtual";
 import * as DshClientStore from '@deepseek-ai/dsh-client-store';
 import { createDockkitNamespace, dockkitStyles } from './vendor/dsh-dockkit/index.js';
 import { ClientModuleLoader, type LoadedBundle } from "./moduleLoader.ts";
@@ -103,7 +104,9 @@ export function createClientRuntime(options: ClientRuntimeOptions = {}): ClientR
     .provide("react/jsx-runtime", () => JsxRuntime)
     .provide("react/jsx-dev-runtime", () => JsxRuntime)
     .provide("echarts", () => resolvePluginEcharts())
+    .provide("@tanstack/react-virtual", () => ReactVirtual)
     .provide(PRIMITIVES_MODULE, () => primitives)
+    .provide(`${PRIMITIVES_MODULE}/client`, () => primitives)
     .provide(SHIMMED_CLIENT_MODULES[0], () => createSlotsModuleShim(shimReport))
     .provide(SHIMMED_CLIENT_MODULES[1], () => createRuntimeClientShim(shimReport))
     .provide('@deepseek-ai/dsh-client-ui-dockkit', () => {

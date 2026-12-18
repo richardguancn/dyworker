@@ -3,8 +3,9 @@ import { homedir } from 'node:os';
 import { RemoteError } from '@deepseek-ai/dsh-typert-protocol';
 import { SessionTitleInvalidError, normalizeSessionTitle } from '@deepseek-ai/dsh-session-title';
 import { SessionHistoryController, SessionControlController, ApiSessionList, latestCompletedPrefixBoundary } from './vendor/session-history.mjs';
-import { SessionSeq } from '@deepseek-ai/dsh-session';
-import { buildForkSeed } from '@deepseek-ai/dsh-session/fork';
+import { SessionSeq, buildForkSeed, checkSessionLog } from '@deepseek-ai/dsh-session';
+import { ArraySessionData } from '@deepseek-ai/dsh-session-data';
+import { Session as StoreSession } from '@deepseek-ai/dsh-session-store';
 import { readSessionFamily } from './session-family.mts';
 import { followSessionControl } from './session-control.mts';
 
@@ -43,7 +44,7 @@ export function createSessionHistory(ctx: any, rootId: string, workspacePath: st
     if (!titles) throw new RemoteError('gateway/internal', '此运行环境没有标题服务', {});
     const normalized = normalizeSessionTitle(title,titles.config.maxTitleBytes);
     if(!normalized) throw new RemoteError('session/title-invalid','session title must contain visible characters',{sessionId:id});
-    let session = ctx.sessions.get(id), handle: any, detach: (()=>void)|undefined;
+    let session = ctx.sessions.get(id), handle: any;
     try {
       if (!session) {
         // Take only log ownership: restoring an Agent would also resume pending model work.
@@ -51,12 +52,11 @@ export function createSessionHistory(ctx: any, rootId: string, workspacePath: st
         const stored = await handle.read(0, undefined, {signal});
         signal.throwIfAborted();
         if (ctx.sessions.get(id)) throw new Error('标题所属任务已被其他操作打开，请重试');
-        session = ctx.sessions.prepare(id, {seed:stored.events,meta:structuredClone(handle.header),
-          inheritedEventCount:handle.inheritedEventCount,eventState:stored.eventState});
+        const log = checkSessionLog(id, structuredClone(handle.header), stored.events, handle.inheritedEventCount, stored.eventState);
+        const data = new ArraySessionData(log, ctx.sessionData);
+        session = StoreSession.fromData(data, { mode: 'restore', projections: ctx.sessions.messageProjections });
         const suffix = session.snapshotEvents(stored.events.length);
         if (suffix.length) await handle.append(suffix);
-        // A temporary log writer is not a newly created Agent/catalog row.
-        detach = ctx.sessions.enter(session);
       }
       signal.throwIfAborted();
       let accepted:any;
@@ -66,17 +66,19 @@ export function createSessionHistory(ctx: any, rootId: string, workspacePath: st
         // a temporary Session in the live title service's work map.
         const event = session.append('session/title',{title:normalized,messageSeqs:[],source:{kind:'user'}});
         accepted = {title:normalized,eventSeq:event.seq};
-      }else accepted = titles.rename(session, title);
-      // The original backend routes live events to its existing write handle.
-      // Forwarded worker events follow the same rule; appending again would duplicate seqs.
-      if (handle) await handle.flush();
-      else await ctx.sessionPersistence.flush();
+        await handle.append([event]);
+        await handle.flush();
+      } else {
+        accepted = titles.rename(session, title);
+        await ctx.sessionPersistence.flush();
+      }
+      await ctx.get('sessionProjectionCache')?.write(session);
       return {title:accepted.title,seq:accepted.eventSeq};
     } catch(error) {
       if(error instanceof SessionTitleInvalidError)
         throw new RemoteError('session/title-invalid', error.message, {sessionId:id});
       throw error;
-    } finally {detach?.();await handle?.close();}
+    } finally {await handle?.close();}
   }
 
   async function authorize(address: any, signal: AbortSignal) {

@@ -23,8 +23,8 @@ process.once('message',async(input:any)=>{
   await mountDshProfile(ctx,input);
   if(ctx.agents.list().length)throw new Error('目录读取期间出现了任务实例');
   result={values:input.headers.map((header:any)=>({id:header.id,
-   snapshot:ctx.sessionProjectionCache.cachedSnapshot(header),
-   predecessor:ctx.sessionProjectionCache.cachedPredecessorTitle(header)}))};
+   snapshot:ctx.sessionProjections.getProjectionsFromCache(header),
+   predecessor:ctx.sessionProjections.getProjectionsFromCache(header,['title'],{acceptLowerFormatVersion:true})}))};
  }catch(error:any){result={error:String(error?.message||error)+(error?.resource?`（${error.resource}）`:'')};}
  finally{
   try{await ctx?.fiber.dispose();}catch(error:any){result={error:String(error?.message||error)};}

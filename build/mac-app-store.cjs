@@ -12,12 +12,13 @@ module.exports = {
     ...(build.files || []),
     '!node_modules/@trycua/**',
     '!node_modules/@ubjs/**',
+    '!node_modules/@deepseek-ai/dsh-cua-macos/**',
   ],
   directories: { ...build.directories, output: 'output/mac-app-store' },
   mac: {
     ...build.mac,
     extraResources: [],
-    signIgnore: (build.mac.signIgnore || []).filter((pattern) => !pattern.includes('Open Computer Use')),
+    signIgnore: (build.mac.signIgnore || []).filter((pattern) => !pattern.includes('DSH Computer Use')),
     target: ['mas'],
   },
   mas: {

@@ -12,6 +12,7 @@ import { analyzePlugin } from '../electron/host/dsh-compat.mts';
 import { orderClientModules } from '../electron/host/plugin-client.mts';
 import { OfficialDshSession } from '../electron/host/dsh-runtime/full-session.mts';
 import { ClientModuleLoader } from '../src/pluginRuntime/moduleLoader.ts';
+import { DSH_VERSION } from '../electron/host/dsh-runtime/baseline.mts';
 
 async function fixture(t) {
   const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'dyw-dsh-layer-')));
@@ -146,15 +147,15 @@ test('版本不匹配先拒绝，不执行入口；版本授权精确到插件�
   assert.equal(denied.verdict, 'unsupported');
   assert.match(denied.hostHalf.importError, /版本/);
   assert.equal(denied.versionIssue.exempted, false);
-  assert.equal((await check({ versionExemptions: { 'dsh-version-fixture@0.9.0': ['0.2.1-alpha.1'] } })).versionIssue.exempted, false);
-  const accepted = await check({ versionExemptions: { 'dsh-version-fixture@1.0.0': ['0.2.1-alpha.1'] } });
+  assert.equal((await check({ versionExemptions: { 'dsh-version-fixture@0.9.0': [DSH_VERSION] } })).versionIssue.exempted, false);
+  const accepted = await check({ versionExemptions: { 'dsh-version-fixture@1.0.0': [DSH_VERSION] } });
   assert.equal(accepted.versionIssue.exempted, true);
   assert.match(accepted.hostHalf.importError, /入口不应执行/);
 });
 
 test('插件名称无需 dsh 前缀，声明官方 DSH 依赖即可进入正确的运行环境', async t => {
   const { host, profile } = await fixture(t);
-  await pkg(profile, 'acme-agent-extension', { main: 'index.mjs', peerDependencies: { '@deepseek-ai/dsh-agent': '0.2.1-alpha.1' } },
+  await pkg(profile, 'acme-agent-extension', { main: 'index.mjs', peerDependencies: { '@deepseek-ai/dsh-agent': DSH_VERSION } },
     'export const inject=["agents"];export function apply(ctx){if(!ctx.agents)throw new Error("需要官方服务")}');
   const installed = await host.plugins.install({ spec: 'acme-agent-extension' });
   assert.equal(installed.ok, true, installed.error);

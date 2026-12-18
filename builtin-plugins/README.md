@@ -7,6 +7,4 @@
 为什么独立于插件目录：`npm install` 会把手工放进 profile 的包剪掉（实测），
 内置插件必须是应用产物的一部分（随 `files` 打进 asar，`app.getAppPath()` 定位）。
 
-当前状态：**空**。
-原先内置的 `@deepseek-ai/dsh-client-ui-trajectory`（DSH 官方轨迹插件）已移除——
-轨迹视图改为原生实现，不再依赖 DSH 的会话视图壳层。
+当前轨迹插件已切换为官方原版 `@deepseek-ai/dsh-client-ui-trajectory`（随依赖包分发并自动迁移旧配置）。

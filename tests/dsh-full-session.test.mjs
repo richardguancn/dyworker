@@ -6,6 +6,8 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import { OfficialDshSession } from '../electron/host/dsh-runtime/full-session.mts';
+import { DSH_VERSION } from '../electron/host/dsh-runtime/baseline.mts';
+import { setProfileVersionExemption } from '@deepseek-ai/dsh-app-boot';
 import { generateWithDyworker } from '../electron/host/dsh-runtime/model-adapter.mts';
 import { ClientPluginHost } from '../src/pluginRuntime/clientHost.ts';
 import { registerTrajectoryMessageDefinitions } from './fixtures/official-trajectory-assembly/trajectory-message-definitions.ts';
@@ -49,6 +51,10 @@ async function setup(t, extra = {}) {
   return { root, options, runtime };
 }
 const plugin = name => ({ id: name, entryUrl: pathToFileURL(require.resolve(name)).href });
+async function exemptOfficeTools(profileDir) {
+  const pkgVersion = require('dsh-office-tools/package.json').version;
+  await setProfileVersionExemption(profileDir, `dsh-office-tools@${pkgVersion}`, DSH_VERSION, true, true);
+}
 
 test('原样官方轨迹定义装配真实任务：实际请求、工具、两轮回复与独立子任务；恢复读取不发起模型', {timeout:20000},async t=>{
   let rootCalls=0, modelCalls=0;
@@ -58,7 +64,7 @@ test('原样官方轨迹定义装配真实任务：实际请求、工具、两�
     assert.ok(systemText(request).includes(chartGuidance), '根任务和独立子任务的实际模型请求都必须携带内置 ECharts 规则与原样 JSON 示例');
     assert.ok(systemText(request).includes(commandGuidance()), '根任务和独立子任务的实际模型请求都必须携带本机命令环境');
     if(request.sessionId!=='full-one') yield*text('子任务独立的真实回复');
-    else yield* rootCalls++===0 ? tool('subagent',{prompt:'产生一份独立子任务记录',description:'装配验收',run_in_background:false}) : text(rootCalls===2?'父任务第一轮回复':'父任务第二轮回复');
+    else yield* rootCalls++===0 ? tool('subagent',{prompt:'产生一份独立子任务记录',description:'装配验收'}) : text(rootCalls===2?'父任务第一轮回复':'父任务第二轮回复');
   }});
   await runtime.start();await runtime.request('prompt',{text:'第一轮产生真实请求和工具记录'});
   const result=await runtime.request('prompt',{text:'第二轮保留第一轮'}), family=await runtime.request('family');
@@ -186,6 +192,7 @@ test('原样办公插件在官方任务中写文件，上下文插件统计和�
   const { runtime, options } = await setup(t, { plugins: [plugin('dsh-office-tools'), plugin('dsh-context')],
     async *generate(request) { requests.push(request); yield* calls++ === 0
       ? tool('word_create', { path: 'official.docx', paragraphs: ['正式 DSH 环境'] }) : text('完成'); } });
+  await exemptOfficeTools(options.profileDir);
   const ready = await runtime.start();
   assert.ok(ready.schemas.some(schema => schema.name === 'word_create'));
   const result = await runtime.request('prompt', { text: '创建 Word 文件' });
@@ -205,6 +212,7 @@ test('父进程拒绝不能被插件放行，两个会话取消隔离且停止�
   let calls = 0;
   const { options, runtime } = await setup(t, { plugins: [plugin('dsh-office-tools')], approve: async () => false,
     async *generate() { yield* calls++ === 0 ? tool('word_create', { path: 'denied.docx', paragraphs: ['禁止'] }) : text('已拒绝'); } });
+  await exemptOfficeTools(options.profileDir);
   await runtime.start();
   const denied = await runtime.request('prompt', { text: '尝试写入' });
   await assert.rejects(fs.access(path.join(options.workspacePath, 'denied.docx')), { code: 'ENOENT' });
@@ -235,7 +243,7 @@ test('官方子任务运行：子会话继承所属工作目录，结果和事�
   const { runtime, options } = await setup(t, { plugins: [plugin('dsh-context')], async *generate(request) {
     seen.push(request.sessionId);
     if (request.sessionId !== 'full-one') yield* text('子任务的真实结果');
-    else yield* rootCalls++ === 0 ? tool('subagent', { prompt: '返回子任务结果', description: '检查子任务', run_in_background: false }) : text('父任务完成');
+    else yield* rootCalls++ === 0 ? tool('subagent', { prompt: '返回子任务结果', description: '检查子任务' }) : text('父任务完成');
   } });
   await runtime.start();
   const result = await runtime.request('prompt', { text: '执行一个子任务' });
@@ -594,7 +602,7 @@ test('官方后台工作流能独立持续运行，并在完成后释放生命�
 });
 
 test('关闭写入句柄后的迟到通知只接受实际保存的原记录，拒绝篡改、重复和其他根归属',async t=>{
-  const {Context}=await import('@deepseek-ai/cordis');const {default:Persistence}=await import('@deepseek-ai/dsh-session-persistence-jsonl');const {SESSION_FORMAT_VERSION}=await import('@deepseek-ai/dsh-session');
+  const {Context}=await import('@deepseek-ai/cordis');const Persistence=await import('@deepseek-ai/dsh-session-persistence-jsonl');const {SESSION_FORMAT_VERSION}=await import('@deepseek-ai/dsh-session');
   const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'dyw-dsh-retired-event-')));const ctx=new Context();
   await ctx.plugin(Persistence,{root:path.join(root,'sessions'),compression:'none'});
   t.after(async()=>{await ctx.fiber.dispose();await fs.rm(root,{recursive:true,force:true});});
@@ -663,7 +671,7 @@ test('历史图片通过真实进程读取：用户、模型与子任务图片�
 });
 
 test('关闭期间新增实际记录纳入最终日志；晚到通知等待读取完成，全部原记录只能转发一次',async t=>{
-  const {Context}=await import('@deepseek-ai/cordis');const {default:Persistence}=await import('@deepseek-ai/dsh-session-persistence-jsonl');const {SESSION_FORMAT_VERSION}=await import('@deepseek-ai/dsh-session');
+  const {Context}=await import('@deepseek-ai/cordis');const Persistence=await import('@deepseek-ai/dsh-session-persistence-jsonl');const {SESSION_FORMAT_VERSION}=await import('@deepseek-ai/dsh-session');
   const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'dyw-dsh-final-close-')));const ctx=new Context();
   await ctx.plugin(Persistence,{root:path.join(root,'sessions'),compression:'none'});
   t.after(async()=>{await ctx.fiber.dispose();await fs.rm(root,{recursive:true,force:true});});

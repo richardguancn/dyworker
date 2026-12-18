@@ -275,8 +275,45 @@ html .reference-layout:is(.platform-win32, .platform-linux).sidebar-collapsed { 
 .reference-layout .composer-project-button span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 220px; }
 .reference-layout .composer-context-item { color: var(--muted); }
 .reference-layout .composer-context-item svg { color: inherit; flex: none; }
-.reference-layout .composer-project-branch { overflow: hidden; }
-.reference-layout .composer-project-branch span { overflow: hidden; text-overflow: ellipsis; }
+.reference-layout .composer-branch-wrap {
+  position: relative;
+  display: inline-flex;
+  min-width: 0;
+  max-width: 240px;
+}
+.reference-layout .composer-project-branch {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 3px 7px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: inherit;
+  font-size: inherit;
+  cursor: pointer;
+  overflow: hidden;
+  transition: background 120ms ease, color 120ms ease;
+}
+.reference-layout .composer-project-branch:hover,
+.reference-layout .composer-project-branch.active {
+  background: var(--sidebar-hover);
+  color: var(--ink);
+}
+.reference-layout .composer-project-branch span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.reference-layout .composer-branch-chevron {
+  transition: transform 140ms ease;
+  opacity: 0.72;
+}
+.reference-layout .composer-project-branch.active .composer-branch-chevron {
+  transform: rotate(180deg);
+}
 .reference-layout .composer-pending { width: var(--chat-width); }
 /* 跟随主题配色，保留原有叠放、尺寸和圆角。 */
 .reference-layout {
@@ -387,7 +424,7 @@ html .reference-layout:is(.platform-win32, .platform-linux).sidebar-collapsed { 
 .reference-layout.platform-darwin.sidebar-collapsed .plugins-page.plugins-formats { padding-left: 24px; }
 @media (max-width: 1120px) {
   .reference-layout .composer-mode { max-width: min(150px, 100%); }
-  .reference-layout .composer-project-branch { display: none; }
+  .reference-layout .composer-branch-wrap { max-width: 150px; }
 }
 @media (max-width: 820px) {
   html .reference-layout,
@@ -403,6 +440,7 @@ html .reference-layout:is(.platform-win32, .platform-linux).sidebar-collapsed { 
   .reference-layout .composer-mode { max-width: min(110px, 100%); }
   .reference-layout .context-ring-wrap { display: none; }
   .reference-layout .composer-project-button span { max-width: 130px; }
+  .reference-layout .composer-branch-wrap { max-width: 120px; }
   .reference-layout .empty-conversation h1 { font-size: calc(24px * var(--font-ui-scale)); }
 }
 @media (prefers-reduced-motion: reduce) {

@@ -13,6 +13,7 @@ import {ClientPluginHost} from '../src/pluginRuntime/clientHost.ts';
 import {RemoteError} from '../src/pluginRuntime/vendor/dsh-session-controller/index.js';
 import {createHistoryRelay} from '../electron/host/dsh-runtime/history-relay.mts';
 import {EventEmitter} from 'node:events';
+import {createTestDshSession} from './helpers/dsh-session.mjs';
 
 const signal=()=>new AbortController().signal;
 const message=(session,text)=>session.append('user/message',createUserMessage({content:[{type:'text',text}],source:{kind:'user'}}),{surfaceOp:'append'});
@@ -29,14 +30,14 @@ test('跨任务搜索在一个原始排名中返回最多二十项，未登记�
   t.after(async()=>{await ctx.fiber.dispose();await fs.rm(dir,{recursive:true,force:true});});
   const roots=[],initialSessions=[];
   for(let i=0;i<27;i++){
-    const id=`root-${i}`,session=ctx.sessions.create(id,{meta:{cwd:dir}});
+    const id=`root-${i}`,session=createTestDshSession(ctx,id,{meta:{cwd:dir}});
     message(session,`corpusmarker ${i} ${'corpusmarker '.repeat(i%5)}`);initialSessions.push(session);roots.push({id,runtime:'dsh',workspacePath:dir});
   }
   await persistBatch(ctx,initialSessions);
   const expected=await ctx.sessionQuery.searchSessions({query:'corpusmarker',limit:20,eventFilters:[{kind:'type',values:['user/message','assistant/message']},{kind:'surface',values:['current']}]},{signal:signal()});
   const outsideSessions=[];
   for(let i=0;i<65;i++){
-    const outside=ctx.sessions.create(`outside-${i}`,{meta:{cwd:dir}});message(outside,'corpusmarker corpusmarker corpusmarker corpusmarker corpusmarker');outsideSessions.push(outside);
+    const outside=createTestDshSession(ctx,`outside-${i}`,{meta:{cwd:dir}});message(outside,'corpusmarker corpusmarker corpusmarker corpusmarker corpusmarker');outsideSessions.push(outside);
   }
   await persistBatch(ctx,outsideSessions);
   await ctx.sessionPersistence.flush();
@@ -66,7 +67,7 @@ test('真实应用两处工作区、原始子任务与冷重启可一起搜索�
   const dataDir=id=>path.join(host.dshRuntime.config.dir,createHash('sha256').update(id).digest('hex'));
   runtime=new OfficialDshSession({profileDir:host.plugins.dir,dataDir:dataDir('global-root-a'),workspacePath:workA,sessionId:'global-root-a',plugins:[],approve:async()=>true,
     async *generate(request){calls++;if(request.sessionId==='global-root-a'&&++rootCalls===1){yield {type:'block-start',index:0,blockType:'tool-call'};
-      yield {type:'block-end',index:0,block:{type:'tool-call',id:'real-child',name:'subagent',arguments:JSON.stringify({description:'真正子任务',prompt:'nestedglobalmarker child',run_in_background:false})}};
+      yield {type:'block-end',index:0,block:{type:'tool-call',id:'real-child',name:'subagent',arguments:JSON.stringify({description:'真正子任务',prompt:'nestedglobalmarker child'})}};
       yield {type:'finish',reason:{kind:'tool-calls'}};return;}
       const value=request.sessionId==='global-root-a'?'workspaceglobalmarker parent':'nestedglobalmarker child';
       yield {type:'block-start',index:0,blockType:'text'};yield {type:'block-end',index:0,block:{type:'text',text:value}};yield {type:'finish',reason:{kind:'stop'}};}});
@@ -90,13 +91,13 @@ test('真实应用两处工作区、原始子任务与冷重启可一起搜索�
 test('搜索拒绝错误父任务、重复目录、损坏存档及中途删除，异常不降成空结果',async t=>{
   const dir=await directory(),ctx=await createOfficialDshContext({dataDir:dir,workspacePath:dir});
   t.after(async()=>{await ctx.fiber.dispose();await fs.rm(dir,{recursive:true,force:true});});
-  const root=ctx.sessions.create('checked-root',{meta:{cwd:dir}});message(root,'checkedmarker');
+  const root=createTestDshSession(ctx,'checked-root',{meta:{cwd:dir}});message(root,'checkedmarker');
   root.append('subagent/catalog',{version:0,childId:'wrong-child',childCreatedAt:Date.now(),mode:'one-shot'});
-  const child=ctx.sessions.create('wrong-child',{meta:{cwd:dir,origin:'subagent',parentSession:'another-parent'}});message(child,'checkedmarker');
+  const child=createTestDshSession(ctx,'wrong-child',{meta:{cwd:dir,origin:'subagent',parentSession:'another-parent'}});message(child,'checkedmarker');
   await persist(ctx,root);await persist(ctx,child);
   const roots=[{id:root.id,runtime:'dsh',workspacePath:dir}];
   await assert.rejects(searchDshSessions({dir,query:'checkedmarker',signal:signal(),roots:async()=>roots,active:()=>({persistenceContext:ctx})}),/父任务不匹配/);
-  const clean=ctx.sessions.create('clean-root',{meta:{cwd:dir}});message(clean,'checkedmarker');await persist(ctx,clean);
+  const clean=createTestDshSession(ctx,'clean-root',{meta:{cwd:dir}});message(clean,'checkedmarker');await persist(ctx,clean);
   const cleanRows=[{id:clean.id,runtime:'dsh',workspacePath:dir}];let reads=0;
   await assert.rejects(searchDshSessions({dir,query:'checkedmarker',signal:signal(),roots:async()=>++reads===1?cleanRows:[],active:()=>({persistenceContext:ctx})}),/任务列表已变化/);
   const abort=new AbortController();reads=0;

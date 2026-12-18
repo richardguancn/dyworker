@@ -72,8 +72,9 @@ function fixture(t, platform, options = {}) {
             ui_tree_revision: state.revision,
             tree_markdown: state.text,
             elements: [
-              { element_index: 1, role: "button", label: "展开", element_token: btnToken },
-              { element_index: 2, role: "text field", label: "标签", element_token: fieldToken },
+              ...(state.text.includes("button 展开") ? [{ element_index: 1, role: "button", label: "展开", element_token: btnToken }] : []),
+              ...(state.text.includes("button 发送") ? [{ element_index: 1, role: "button", label: "发送", element_token: btnToken }] : []),
+              ...(state.text.includes("text field 标签") ? [{ element_index: 2, role: "text field", label: "标签", element_token: fieldToken }] : []),
             ],
           },
           images: [],

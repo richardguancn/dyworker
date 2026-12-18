@@ -165,6 +165,23 @@ test('知识库插件真实导入、检索、分类、停用和重启恢复', as
   try { process.env.PATH = ''; assert.equal((await route('/api/kb/import', { name: '维护.pdf', contentBase64: Buffer.from(pdf).toString('base64') })).status, 200); }
   finally { process.env.PATH = previousPath; }
   assert.equal((await route('/api/kb/search?q=Maintenance')).value.matched, 1);
+  // 中文预定义 CMap（UniGB-UTF16-H + Adobe-GB1）：无 pdftotext 回退 pdfjs-dist 时必须正确加载 cmaps 并提取中文
+  const cjkStream = 'BT /F1 12 Tf 20 100 Td <5B8951685DE168C062A5544A> Tj ET'; // "安全巡检报告" UTF-16BE
+  const cjkObjects = [
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>',
+    `<< /Length ${Buffer.byteLength(cjkStream)} >>\nstream\n${cjkStream}\nendstream`,
+    '<< /Type /Font /Subtype /Type0 /BaseFont /STSong-Light /Encoding /UniGB-UTF16-H /DescendantFonts [6 0 R] >>',
+    '<< /Type /Font /Subtype /CIDFontType0 /BaseFont /STSong-Light /CIDSystemInfo << /Registry (Adobe) /Ordering (GB1) /Supplement 4 >> /DW 1000 >>',
+  ];
+  let cjkPdf = '%PDF-1.4\n'; const cjkOffsets = [0];
+  for (const [i, obj] of cjkObjects.entries()) { cjkOffsets.push(Buffer.byteLength(cjkPdf)); cjkPdf += `${i + 1} 0 obj\n${obj}\nendobj\n`; }
+  const cjkXref = Buffer.byteLength(cjkPdf);
+  cjkPdf += `xref\n0 ${cjkOffsets.length}\n0000000000 65535 f \n${cjkOffsets.slice(1).map(n => `${String(n).padStart(10, '0')} 00000 n \n`).join('')}trailer\n<< /Size ${cjkOffsets.length} /Root 1 0 R >>\nstartxref\n${cjkXref}\n%%EOF`;
+  try { process.env.PATH = ''; assert.equal((await route('/api/kb/import', { name: '中文巡检.pdf', contentBase64: Buffer.from(cjkPdf).toString('base64') })).status, 200); }
+  finally { process.env.PATH = previousPath; }
+  assert.equal((await route('/api/kb/search?q=安全巡检报告')).value.matched, 1);
   assert.equal((await route('/api/kb/import', { name: '会议记录.txt', contentBase64: Buffer.from('项目周会讨论采购预算').toString('base64') })).status, 200);
   assert.equal((await route('/api/kb/search?q=供应商')).value.matched, 0);
   assert.equal((await route('/api/kb/search?q=采购预算')).value.matched, 1);

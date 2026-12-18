@@ -3,7 +3,7 @@ import { createOfficialDshContext } from './official-context.mts';
 import { installFileHandleBridge } from './file-handles.mts';
 import { registerPluginModules } from '../plugin-module-cache.mts';
 import { randomUUID } from 'node:crypto';
-import { validateJsonSchemaValue } from '@deepseek-ai/dsh-tools';
+import { validateJsonSchemaValue, projectToolSchema } from '@deepseek-ai/dsh-tools';
 import { isDeepStrictEqual } from 'node:util';
 import { persistenceProxy } from './persistence-proxy.mts';
 import { mountDshProfile } from './profile.mts';
@@ -205,7 +205,7 @@ process.once('message', async (input: any) => {
       ? await ctx.agents.resume({ resumeSessionId: input.sessionId, agentOptions: { provider: 'dyworker', model: input.model || 'selected' } })
       : await ctx.agents.create({ sessionId: input.sessionId, meta: { cwd: input.workspacePath },
         agentOptions: { provider: 'dyworker', model: input.model || 'selected' } });
-    send({ type: 'ready', schemas: ctx.tools.schemas(), routes: ctx.connection.list() });
+    send({ type: 'ready', schemas: ctx.tools.getAll().map((t: any) => projectToolSchema(t, true)), routes: ctx.connection.list() });
     const inputAdmission = createInputAdmission(ctx, handle.agent, () => inputOpen && !closing && !childOnly);
     const childControl = createChildControl(ctx, input.sessionId, () => inputOpen && !closing);
     let restoredParents: any[] = [];
@@ -248,11 +248,14 @@ process.once('message', async (input: any) => {
           resetMcp();
           inputLifetime = new AbortController(); inputOpen = true; childOnly = true;
           // 原子任务描述保留创建时的模型；新执行显式选择当前模型，并由官方组件记录切换说明。
-          releaseChildModel = installModelSelection(ctx, {current:{provider:'dyworker',model:input.model || 'selected'},assembled:undefined});
+          releaseChildModel = installModelSelection(ctx);
           const signal = AbortSignal.any([controller.signal, inputLifetime.signal]);
           try {
             restoredParents = await childControl.resumeParents(call.payload.prompt, signal,
               { provider: 'dyworker', model: input.model || 'selected' });
+            const selection = { provider: 'dyworker', model: input.model || 'selected' };
+            for (const parent of restoredParents) parent.agent.model.select(selection);
+            await ctx.subagents.selectModel(call.payload.prompt.childSessionId, selection, { kind: 'user' }, signal);
             result = await childControl.prompt(call.payload.prompt, signal, new Map(call.payload.files || []));
           } catch (error) {
             inputOpen = false; inputLifetime.abort(error);
@@ -275,7 +278,7 @@ process.once('message', async (input: any) => {
             parentSessionId: result.header.parentSession, childSessionId: result.header.id,
             mode: result.projections.values.subagent?.mode ?? 'unknown',
             running: ctx.agents.get(result.header.id)?.status === 'running',
-            available: inputOpen && !closing && !!ctx.agents.get(result.header.parentSession) };
+            available: inputOpen && !closing && !!ctx.agents.get(input.sessionId) };
         }
         else if (call.action === 'ptc-binding') result = await ptc.invoke(call.payload);
         else if (call.action === 'session-file-refs') {
@@ -292,7 +295,8 @@ process.once('message', async (input: any) => {
         }
         else if (call.action === 'resolve-file-receipts') {
           result = call.payload.ids.map((id: string) => {
-            const file = ctx.fileUploads.resolve(agent, id);
+            const staged = ctx.fileUploads.resolve(agent, id);
+            const file = staged?.type === 'file' ? staged.attachment : staged?.type ? undefined : staged;
             if (!file) throw new Error('文件上传凭据不存在或属于其他会话');
             return file;
           });
@@ -347,9 +351,10 @@ process.once('message', async (input: any) => {
               // 任务入口保留模型及审批生命周期，直到所属后台工作和其完成通知也收尾。
               while (true) {
                 await agent.whenIdle(); controller.signal.throwIfAborted();
+                const joined = await ctx.subagents.waitForTreeWork(agent); controller.signal.throwIfAborted();
                 const children = ctx.agents.list().filter((child: any) => child !== agent && child.status === 'running');
                 if (children.length) await Promise.all(children.map((child: any) => child.whenIdle()));
-                if (!children.length && agent.status === 'idle') break;
+                if (!joined && !children.length && agent.status === 'idle') break;
               }
               result = { events: agent.session.snapshotEvents(), projections: ctx.sessionProjections.snapshot(agent.session), status: agent.status,
                 jobs: ctx.jobs.list(agent.id) };
@@ -370,29 +375,17 @@ process.once('message', async (input: any) => {
             });
             await new Promise(resolve => setImmediate(resolve));
             await agent.whenIdle();
+            const joined = await ctx.subagents.waitForTreeWork(agent);
             const children = ctx.agents.list().filter((child: any) => child !== agent && child.status === 'running');
             if (children.length) await Promise.all(children.map((child: any) => child.whenIdle()));
-            if (!children.length && agent.status === 'idle') {
+            if (!joined && !children.length && agent.status === 'idle') {
               const remainingJobs = ctx.jobs.list(agent.id).filter((job: any) => ['running', 'stopping'].includes(job.status));
-              if (!remainingJobs.length) {
-                // An idle child may still own an Activation whose release
-                // delivers a final notice to its parent. Keep this run open
-                // until the original parent-chain release and ensuing work settle.
-                // The root remains resident for later runs. A forest-wide
-                // admission cutoff is only for parents leaving the registry.
-                for(const parent of [agent,...restoredParents.map(parent=>parent.agent)]) {
-                  const children=await ctx.subagents.listChildren(parent.id,controller.signal);
-                  await ctx.subagents.drainContinuableChildren(parent,children.map((child:any)=>child.id));
-                }
-                await agent.whenIdle();controller.signal.throwIfAborted();
-                if(agent.status==='idle'&&!ctx.agents.list().some((child:any)=>child!==agent&&child.status==='running')
-                  &&!ctx.jobs.list(agent.id).some((job:any)=>['running','stopping'].includes(job.status)))break;
-              }
+              if (!remainingJobs.length) break;
             }
           }
           // Agent idle 不代表 continuable Activation 已释放：其关闭后仍要给直接父任务交付通知。
           // 用官方父链收尾先等待这些后代释放，再关闭临时恢复的父任务；通知由官方以 inject 保存。
-          if (restoredParents.length) await ctx.subagents.drainContinuableDescendants(restoredParents.map(parent => parent.agent));
+          if (restoredParents.length) await ctx.subagents.drainDescendants(restoredParents.map(parent => parent.agent));
           for (const parent of restoredParents.reverse()) await parent.dispose();
           restoredParents = [];
           inputOpen = false;
@@ -404,7 +397,7 @@ process.once('message', async (input: any) => {
           closing = true; inputLifetime.abort(new Error('所属任务已关闭')); await sessionHistory.dispose();
           // Descendants can still append their settled notice to the root inbox.
           // Drain them while every direct parent's writer is alive, then retire parents.
-          await ctx.subagents.drainContinuableDescendants([handle.agent,...restoredParents.map(parent=>parent.agent)]);
+          await ctx.subagents.drainDescendants([handle.agent,...restoredParents.map(parent=>parent.agent)]);
           for(const parent of restoredParents.reverse()) await parent.dispose();restoredParents=[];
           await handle.dispose(); await ctx.fiber.dispose(); result = true;
         } else throw new Error(`不支持的 DSH 操作：${call.action}`);

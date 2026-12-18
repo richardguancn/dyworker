@@ -25,7 +25,7 @@ async function setup(t) {
   await fs.mkdir(path.join(profile, 'node_modules'), { recursive: true });
   const packageDir = path.dirname(require.resolve('dsh-office-tools/package.json'));
   await fs.symlink(packageDir, path.join(profile, 'node_modules/dsh-office-tools'), 'dir');
-  const added = await host.plugins.install({ spec: 'dsh-office-tools' });
+  const added = await host.plugins.install({ spec: 'dsh-office-tools', allowIncompatible: true });
   assert.equal(added.ok, true, added.error);
   return { root, host, workspacePath };
 }
@@ -1166,12 +1166,12 @@ test('冷子任务新执行使用当前禁止修改设置，拒绝异会话地�
   assert.equal(denied.ok,false);
 });
 
-test('冷目录中的多层子任务仅恢复精确父链，保持原归属和限制；无关兄弟不接收新要求',{timeout:25000},async t=>{
+test('冷目录中的多层子任务仅恢复目标子任务，不激活冷祖先与无关兄弟，保持原归属和委托策略',{timeout:25000},async t=>{
   const {host,workspacePath,root}=await setup(t);const rootId='cold-nested';await host.sessions.upsert({id:rootId,runtime:'dsh',workspacePath,messages:[]});
   // 使用真实官方委派接口建立两层目录；样例工具明确授权两层，不改变应用默认深度。
   const fixture=path.join(host.plugins.dir,'node_modules/dsh-nested-entry-fixture');await fs.mkdir(fixture);
   await fs.writeFile(path.join(fixture,'package.json'),JSON.stringify({name:'dsh-nested-entry-fixture',version:'1.0.0',type:'module',main:'index.mjs',dsh:{host:'index.mjs'}}));
-  await fs.writeFile(path.join(fixture,'index.mjs'),`export const name='dsh-nested-entry-fixture';export const inject=['tools','subagents'];export function apply(ctx){ctx.tools.register({name:'nested_delegate',description:'两层真实委派验收',parameters:{type:'object',properties:{prompt:{type:'string'}},required:['prompt']},execute:async(args,exec)=>{const receipt=await ctx.subagents.startContinuable({provider:'spawn',label:args.prompt,request:{parent:exec.agent,prompt:[{type:'text',text:args.prompt}],maxDepth:2,toolFilter:{deny:['word_create']}},signal:exec.signal});return 'started '+receipt.childId;},output:{schema:{type:'string'},render:(_args,value)=>[{type:'text',text:value}]}});}`);
+  await fs.writeFile(path.join(fixture,'index.mjs'),`export const name='dsh-nested-entry-fixture';export const inject=['tools','subagents'];export function apply(ctx){ctx.tools.register({name:'nested_delegate',description:'两层真实委派验收',parameters:{type:'object',properties:{prompt:{type:'string'}},required:['prompt']},execute:async(args,exec)=>{const receipt=await ctx.subagents.startActivation({provider:'spawn',label:args.prompt,parent:exec.agent,prompt:[{type:'text',text:args.prompt}],maxDepth:2,signal:exec.signal,delivery:'parent'});return 'started '+receipt.childId;},output:{schema:{type:'string'},render:(_args,value)=>[{type:'text',text:value}]}});}`);
   const installed=await host.plugins.install({spec:'dsh-nested-entry-fixture'});assert.equal(installed.ok,true,installed.error);
 
   const counts=new Map();const tool=(id,prompt)=>({id,type:'function',function:{name:'nested_delegate',arguments:JSON.stringify({prompt})}});
@@ -1184,17 +1184,17 @@ test('冷目录中的多层子任务仅恢复精确父链，保持原归属和�
   };
   const initial=await host.agent.run({sessionId:rootId,settings,workspacePath,prompt:'建立两层真实子任务',approvalMode:'full-access',fetchImpl:seed}).catch(error=>{throw new Error('建立目录：'+error.message);});assert.equal(initial.status,'done',JSON.stringify(initial));
   const family=await host.dshRuntime.request(rootId,'family');const parent=Object.values(family.byId).find(row=>row.displayTitle==='nested-parent-marker');const grandchild=Object.values(family.byId).find(row=>row.parentId===parent?.id);const sibling=Object.values(family.byId).find(row=>row.displayTitle==='nested-sibling-marker');assert.ok(grandchild);assert.ok(sibling);
+  const parentBefore=await host.dshRuntime.request(rootId,'child-snapshot',{childId:parent.id});
   const siblingBefore=await host.dshRuntime.request(rootId,'child-snapshot',{childId:sibling.id});await host.dshRuntime.close(rootId);
   const requests=[];let admitted;
   const result=await host.agent.run({sessionId:rootId,settings:{...settings,model:'nested-current'},workspacePath,approvalMode:'full-access',
     childPrompt:{parentSessionId:parent.id,childSessionId:grandchild.id,mode:'continuable',delivery:'queue',requestId:'nested-direct',content:[{type:'text',text:'nested-new-human-marker'}]},
-    onChildAdmitted:receipt=>admitted=receipt,fetchImpl:async(_url,init)=>{const request=JSON.parse(init.body);requests.push(request);assert.equal(request.model,'nested-current');assert.ok(!request.tools.some(tool=>tool.function.name==='word_create'),'恢复父链保留原工具限制');return reply({role:'assistant',content:request.messages.some(row=>row.role==='user'&&JSON.stringify(row.content).includes('nested-new-human-marker'))?'最内层任务完成新要求':'直接父任务收到通知'});}});
+    onChildAdmitted:receipt=>admitted=receipt,fetchImpl:async(_url,init)=>{const request=JSON.parse(init.body);requests.push(request);assert.equal(request.model,'nested-current');assert.ok(JSON.stringify(request.messages).includes('delegated subagent'),'恢复目标子任务保留委托上下文');return reply({role:'assistant',content:request.messages.some(row=>row.role==='user'&&JSON.stringify(row.content).includes('nested-new-human-marker'))?'最内层任务完成新要求':'直接父任务收到通知'});}});
   assert.equal(typeof admitted.messageId,'string');assert.equal(result.status,'done',JSON.stringify(result));
-  const restored=await host.dshRuntime.request(rootId,'child-snapshot',{childId:grandchild.id});assert.equal(restored.header.id,grandchild.id);assert.equal(restored.header.parentSession,parent.id);assert.equal(restored.control.available,false);
+  const restored=await host.dshRuntime.request(rootId,'child-snapshot',{childId:grandchild.id});assert.equal(restored.header.id,grandchild.id);assert.equal(restored.header.parentSession,parent.id);assert.equal(restored.header.delegationDepth,2);assert.equal(restored.control.available,false);
   assert.equal(restored.events.filter(event=>event.type==='user/message'&&event.data.source?.rpcId==='nested-direct').length,1);assert.match(JSON.stringify(restored.events),/最内层任务完成新要求/);
   const parentAfter=await host.dshRuntime.request(rootId,'child-snapshot',{childId:parent.id});
-  const settled=parentAfter.events.flatMap(event=>event.type==='user/message'?[event.data]:event.type==='agent/inbox/spliced'?event.data.inserted:[]).filter(message=>message.source?.kind==='subagent-settled'&&message.source.senderSessionId===grandchild.id&&JSON.stringify(message.content).includes('最内层任务完成新要求'));
-  assert.equal(new Set(settled.map(message=>message.id)).size,1,'真正的子任务收尾通知在父记录关闭前保存一次');
+  assert.deepEqual(parentAfter.events,parentBefore.events,'DSH 0.3 不激活冷中间祖先');
   assert.deepEqual((await host.dshRuntime.request(rootId,'child-snapshot',{childId:sibling.id})).events,siblingBefore.events);
   assert.ok(requests.some(request=>request.messages.some(row=>row.role==='user'&&JSON.stringify(row.content).includes('nested-new-human-marker'))));
 });

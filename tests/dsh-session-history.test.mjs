@@ -14,6 +14,7 @@ import {createHistoryRelay} from '../electron/host/dsh-runtime/history-relay.mts
 import {OfficialDshSession} from '../electron/host/dsh-runtime/full-session.mts';
 import {createSessionHistoryFace,createSessionHistoryClient} from '../src/pluginRuntime/sessionHistory.ts';
 import {ClientPluginHost} from '../src/pluginRuntime/clientHost.ts';
+import {createTestDshSession} from './helpers/dsh-session.mjs';
 
 const address = {kind:'session',sessionId:'history-root'};
 const signal = () => new AbortController().signal;
@@ -26,7 +27,7 @@ async function fixture(t) {
   const dir=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'dyw-history-')));
   const ctx=await createOfficialDshContext({dataDir:dir,workspacePath:dir});
   const history=createSessionHistory(ctx,address.sessionId,dir);
-  const root=ctx.sessions.create(address.sessionId,{meta:{cwd:dir}});
+  const root=createTestDshSession(ctx,address.sessionId,{meta:{cwd:dir}});
   t.after(async()=>{await history.dispose();await ctx.fiber.dispose();await fs.rm(dir,{recursive:true,force:true});});
   const request=(action,payload,abort=signal())=>history.request(action,payload,abort);
   const operation=async input=>{
@@ -177,7 +178,7 @@ test('真实子任务通过确切父地址读取，模式及跨根地址拒绝�
   const options={profileDir,dataDir:path.join(dir,'owned'),workspacePath:dir,sessionId:address.sessionId,plugins:[],approve:async()=>true,
     async *generate(request){calls++;
       if(request.sessionId===address.sessionId && rootCalls++===0) {
-        const args=JSON.stringify({prompt:'子任务自己的记录',description:'历史归属检查',run_in_background:false});
+        const args=JSON.stringify({prompt:'子任务自己的记录',description:'历史归属检查'});
         yield {type:'block-start',index:0,blockType:'tool-call'};yield {type:'tool-call-delta',index:0,id:'history-child-call',name:'subagent',argumentsDelta:args};
         yield {type:'block-end',index:0,block:{type:'tool-call',id:'history-child-call',name:'subagent',arguments:args}};yield {type:'finish',reason:{kind:'tool-calls'}};
       } else {
@@ -222,7 +223,7 @@ test('原始状态控制器和管理器直接推送投影变化；早期、重�
   const {ctx,root,operation,request}=await fixture(t),calls=[];
   ctx.sessionProjections.register({key:'control-test',stateSchema:z.number(),stateVersion:1,init:()=>0,
     apply:(value,event)=>event.type==='test/control'?event.data.value:value,wire:{viewSchema:z.number(),view:value=>value}});
-  const foreign=ctx.sessions.create('foreign-history',{meta:{cwd:root.header.cwd}});
+  const foreign=createTestDshSession(ctx,'foreign-history',{meta:{cwd:root.header.cwd}});
   foreign.append('test/control',{value:999});
   const opened=await request('history-control-open',{address});
   assert.equal(opened.frame.frame.type,'baseline');assert.deepEqual(Object.keys(opened.frame.frame.value.projections),[address.sessionId]);
@@ -293,8 +294,8 @@ test('根页面自动发现实际多层子任务并跟随运行状态；目录�
   await fs.writeFile(entry,`export const name='dsh-control-family-fixture';export const inject=['tools','subagents'];
     export function apply(ctx){ctx.tools.register({name:'control_delegate',description:'两层真实委派检查',
       parameters:{type:'object',properties:{},additionalProperties:false},
-      execute:async(_,exec)=>{const receipt=await ctx.subagents.startContinuable({provider:'spawn',label:'实际多层状态检查',
-        request:{parent:exec.agent,prompt:[{type:'text',text:'实际多层状态检查'}],maxDepth:2},signal:exec.signal});return receipt.childId;},
+      execute:async(_,exec)=>{const receipt=await ctx.subagents.startActivation({provider:'spawn',label:'实际多层状态检查',
+        parent:exec.agent,prompt:[{type:'text',text:'实际多层状态检查'}],maxDepth:2,signal:exec.signal,delivery:'parent'});return receipt.childId;},
       output:{schema:{type:'string'},render:(_,value)=>[{type:'text',text:value}]}});}`);
   let childId,grandchildId,finish,ready;
   const gate=new Promise(resolve=>{finish=resolve;}),started=new Promise(resolve=>{ready=resolve;});
@@ -427,7 +428,7 @@ test('真实父子页面共用一个根客户端，公开子引用保持原地�
   const runtime=new OfficialDshSession({profileDir,dataDir:path.join(dir,'owned'),workspacePath:dir,sessionId:address.sessionId,plugins:[],approve:async()=>true,
     async *generate(request){
       if(request.sessionId===address.sessionId&&rootCalls++===0){
-        const args=JSON.stringify({prompt:'真实子引用',description:'父子独立页面检查',run_in_background:false});
+        const args=JSON.stringify({prompt:'真实子引用',description:'父子独立页面检查'});
         yield {type:'block-start',index:0,blockType:'tool-call'};
         yield {type:'tool-call-delta',index:0,id:'retained-child',name:'subagent',argumentsDelta:args};
         yield {type:'block-end',index:0,block:{type:'tool-call',id:'retained-child',name:'subagent',arguments:args}};

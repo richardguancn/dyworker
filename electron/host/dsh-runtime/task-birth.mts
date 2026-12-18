@@ -1,6 +1,7 @@
 import {Context} from '@deepseek-ai/cordis';
-import Sessions from '@deepseek-ai/dsh-session';
-import Persistence from '@deepseek-ai/dsh-session-persistence-jsonl';
+import Sessions from '@deepseek-ai/dsh-session-store';
+import { buildSessionHeader } from '@deepseek-ai/dsh-session';
+import * as Persistence from '@deepseek-ai/dsh-session-persistence-jsonl';
 import Attachments, {commitPreparedImageFile} from '@deepseek-ai/dsh-attachment-local';
 import {RemoteError} from '@deepseek-ai/dsh-typert-protocol';
 import {randomUUID,createHash} from 'node:crypto';
@@ -59,9 +60,9 @@ export async function birthDshTask(options:{
   try{
     await ctx.plugin(Sessions);await ctx.plugin(Persistence,{root:path.join(staging,'sessions'),compression:'none'});
     await ctx.plugin(Attachments,{dshHome:path.join(staging,'attachment-home')});
-    const blank=ctx.sessions.create(id,{meta:{cwd}});
-    const header=fork?{...blank.header,parentSession:fork.header.id,isSeeded:true,
-      ...(fork.header.agentPreset?{agentPreset:fork.header.agentPreset}:{})}:blank.header;
+    const baseHeader=buildSessionHeader(id,{cwd});
+    const header=fork?{...baseHeader,parentSession:fork.header.id,isSeeded:true,
+      ...(fork.header.agentPreset?{agentPreset:fork.header.agentPreset}:{})}:baseHeader;
     const seed=fork?.seed??[];
     if(fork){
       const references=new Map<string,any>();

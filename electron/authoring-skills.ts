@@ -5,7 +5,7 @@ export type AuthoringKind = 'skill' | 'plugin';
 export const pluginStarterManifest = {
   name: 'dyworker-text-helper', version: '0.1.0', type: 'module', main: 'index.js',
   description: '整理文本中的多余空白',
-  peerDependencies: { '@deepseek-ai/dsh-tools': '0.2.1-alpha.1' },
+  peerDependencies: { '@deepseek-ai/dsh-tools': '0.3.0-rc.3' },
 };
 export const pluginStarterSource = `import { defineTool } from '@deepseek-ai/dsh-tools';
 export const name = 'dyworker-text-helper';

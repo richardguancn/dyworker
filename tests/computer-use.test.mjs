@@ -134,6 +134,7 @@ function harness(platform = 'linux', { allowSharedInput = false, isScreenLocked 
     tool('js'),
   ];
   const calls = [];
+  let lastObservedRevision;
   const fixture = {
     apps: [{ name: '文本编辑', bundle_id: 'com.example.editor', pid, running: true, active: false }],
     windows: [{ pid, window_id: windowId, app_name: '文本编辑', title: '便笺', is_on_screen: true }],
@@ -168,6 +169,7 @@ function harness(platform = 'linux', { allowSharedInput = false, isScreenLocked 
             if (args.pid !== fixture.apps[0]?.pid) {
               return { isError: true, text: `未找到 pid=${args.pid} 的窗口`, images: [] };
             }
+            lastObservedRevision = fixture.revision;
             const sc = {
               pid: args.pid,
               window_id: args.window_id,
@@ -188,7 +190,8 @@ function harness(platform = 'linux', { allowSharedInput = false, isScreenLocked 
             return fixture.verifyResult ?? { text: '状态验证通过', verification: { matched: true }, images: [] };
           }
           if (fixture.handleAction) return fixture.handleAction(name, args);
-          if (args.ui_tree_revision !== undefined && args.ui_tree_revision !== fixture.revision) {
+          if ((args.ui_tree_revision !== undefined && args.ui_tree_revision !== fixture.revision)
+            || (lastObservedRevision !== undefined && lastObservedRevision !== fixture.revision)) {
             return { isError: true, errorCode: 'stale_revision', text: 'stale_revision', images: [] };
           }
           return fixture.actionResult ?? { text: 'ok', images: [] };
@@ -223,7 +226,7 @@ test('工具白名单精选：过滤危险原语（launch_app/bring_to_front/js�
   const clickArgs = calls.find(c => c.name === 'click').args;
   assert.equal(clickArgs.delivery_mode, 'background');
   assert.equal(clickArgs.scope, 'window');
-  assert.equal(clickArgs.ui_tree_revision, 1);
+  assert.equal(clickArgs.ui_tree_revision, undefined);
 
   // 同一 observation_id 不能重放
   const replay = await call('click', { pid, window_id: windowId, observation_id: idOf(obs), element_token: 's00000001:0' });
@@ -473,8 +476,11 @@ test('background_unavailable 友好错误映射与保存面板复核只读文字
   assert.deepEqual(review.images, []);
   assert.equal(calls.at(-1).args.include_screenshot, false);
 
-  // review 后窗口 revision 变化 -> review preflightFailed
+  // review 后目标控件消失 -> review preflightFailed
   fixture.revision = 2;
+  fixture.elements = [
+    { element_index: 0, depth: 0, role: 'button', label: '关闭', element_token: 's00000002:0' },
+  ];
   const changedReview = await readReviewObservation({
     name: prefix + 'set_value',
     args,
@@ -487,7 +493,7 @@ test('background_unavailable 友好错误映射与保存面板复核只读文字
   // 底层不支持后台 -> 返回提示文本并不动鼠键
   const obs2 = await call('get_window_state', { pid, window_id: windowId, include_screenshot: false });
   fixture.handleAction = () => ({ isError: true, errorCode: 'background_unavailable', text: 'CGEventPostToPid rejected' });
-  const bgErr = await call('click', { pid, window_id: windowId, observation_id: idOf(obs2), element_token: 's00000001:0' });
+  const bgErr = await call('click', { pid, window_id: windowId, observation_id: idOf(obs2), element_token: 's00000002:0' });
   assert.equal(bgErr.ok, false);
   assert.match(bgErr.result, /不支持后台无感操作.*未移动系统鼠标/);
 });

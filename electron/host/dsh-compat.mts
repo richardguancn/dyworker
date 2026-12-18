@@ -179,7 +179,7 @@ export async function analyzePlugin(profileManifest, spec, manifest, pkgDir,
 
   const versionIssue = isDshPackage(manifest) ? evaluatePluginCompatibility(manifest, versionExemptions, DSH_VERSION) : undefined;
   const versionError = versionIssue && !versionIssue.exempted
-    ? `插件要求的 DSH 版本与当前 ${DSH_VERSION} 不一致：${Object.entries(versionIssue.peers).map(([name, range]) => `${name} ${range}`).join('、')}`
+    ? `插件要求的 DSH 版本与当前 ${DSH_VERSION} 不一致：${Object.entries(versionIssue.requirements).map(([name, range]) => `${name} ${range}`).join('、')}`
     : null;
 
   // 与官方预检一致：版本不匹配时，不先执行插件主入口。

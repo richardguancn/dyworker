@@ -24,21 +24,27 @@ const control = /\u001b\][\s\S]*?(?:\u0007|\u001b\\)|\u001b\[[\d;?]*[\dA-PR-TZcf
 const output = (manager, owner, id) => manager.read(owner, { id }).chunks.map(chunk => chunk.data).join('').replace(control, '');
 
 let shellHome;
-let prevHome;
-let prevZdotdir;
+const savedEnv = {};
+const isolatedEnvKeys = ['HOME', 'ZDOTDIR', 'TERM_PROGRAM', 'TERM_SESSION_ID', 'SHELL_SESSIONS_DISABLE'];
 before(async () => {
-  prevHome = process.env.HOME;
-  prevZdotdir = process.env.ZDOTDIR;
+  for (const key of isolatedEnvKeys) savedEnv[key] = process.env[key];
   shellHome = await fs.mkdtemp(path.join(os.tmpdir(), 'dyworker-shell-home-'));
+  // 写入最小配置文件：避免 Linux 上空 ZDOTDIR 触发 zsh-newuser-install 向导，
+  // 并禁用历史文件与 macOS Terminal 会话保存，防止多终端退出争抢锁或写盘竞态。
+  await fs.writeFile(path.join(shellHome, '.zshenv'), 'SHELL_SESSIONS_DISABLE=1\n');
+  await fs.writeFile(path.join(shellHome, '.zshrc'), 'unset HISTFILE\n');
   process.env.HOME = shellHome;
   process.env.ZDOTDIR = shellHome;
+  process.env.SHELL_SESSIONS_DISABLE = '1';
+  delete process.env.TERM_PROGRAM;
+  delete process.env.TERM_SESSION_ID;
 });
 after(async () => {
-  if (prevHome === undefined) delete process.env.HOME;
-  else process.env.HOME = prevHome;
-  if (prevZdotdir === undefined) delete process.env.ZDOTDIR;
-  else process.env.ZDOTDIR = prevZdotdir;
-  if (shellHome) await fs.rm(shellHome, { recursive: true, force: true });
+  for (const key of isolatedEnvKeys) {
+    if (savedEnv[key] === undefined) delete process.env[key];
+    else process.env[key] = savedEnv[key];
+  }
+  if (shellHome) await fs.rm(shellHome, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
 });
 
 test('真实终端：工作目录、TTY、输入、尺寸、中断、独立标签和退出', { skip: process.platform === 'win32' }, async t => {
@@ -99,10 +105,15 @@ for (const shell of ['/bin/sh', '/bin/bash', '/bin/zsh']) {
   test(`关闭 ${shell} 终端时结束独立后台任务，其他标签继续运行`, { skip: process.platform === 'win32' }, async t => {
     try { await fs.access(shell); } catch { t.skip('系统未安装此 shell'); return; }
     const manager = createTerminalManager({ spawn: (_shell, args, options) => pty.spawn(shell, args, options) });
-    t.after(() => manager.dispose());
+    let secondPid;
+    t.after(async () => {
+      manager.dispose();
+      if (secondPid) await until(() => !alive(secondPid), '清理时应结束剩余标签页 shell').catch(() => {});
+    });
     const owner = sender();
     const first = await manager.create(owner, {});
     const second = await manager.create(owner, {});
+    secondPid = second.pid;
     manager.write(owner, { id: first.id, data: "/bin/sh -c 'sleep 60 & printf \"\\nGRANDCHILD_PID=%s\\n\" \"$!\"; wait' & printf '\\nCHILD_PID=%s\\n' $!\r" });
     await until(() => {
       const text = output(manager, owner, first.id);

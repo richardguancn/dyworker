@@ -1,14 +1,17 @@
 // 第二层运行环境使用官方任务驱动和会话持久化；数据属于 DSH，不覆盖 DYWorker 历史。
 import { Context } from '@deepseek-ai/cordis';
 import Llm from '@deepseek-ai/dsh-llm';
-import Sessions from '@deepseek-ai/dsh-session';
+import Sessions from '@deepseek-ai/dsh-session-store';
 import Projections from '@deepseek-ai/dsh-session-projection';
 import Prompt from '@deepseek-ai/dsh-system-prompt';
-import Tools from '@deepseek-ai/dsh-tools';
+import Tools, { projectToolSchema } from '@deepseek-ai/dsh-tools';
+import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native';
 import Agents from '@deepseek-ai/dsh-agent';
 import AgentLoop from '@deepseek-ai/dsh-agent-loop';
-import Persistence from '@deepseek-ai/dsh-session-persistence-jsonl';
+import * as Persistence from '@deepseek-ai/dsh-session-persistence-jsonl';
+import SessionDataPersisted from '@deepseek-ai/dsh-session-data-persisted';
 import Query from '@deepseek-ai/dsh-session-query-sqlite';
+import WorkingDirectory from '@deepseek-ai/dsh-working-directory';
 import Storage from '@deepseek-ai/dsh-storage';
 import * as JsonStorage from '@deepseek-ai/dsh-storage-json';
 import * as StorageDomain from '@deepseek-ai/dsh-storage-domain';
@@ -44,12 +47,24 @@ export async function createOfficialDshContext({ dataDir, workspacePath, persist
     await ctx.plugin(Projections);
     await ctx.plugin(SessionTitle, {fallbackMaxWords:5,fallbackMaxBytes:40,maxTitleBytes:80});
     await ctx.plugin(Prompt, { includeHarnessIdentity: false });
-    await ctx.plugin(Tools, { mode: 'native' });
+    await ctx.plugin(Tools);
+    await ctx.plugin(NativeToolRegistry);
     await ctx.plugin(Agents);
     await ctx.plugin(attachments || LocalAttachments, { dshHome: path.join(dataDir, 'attachment-home') });
     await ctx.plugin(FileSystem, { cwd: workspacePath, diffBasisMaxBytes: 10 * 1024 * 1024 });
+    await ctx.plugin(WorkingDirectory);
     if (persistence) await ctx.plugin(persistence);
     else await ctx.plugin(Persistence, { root: path.join(dataDir, 'sessions'), compression: 'none' });
+    await ctx.plugin(SessionDataPersisted);
+    if (ctx.sessionProjections && !(ctx.sessionProjections as any).cachedSnapshot) {
+      (ctx.sessionProjections as any).cachedSnapshot = (session: any, keys?: any) => {
+        if ((ctx as any).agents?.get?.(session?.id)?.session !== session) {
+          const cached = ctx.sessionProjections.getProjectionsFromCache?.(session?.header, keys);
+          if (cached !== undefined && Object.keys(cached.values || {}).length > 0) return cached;
+        }
+        return ctx.sessionProjections.snapshot(session, keys);
+      };
+    }
     await ctx.plugin(Query, { path: ':memory:', openAt: 'first-search' });
     await ctx.plugin(Storage);
     await ctx.plugin(JsonStorage, { root: path.join(dataDir, 'storages') });
@@ -63,8 +78,8 @@ export async function createOfficialDshContext({ dataDir, workspacePath, persist
     await ctx.plugin(Subagents);
     await ctx.plugin(SpawnSubagent);
     await ctx.plugin(ForkSubagent);
-    await ctx.plugin(SubagentTool, { provider: 'spawn', toolName: 'subagent', backgroundMode: 'continuable' });
-    await ctx.plugin(SubagentTool, { provider: 'fork', toolName: 'subagent_fork', backgroundMode: 'one-shot' });
+    await ctx.plugin(SubagentTool, { provider: 'spawn', toolName: 'subagent' });
+    await ctx.plugin(SubagentTool, { provider: 'fork', toolName: 'subagent_fork' });
     await ctx.plugin(SubagentControl);
     await ctx.plugin(UserQuestions);
     await ctx.plugin(AskUser, { mode: 'legacy' });
@@ -72,7 +87,7 @@ export async function createOfficialDshContext({ dataDir, workspacePath, persist
     await ctx.plugin(Jobs);
     await ctx.plugin(JobTools, { completionDelivery: 'wakeup', maxConsecutiveWakes: 8 });
     if (ptc) {
-      await ctx.plugin(ptc.plugin, { timeoutMs: 120_000, maxTimeoutMs: 600_000, graceMs: 1000 });
+      await ctx.plugin(ptc.plugin, { executionMode: 'per-call', timeoutMs: 120_000, maxTimeoutMs: 600_000, graceMs: 1000 });
       await ctx.plugin(Workflow, { provider: 'spawn', maxConcurrentAgents: 4 });
       await ctx.plugin(WorkflowTool, { enableRunInBackground: true });
       ptc.wrap((ctx.tools as any).get('workflow'));
@@ -81,6 +96,10 @@ export async function createOfficialDshContext({ dataDir, workspacePath, persist
     await ctx.plugin(Commands);
     await ctx.plugin(FileUploads);
     await ctx.fiber.await();
+    if (ctx.tools && typeof (ctx.tools as any).schemas !== 'function') {
+      (ctx.tools as any).schemas = (agent?: any) =>
+        (ctx.tools as any).getAll(agent).map((tool: any) => projectToolSchema(tool, true));
+    }
     return ctx;
   } catch (error) { await ctx.fiber.dispose(); throw error; }
 }

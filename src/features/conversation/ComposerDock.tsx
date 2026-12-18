@@ -3,7 +3,7 @@
 // 输入框与镜像层、工具栏、模型/审批菜单、语音与发送按钮、回到底部按钮）。
 // 状态与回调由 App 经 ConversationPane 传入。
 import { useEffect, useRef, useState } from "react";
-import { ArrowDown, ArrowUp, AtSign, Blocks, Check, ChevronDown, CornerDownRight, ListEnd, FileCode2, FileText, Folder, FolderOpen, GitBranch, LoaderCircle, MessageSquare, Mic, Moon, MoreHorizontal, Paperclip, Pencil, Plus, Settings, Slash, Square, Trash2, X } from "lucide-react";
+import { ArrowDown, ArrowUp, AtSign, Blocks, Check, ChevronDown, CornerDownRight, ListEnd, FileCode2, FileText, Folder, FolderOpen, GitBranch, LoaderCircle, MessageSquare, Mic, Moon, MoreHorizontal, Paperclip, Pencil, Plus, Search, Settings, Slash, Square, Trash2, X } from "lucide-react";
 import { ContextRing } from "../usage/UsagePanels";
 import { t, useLocale } from "../../i18n";
 import { composerApprovalModes, getApprovalModeDetails } from "../plans/PlansPanel";
@@ -21,6 +21,7 @@ import { clientHost } from "../../pluginRuntime/clientHostSingleton.ts";
 import { reasoningModelKey } from "../../../electron/model-reasoning.ts";
 import { findContextLimitOverride, parseModelContextOverride } from "../../../electron/model-context.ts";
 import { saveComposerReasoning } from "../../state/settingsActions";
+import { createBranch, refreshGitInfo, switchBranch } from "../../state/gitActions";
 import { useSessionStore } from "../../state/sessionStore";
 import type { ConversationPaneProps } from "./ConversationPane";
 
@@ -113,6 +114,41 @@ export function ComposerDock(props: ComposerDockProps) {
   });
   const [creationEntering, setCreationEntering] = useState(false);
   const [creationEnterSeq, setCreationEnterSeq] = useState(0);
+  const gitInfo = useSessionStore((state) => state.gitInfo);
+  const gitBusy = useSessionStore((state) => state.gitBusy);
+  const [composerBranchMenuOpen, setComposerBranchMenuOpen] = useState(false);
+  const [composerBranchQuery, setComposerBranchQuery] = useState("");
+  const [composerCreatingBranch, setComposerCreatingBranch] = useState(false);
+  const [composerNewBranchName, setComposerNewBranchName] = useState("");
+  const composerBranchWrapRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    setComposerBranchMenuOpen(false);
+    setComposerCreatingBranch(false);
+    setComposerNewBranchName("");
+  }, [composerWorkspacePath]);
+
+  useEffect(() => {
+    if (!composerBranchMenuOpen) return;
+    const onPointerDown = (event: PointerEvent) => {
+      if (event.target instanceof Element && composerBranchWrapRef.current?.contains(event.target)) return;
+      setComposerBranchMenuOpen(false);
+    };
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key === "Escape") setComposerBranchMenuOpen(false);
+    };
+    document.addEventListener("pointerdown", onPointerDown, true);
+    document.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown, true);
+      document.removeEventListener("keydown", onKeyDown, true);
+    };
+  }, [composerBranchMenuOpen]);
+
+  const currentBranch = gitInfo?.isRepo ? gitInfo.current : workspaceContext?.branch || "";
+  const filteredComposerBranches = (gitInfo?.branches || []).filter(
+    (name) => !composerBranchQuery.trim() || name.toLowerCase().includes(composerBranchQuery.trim().toLowerCase()),
+  );
 
   useEffect(() => {
     const currentId = activeSession?.id || activeId || "";
@@ -258,7 +294,114 @@ export function ComposerDock(props: ComposerDockProps) {
               {composerWorkspacePath && <button type="button" className="icon-button subtle tiny" onClick={clearWorkspace}
                 aria-label="移除当前工作目录" title="不在项目中工作"><X size={13} /></button>}
             </div>
-            {workspaceContext?.branch && <span className="composer-context-item composer-project-branch"><GitBranch size={15} /><span>{workspaceContext.branch}</span></span>}
+            {currentBranch && (
+              <div className="composer-branch-wrap" ref={composerBranchWrapRef} data-menu-root>
+                <button
+                  type="button"
+                  className={`composer-context-item composer-project-branch ${composerBranchMenuOpen ? "active" : ""}`.trim()}
+                  aria-haspopup="menu"
+                  aria-expanded={composerBranchMenuOpen}
+                  title={`切换分支（当前：${currentBranch}）`}
+                  onClick={() => {
+                    setComposerBranchMenuOpen((open) => {
+                      const next = !open;
+                      if (next) {
+                        setComposerBranchQuery("");
+                        setComposerCreatingBranch(false);
+                        setComposerNewBranchName("");
+                        void refreshGitInfo();
+                      }
+                      return next;
+                    });
+                  }}
+                >
+                  <GitBranch size={14} />
+                  <span>{currentBranch}</span>
+                  <ChevronDown size={13} className="composer-branch-chevron" />
+                </button>
+                {composerBranchMenuOpen && (
+                  <div className="branch-menu composer-branch-menu" role="menu" aria-label="选择分支">
+                    <div className="branch-search">
+                      <Search size={14} />
+                      <input
+                        autoFocus
+                        aria-label="搜索分支"
+                        placeholder={`搜索 ${workspaceContext?.name || displayWorkspace(composerWorkspacePath)} 分支`}
+                        value={composerBranchQuery}
+                        onChange={(event) => setComposerBranchQuery(event.target.value)}
+                      />
+                    </div>
+                    <div className="branch-list">
+                      {!gitInfo ? (
+                        <div className="branch-empty">正在读取分支…</div>
+                      ) : filteredComposerBranches.length ? (
+                        filteredComposerBranches.map((name) => (
+                          <button
+                            type="button"
+                            className={`branch-item ${name === gitInfo.current ? "current" : ""}`}
+                            role="menuitemradio"
+                            aria-checked={name === gitInfo.current}
+                            key={name}
+                            disabled={gitBusy === "switch"}
+                            onClick={() => void switchBranch(name, () => setComposerBranchMenuOpen(false))}
+                          >
+                            <GitBranch size={14} />
+                            <span className="branch-item-name">{name}</span>
+                            {name === gitInfo.current && gitInfo.uncommitted > 0 && (
+                              <span className="branch-item-meta">未提交：{gitInfo.uncommitted} 个文件</span>
+                            )}
+                            {name === gitInfo.current && <Check size={15} />}
+                          </button>
+                        ))
+                      ) : (
+                        <div className="branch-empty">没有匹配的分支</div>
+                      )}
+                    </div>
+                    {composerCreatingBranch ? (
+                      <div className="branch-create">
+                        <input
+                          autoFocus
+                          aria-label="新分支名称"
+                          placeholder="新分支名称，Enter 确认"
+                          value={composerNewBranchName}
+                          onChange={(event) => setComposerNewBranchName(event.target.value)}
+                          onKeyDown={(event) => {
+                            if (event.key === "Enter") {
+                              void createBranch(composerNewBranchName, () => {
+                                setComposerNewBranchName("");
+                                setComposerCreatingBranch(false);
+                                setComposerBranchMenuOpen(false);
+                              });
+                            }
+                            if (event.key === "Escape") {
+                              event.stopPropagation();
+                              setComposerCreatingBranch(false);
+                              setComposerNewBranchName("");
+                            }
+                          }}
+                        />
+                        <button
+                          type="button"
+                          disabled={!composerNewBranchName.trim() || gitBusy === "switch"}
+                          onClick={() => void createBranch(composerNewBranchName, () => {
+                            setComposerNewBranchName("");
+                            setComposerCreatingBranch(false);
+                            setComposerBranchMenuOpen(false);
+                          })}
+                        >
+                          创建
+                        </button>
+                      </div>
+                    ) : (
+                      <button type="button" className="branch-create-toggle" role="menuitem" onClick={() => setComposerCreatingBranch(true)}>
+                        <Plus size={14} />
+                        <span>创建并检出新分支…</span>
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
           </div>}
           <PlanProgress running={activeTaskRunning} message={activeSession?.messages[streamingAssistantIndex]}
             goal={activeSession?.goal && activeSession.goalState?.status !== 'complete' ? <GoalBanner key={`${activeSession.id}:${activeSession.goalState?.id || 'legacy'}`}

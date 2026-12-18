@@ -35,7 +35,7 @@ test('实际官方文件服务生成会话凭据，可读取真实存储；外�
  const dir=await temp(t);const ctx=await createOfficialDshContext({dataDir:dir,workspacePath:dir});t.after(()=>ctx.fiber.dispose());
  const a=await ctx.agents.create({sessionId:'upload-a',agentOptions:{provider:'test',model:'test'}}), b=await ctx.agents.create({sessionId:'upload-b',agentOptions:{provider:'test',model:'test'}});
  const value=await ctx.fileUploads.uploadStream({sessionId:a.agent.id,name:'actual.txt',data:(async function*(){yield Buffer.from('真实上传文件');yield Buffer.from('第二段实际字节');})()});
- assert.match(value.receiptId,/^[a-f0-9-]{36}$/);assert.deepEqual(ctx.fileUploads.resolve(a.agent,value.receiptId),value.file);assert.equal(ctx.fileUploads.resolve(b.agent,value.receiptId),undefined);
+ assert.match(value.receiptId,/^[a-f0-9-]{36}$/);assert.deepEqual(ctx.fileUploads.resolve(a.agent,value.receiptId),{type:'file',attachment:value.file});assert.equal(ctx.fileUploads.resolve(b.agent,value.receiptId),undefined);
  let content='';for await(const chunk of ctx.attachments.readFileStream(value.file))content+=Buffer.from(chunk).toString();assert.equal(content,'真实上传文件第二段实际字节');
  assert.throws(()=>ctx.fileUploads.bindPrompt(b.agent,[value.receiptId],'foreign'),/not uploaded/);
  const rollback=ctx.fileUploads.bindPrompt(a.agent,[value.receiptId],'failed');rollback[Symbol.dispose]();ctx.fileUploads.retirePrompt(a.agent,'failed');assert.ok(ctx.fileUploads.resolve(a.agent,value.receiptId));

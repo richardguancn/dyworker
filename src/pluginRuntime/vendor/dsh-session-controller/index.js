@@ -54,7 +54,799 @@ function SessionLogOffset(value) {
 
 // node_modules/@deepseek-ai/dsh-typert-protocol/lib/index.js
 import { Context, Service } from "@deepseek-ai/cordis";
-var RemoteError = class extends Error {
+
+// node_modules/@deepseek-ai/dsh-error/lib/index.js
+var HarnessError = class extends Error {
+  /** Stable machine-routable failure class (e.g. `RATE_LIMIT`); route on this, never by parsing `message`. */
+  code;
+  constructor(message, code, options) {
+    super(message, options);
+    this.code = code;
+    this.name = new.target.name;
+  }
+};
+
+// node_modules/@deepseek-ai/dsh-util-values/lib/index.js
+var SIMPLE_ESCAPES = {
+  '"': '"',
+  "\\": "\\",
+  "/": "/",
+  b: "\b",
+  f: "\f",
+  n: "\n",
+  r: "\r",
+  t: "	"
+};
+var CONTENT_ESCAPE = /[\\\u0000-\u001f]/u;
+function isWhitespace(c) {
+  return c === " " || c === "\n" || c === "\r" || c === "	";
+}
+function isHex(c) {
+  return c >= "0" && c <= "9" || c >= "a" && c <= "f" || c >= "A" && c <= "F";
+}
+var PartialArguments = class PartialArguments2 {
+  /** The view of a call with no arguments available. */
+  static EMPTY = PartialArguments2.fromObject({});
+  /**
+  * View finished argument text without scanning it until a reader asks.
+  * @param text - the complete argument JSON text.
+  * @returns a sealed view.
+  */
+  static fromText(text) {
+    const view = new PartialArguments2();
+    view.append(text);
+    view.sealed = true;
+    return view;
+  }
+  /**
+  * View an already parsed argument payload, such as a PTC dispatch object.
+  * @param value - the parsed argument value.
+  * @returns a sealed view; a non-object payload has no fields.
+  */
+  static fromObject(value) {
+    const view = new PartialArguments2();
+    view.object = typeof value === "object" && value !== null && !Array.isArray(value) ? value : {};
+    view.sealed = true;
+    return view;
+  }
+  /**
+  * The source: text so far or a parsed object, plus whether it can still grow.
+  * These are the only enumerable fields, so two views over the same source
+  * compare equal structurally however far each has been read.
+  */
+  chunks = [];
+  object;
+  sealed = false;
+  #ends = [];
+  #size = 0;
+  #consumed = 0;
+  #mode = "root";
+  #escape = false;
+  #keyStart = 0;
+  #keyEscaped = false;
+  #key = "";
+  #current = null;
+  #nestedEnds = [];
+  #nestedInString = false;
+  #invalidAt;
+  #invalidValue = false;
+  #entries = /* @__PURE__ */ new Map();
+  #order = [];
+  #reads = /* @__PURE__ */ new Map();
+  /** Whether this view rejects further appends; does not scan text or register reads. */
+  get isSealed() {
+    return this.sealed;
+  }
+  /** Whether indexing or a content read found invalid JSON; unread value contents are not validated. */
+  get invalid() {
+    this.scan();
+    return this.#mode === "invalid" || this.#invalidValue;
+  }
+  /**
+  * Retain streamed argument text without scanning or comparing observed answers.
+  * @param fragment - the text following every fragment appended before.
+  */
+  append(fragment) {
+    if (this.sealed) throw new Error("PartialArguments: cannot append to a sealed view");
+    if (fragment.length === 0) return;
+    this.chunks.push(fragment);
+    this.#size += fragment.length;
+    this.#ends.push(this.#size);
+  }
+  /**
+  * Reconcile a streamed prefix with authoritative complete text without joining the fragments.
+  * @param text - the final argument text, which replaces missing or conflicting deltas.
+  * @returns this view sealed with its caches retained when every character matches; otherwise a new sealed view.
+  */
+  settle(text) {
+    if (this.object !== void 0 || text.length !== this.#size) return PartialArguments2.fromText(text);
+    let offset = 0;
+    for (const chunk of this.chunks) {
+      if (!text.startsWith(chunk, offset)) return PartialArguments2.fromText(text);
+      offset += chunk.length;
+    }
+    this.chunks = text.length === 0 ? [] : [text];
+    this.#ends = text.length === 0 ? [] : [text.length];
+    this.sealed = true;
+    return this;
+  }
+  /**
+  * Compare observed answers and advance their publication baseline. Unread views remain unscanned.
+  * @returns whether any observed answer changed since its first read or the preceding refresh.
+  */
+  refresh() {
+    if (this.#reads.size === 0) return false;
+    this.scan();
+    let changed = false;
+    let completions = false;
+    for (const read of this.#reads.values()) {
+      if (read.completion) {
+        completions = true;
+        continue;
+      }
+      changed = this.refreshRead(read) || changed;
+    }
+    if (completions) {
+      for (const read of this.#reads.values()) if (read.completion) changed = this.refreshRead(read) || changed;
+    }
+    if (this.sealed) this.#reads.clear();
+    return changed;
+  }
+  refreshRead(read) {
+    const now = read.answer();
+    if (Object.is(now, read.last)) return false;
+    read.last = now;
+    return true;
+  }
+  /**
+  * Check whether no further fields can arrive.
+  * @returns whether the outer object closed, indexing failed, or the view is sealed; unread values are not validated.
+  */
+  closed() {
+    return this.remember("closed", "", () => this.closedNow());
+  }
+  /**
+  * List discovered fields in first-appearance order.
+  * @returns top-level keys seen so far, in first-appearance order.
+  */
+  keys() {
+    return this.remember("keys", "", () => this.keysNow(), (keys) => keys.length);
+  }
+  /**
+  * Check whether a top-level field has appeared.
+  * @param key - argument name.
+  * @returns whether the field has appeared (a string opened or another value began).
+  */
+  has(key) {
+    return this.remember("has", key, () => this.hasNow(key));
+  }
+  /**
+  * Check whether a field's closing delimiter has arrived, without validating its contents.
+  * @param key - argument name.
+  * @returns whether its delimiter arrived and no content reader has reported an error for this value.
+  */
+  complete(key) {
+    return this.remember("complete", key, () => this.completeNow(key));
+  }
+  /**
+  * Read string length without materializing its text.
+  * @param key - argument name.
+  * @param options - change granularity for a streaming string.
+  * @returns decoded UTF-16 length of the string field so far; undefined when absent or not a string.
+  */
+  stringLength(key, options) {
+    const step = Math.max(1, Math.floor(options?.step ?? 1));
+    const offset = options?.offset ?? 0;
+    return this.remember(`length:${step}:${offset}`, key, () => this.lengthNow(key), (length) => length === void 0 ? void 0 : Math.ceil((length + offset) / step));
+  }
+  /**
+  * Check a string against a decoded UTF-16 length limit without materializing it.
+  * @param key - argument name.
+  * @param maxLength - decoded UTF-16 limit, floored to at least zero.
+  * @returns whether the string is longer than the limit; false when absent or not a string.
+  */
+  stringExceeds(key, maxLength) {
+    const limit = Math.max(0, Math.floor(maxLength));
+    return this.remember(`exceeds:${limit}`, key, () => (this.lengthNow(key, limit + 1) ?? 0) > limit);
+  }
+  /**
+  * Read a decoded string, including a streaming prefix.
+  * @param key - argument name.
+  * @returns the string field's decoded text so far; undefined when absent or not a string.
+  */
+  text(key) {
+    return this.remember("text", key, () => this.textNow(key));
+  }
+  /**
+  * Read at most the first decoded UTF-16 units of a string.
+  * @param key - argument name.
+  * @param maxLength - maximum decoded UTF-16 length, floored to at least one.
+  * @returns the bounded string prefix; undefined when absent or not a string.
+  */
+  textPrefix(key, maxLength) {
+    const limit = Math.max(1, Math.floor(maxLength));
+    return this.remember(`prefix:${limit}`, key, () => this.textPrefixNow(key, limit));
+  }
+  /**
+  * Read a completed non-string argument.
+  * @param key - argument name.
+  * @returns the parsed non-string value once it closed; undefined while open, absent, or a string.
+  */
+  value(key) {
+    return this.remember("value", key, () => this.valueNow(key));
+  }
+  /** Answer a question and, on a streaming view, remember it for change detection. */
+  remember(kind, key, read, comparison) {
+    this.scan();
+    const result = read();
+    if (!this.sealed) {
+      const id = `${kind}/${key}`;
+      if (!this.#reads.has(id)) this.#reads.set(id, {
+        completion: kind === "complete",
+        answer: comparison === void 0 ? read : () => comparison(read()),
+        last: comparison === void 0 ? result : comparison(result)
+      });
+    }
+    return result;
+  }
+  closedNow() {
+    return this.sealed || this.#mode === "closed" || this.#mode === "invalid";
+  }
+  keysNow() {
+    return this.object === void 0 ? this.#order : Object.keys(this.object);
+  }
+  hasNow(key) {
+    return this.object === void 0 ? this.#entries.has(key) : Object.hasOwn(this.object, key);
+  }
+  completeNow(key) {
+    if (this.object !== void 0) return Object.hasOwn(this.object, key);
+    const entry = this.#entries.get(key);
+    return entry !== void 0 && entry.end >= 0 && (entry.kind === "string" ? entry.invalidAt === void 0 : !entry.invalid);
+  }
+  lengthNow(key, limit = Number.POSITIVE_INFINITY) {
+    if (this.object !== void 0) {
+      const field = Object.hasOwn(this.object, key) ? this.object[key] : void 0;
+      return typeof field === "string" ? field.length : void 0;
+    }
+    const entry = this.#entries.get(key);
+    if (entry?.kind !== "string") return void 0;
+    if (entry.text !== void 0 && entry.text.at === entry.end) return entry.text.length;
+    const read = entry.length ??= {
+      at: entry.start,
+      length: 0,
+      text: ""
+    };
+    this.readString(entry, read, limit, false);
+    return read.length;
+  }
+  textNow(key) {
+    if (this.object !== void 0) {
+      const field = Object.hasOwn(this.object, key) ? this.object[key] : void 0;
+      return typeof field === "string" ? field : void 0;
+    }
+    const entry = this.#entries.get(key);
+    if (entry?.kind !== "string") return void 0;
+    if (entry.text === void 0 && entry.end >= 0 && entry.needsDecoding && entry.invalidAt === void 0) {
+      let text;
+      try {
+        text = JSON.parse(`"${this.slice(entry.start, entry.end)}"`);
+      } catch (_error) {
+      }
+      if (text !== void 0) entry.text = {
+        at: entry.end,
+        length: text.length,
+        text
+      };
+    }
+    const read = entry.text ??= {
+      at: entry.start,
+      length: 0,
+      text: ""
+    };
+    this.readString(entry, read, Number.POSITIVE_INFINITY, true);
+    return read.text;
+  }
+  textPrefixNow(key, maxLength) {
+    if (this.object !== void 0) {
+      const field = Object.hasOwn(this.object, key) ? this.object[key] : void 0;
+      return typeof field === "string" ? field.slice(0, maxLength) : void 0;
+    }
+    const entry = this.#entries.get(key);
+    if (entry?.kind !== "string") return void 0;
+    const prefixes = entry.prefixes ??= /* @__PURE__ */ new Map();
+    let read = prefixes.get(maxLength);
+    if (read === void 0) {
+      read = {
+        at: entry.start,
+        length: 0,
+        text: ""
+      };
+      prefixes.set(maxLength, read);
+    }
+    this.readString(entry, read, maxLength, true);
+    return read.text;
+  }
+  valueNow(key) {
+    if (this.object !== void 0) {
+      if (!Object.hasOwn(this.object, key)) return void 0;
+      const field = this.object[key];
+      return typeof field === "string" ? void 0 : field;
+    }
+    const entry = this.#entries.get(key);
+    if (entry?.kind !== "value" || entry.end < 0 || entry.invalid) return void 0;
+    if (entry.parsed === void 0) try {
+      entry.parsed = JSON.parse(this.slice(entry.start, entry.end));
+    } catch (_error) {
+      entry.invalid = true;
+      this.#invalidValue = true;
+    }
+    return entry.parsed;
+  }
+  chunkAt(at) {
+    let low = 0;
+    let high = this.#ends.length;
+    while (low < high) {
+      const mid = low + high >>> 1;
+      if (this.#ends[mid] <= at) low = mid + 1;
+      else high = mid;
+    }
+    return low;
+  }
+  /** Materialize only a requested range, never the cumulative source. */
+  slice(start, end) {
+    if (start >= end) return "";
+    const first = this.chunkAt(start);
+    const last = this.chunkAt(end - 1);
+    const base = first === 0 ? 0 : this.#ends[first - 1];
+    if (first === last) return this.chunks[first].slice(start - base, end - base);
+    const parts = [this.chunks[first].slice(start - base)];
+    for (let i = first + 1; i < last; i++) parts.push(this.chunks[i]);
+    parts.push(this.chunks[last].slice(0, end - this.#ends[last - 1]));
+    return parts.join("");
+  }
+  readString(entry, read, limit, materialize2) {
+    const end = Math.min(entry.end < 0 ? this.#consumed : entry.end, entry.invalidAt ?? Number.POSITIVE_INFINITY, this.#invalidAt ?? Number.POSITIVE_INFINITY);
+    if (!entry.needsDecoding) {
+      const length = Math.min(end - read.at, limit - read.length);
+      if (length <= 0) return;
+      if (materialize2) read.text += this.slice(read.at, read.at + length);
+      read.at += length;
+      read.length += length;
+      return;
+    }
+    let chunkIndex = this.chunkAt(read.at);
+    while (read.at < end && read.length < limit) {
+      const base = chunkIndex === 0 ? 0 : this.#ends[chunkIndex - 1];
+      const chunk = this.chunks[chunkIndex];
+      const remaining = chunk.slice(read.at - base, Math.min(chunk.length, end - base));
+      const boundary = remaining.search(CONTENT_ESCAPE);
+      const length = Math.min(boundary < 0 ? remaining.length : boundary, limit - read.length);
+      if (length > 0) {
+        if (materialize2) read.text += remaining.slice(0, length);
+        read.at += length;
+        read.length += length;
+        if (read.at === base + chunk.length) chunkIndex++;
+        continue;
+      }
+      const type = remaining.length > 1 ? remaining[1] : read.at + 1 < end ? this.chunks[chunkIndex + 1][0] : void 0;
+      let decoded;
+      let width = 2;
+      if (remaining[0] === "\\" && type === void 0 && entry.end < 0) return;
+      if (remaining[0] === "\\" && type === "u") {
+        const hex = this.slice(read.at + 2, Math.min(end, read.at + 6));
+        let valid = true;
+        for (let i = 0; i < hex.length; i++) if (!isHex(hex[i])) valid = false;
+        if (valid) {
+          if (hex.length < 4 && entry.end < 0) return;
+          if (hex.length === 4) decoded = String.fromCharCode(Number.parseInt(hex, 16));
+        }
+        width = 6;
+      } else if (remaining[0] === "\\" && type !== void 0) decoded = SIMPLE_ESCAPES[type];
+      if (decoded === void 0) {
+        entry.invalidAt = read.at;
+        this.#invalidValue = true;
+        return;
+      }
+      if (materialize2) read.text += decoded;
+      read.length++;
+      read.at += width;
+      while (chunkIndex < this.chunks.length && read.at >= this.#ends[chunkIndex]) chunkIndex++;
+    }
+  }
+  /** Locate new field ranges without decoding or parsing their contents. */
+  scan() {
+    if (this.object !== void 0 || this.#consumed === this.#size) return;
+    for (let i = this.chunkAt(this.#consumed); i < this.chunks.length && this.#invalidAt === void 0; i++) {
+      const pending = this.chunks[i];
+      const base = i === 0 ? 0 : this.#ends[i - 1];
+      for (let index = this.#consumed - base; index < pending.length && this.#mode !== "invalid"; index++) {
+        if (this.#mode === "string" || this.#mode === "nested" && this.#nestedInString) {
+          const end = this.stringBoundary(pending, index);
+          this.#consumed += end - index;
+          index = end;
+          if (index === pending.length) break;
+        }
+        this.step(pending[index], this.#consumed);
+        this.#consumed++;
+      }
+    }
+  }
+  /** Only raw quotes and their preceding backslash runs can terminate a string. */
+  stringBoundary(fragment, start) {
+    let at = start;
+    while (true) {
+      const quote = fragment.indexOf('"', at);
+      const end = quote < 0 ? fragment.length : quote;
+      if (this.#mode === "string") {
+        const entry = this.#current;
+        if (!entry.needsDecoding && CONTENT_ESCAPE.test(fragment.slice(at, end))) entry.needsDecoding = true;
+      }
+      let slashStart = end;
+      while (slashStart > at && fragment[slashStart - 1] === "\\") slashStart--;
+      const escaped = (end - slashStart) % 2 === 1 !== (slashStart === at && this.#escape);
+      this.#escape = quote < 0 && escaped;
+      if (quote < 0 || !escaped) return end;
+      at = quote + 1;
+    }
+  }
+  step(c, at) {
+    switch (this.#mode) {
+      case "root":
+        if (isWhitespace(c)) return;
+        if (c === "{") {
+          this.#mode = "key-or-end";
+          return;
+        }
+        this.fail();
+        return;
+      case "key-or-end":
+        if (isWhitespace(c)) return;
+        if (c === "}") {
+          this.#mode = "closed";
+          return;
+        }
+        if (c === '"') {
+          this.beginKey(at);
+          return;
+        }
+        this.fail();
+        return;
+      case "key-only":
+        if (isWhitespace(c)) return;
+        if (c === '"') {
+          this.beginKey(at);
+          return;
+        }
+        this.fail();
+        return;
+      case "key":
+        this.stepKey(c, at);
+        return;
+      case "colon":
+        if (isWhitespace(c)) return;
+        if (c === ":") {
+          this.#mode = "value";
+          return;
+        }
+        this.fail();
+        return;
+      case "value":
+        this.beginValue(c, at);
+        return;
+      case "string": {
+        const entry = this.#current;
+        entry.end = at;
+        this.#current = null;
+        this.#mode = "comma-or-end";
+        return;
+      }
+      case "scalar":
+        this.stepScalar(c, at);
+        return;
+      case "nested":
+        this.stepNested(c, at);
+        return;
+      case "comma-or-end":
+        if (isWhitespace(c)) return;
+        if (c === ",") {
+          this.#mode = "key-only";
+          return;
+        }
+        if (c === "}") {
+          this.#mode = "closed";
+          return;
+        }
+        this.fail();
+        return;
+      case "closed":
+        if (isWhitespace(c)) return;
+        this.fail();
+        return;
+      /* v8 ignore next 2 -- scan() stops stepping once the view is invalid. */
+      case "invalid":
+        return;
+      /* v8 ignore next 2 -- Every scanner mode has a handler above. */
+      default:
+        assertNever(this.#mode);
+    }
+  }
+  fail() {
+    this.#invalidAt = this.#consumed;
+    this.#mode = "invalid";
+    this.#current = null;
+  }
+  beginKey(at) {
+    this.#mode = "key";
+    this.#keyStart = at + 1;
+    this.#keyEscaped = false;
+    this.#escape = false;
+  }
+  stepKey(c, at) {
+    if (c < " ") {
+      this.fail();
+      return;
+    }
+    if (this.#escape) {
+      this.#escape = false;
+      return;
+    }
+    if (c === "\\") {
+      this.#escape = true;
+      this.#keyEscaped = true;
+      return;
+    }
+    if (c !== '"') return;
+    const raw = this.slice(this.#keyStart, at);
+    if (this.#keyEscaped) try {
+      this.#key = JSON.parse(`"${raw}"`);
+    } catch (_error) {
+      this.fail();
+      return;
+    }
+    else this.#key = raw;
+    this.#mode = "colon";
+  }
+  open(entry) {
+    if (!this.#entries.has(this.#key)) this.#order.push(this.#key);
+    this.#entries.set(this.#key, entry);
+    this.#current = entry;
+  }
+  beginValue(c, at) {
+    if (isWhitespace(c)) return;
+    if (c === '"') {
+      this.open({
+        kind: "string",
+        start: at + 1,
+        end: -1,
+        needsDecoding: false,
+        invalidAt: void 0,
+        length: void 0,
+        text: void 0,
+        prefixes: void 0
+      });
+      this.#escape = false;
+      this.#mode = "string";
+      return;
+    }
+    if (c === "}" || c === "," || c === ":" || c === "]") {
+      this.fail();
+      return;
+    }
+    this.open({
+      kind: "value",
+      start: at,
+      end: -1,
+      parsed: void 0,
+      invalid: false
+    });
+    if (c === "{" || c === "[") {
+      this.#mode = "nested";
+      this.#nestedEnds = [c === "{" ? "}" : "]"];
+      this.#nestedInString = false;
+      this.#escape = false;
+      return;
+    }
+    this.#mode = "scalar";
+  }
+  stepScalar(c, at) {
+    if (c !== "," && c !== "}" && !isWhitespace(c)) return;
+    this.closeValue(at);
+    this.#mode = c === "," ? "key-only" : c === "}" ? "closed" : "comma-or-end";
+  }
+  stepNested(c, at) {
+    if (this.#nestedInString) {
+      this.#nestedInString = false;
+      return;
+    }
+    if (c === '"') {
+      this.#nestedInString = true;
+      return;
+    }
+    if (c === "{" || c === "[") {
+      this.#nestedEnds.push(c === "{" ? "}" : "]");
+      return;
+    }
+    if (c === "}" || c === "]") {
+      if (this.#nestedEnds.pop() !== c) {
+        this.fail();
+        return;
+      }
+      if (this.#nestedEnds.length === 0) {
+        this.closeValue(at + 1);
+        this.#mode = "comma-or-end";
+      }
+    }
+  }
+  closeValue(end) {
+    const entry = this.#current;
+    entry.end = end;
+    this.#current = null;
+  }
+};
+function assertNever(value, context) {
+  const rendered = JSON.stringify(value) ?? String(value);
+  throw new Error(`unreachable variant${context ? ` in ${context}` : ""}: ${rendered}`);
+}
+function hasIntrinsicConstructor(prototype, name) {
+  const constructor = Object.getOwnPropertyDescriptor(prototype, "constructor")?.value;
+  if (typeof constructor !== "function") return false;
+  try {
+    return constructor.name === name && constructor.prototype === prototype && Function.prototype.toString.call(constructor) === Function.prototype.toString.call(name === "Array" ? Array : Object);
+  } catch {
+    return false;
+  }
+}
+function isIntrinsicObjectPrototype(value) {
+  return value === Object.prototype || Object.getPrototypeOf(value) === null && hasIntrinsicConstructor(value, "Object");
+}
+function hasPlainArrayPrototype(value) {
+  const prototype = Object.getPrototypeOf(value);
+  if (prototype === Array.prototype) return true;
+  if (!Array.isArray(prototype) || !hasIntrinsicConstructor(prototype, "Array")) return false;
+  const objectPrototype = Object.getPrototypeOf(prototype);
+  return typeof objectPrototype === "object" && objectPrototype !== null && isIntrinsicObjectPrototype(objectPrototype);
+}
+function hasPlainObjectPrototype(value) {
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === null || typeof prototype === "object" && isIntrinsicObjectPrototype(prototype);
+}
+function enumerableStringKeys(value) {
+  const keys = Reflect.ownKeys(value);
+  if (keys.some((key) => typeof key !== "string" || !Object.prototype.propertyIsEnumerable.call(value, key))) return void 0;
+  return keys;
+}
+function walkJsonValue(value, detach) {
+  const ancestors = /* @__PURE__ */ new Set();
+  let root;
+  let parent;
+  const assign = (item) => {
+    if (parent === void 0) {
+      if (detach) root = item;
+    } else if (parent.kind === "array") {
+      if (parent.target !== void 0) parent.target[parent.key] = item;
+    } else if (parent.target !== void 0) Object.defineProperty(parent.target, parent.key, {
+      value: item,
+      enumerable: true,
+      configurable: true,
+      writable: true
+    });
+  };
+  const frames = [];
+  let current2 = value;
+  for (; ; ) {
+    if (current2 === null) assign(null);
+    else if (typeof current2 === "boolean" || typeof current2 === "string") assign(current2);
+    else if (typeof current2 === "number") {
+      if (!Number.isFinite(current2) || Object.is(current2, -0)) return void 0;
+      assign(current2);
+    } else {
+      if (typeof current2 !== "object") return void 0;
+      if (ancestors.has(current2)) return void 0;
+      if (Array.isArray(current2)) {
+        if (!hasPlainArrayPrototype(current2)) return void 0;
+        const length = current2.length;
+        if (Reflect.ownKeys(current2).length !== length + 1) return void 0;
+        const target = detach ? [] : void 0;
+        if (target !== void 0) assign(target);
+        let indices;
+        if (!Number.isInteger(length)) {
+          indices = [];
+          for (let index = length - 1; index >= 0; index--) indices.push(index);
+        }
+        frames.push({
+          kind: "array",
+          source: current2,
+          length: indices?.length ?? length,
+          index: 0,
+          key: 0,
+          indices,
+          target
+        });
+      } else {
+        if (!hasPlainObjectPrototype(current2)) return void 0;
+        const keys = enumerableStringKeys(current2);
+        if (keys === void 0) return void 0;
+        const target = detach ? {} : void 0;
+        if (target !== void 0) assign(target);
+        frames.push({
+          kind: "object",
+          source: current2,
+          keys,
+          index: 0,
+          key: "",
+          target
+        });
+      }
+      ancestors.add(current2);
+    }
+    for (; ; ) {
+      const frame = frames.at(-1);
+      if (frame === void 0) return detach ? root : true;
+      const length = frame.kind === "array" ? frame.length : frame.keys.length;
+      if (frame.index >= length) {
+        ancestors.delete(frame.source);
+        frames.pop();
+        continue;
+      }
+      const index = frame.index++;
+      parent = frame;
+      if (frame.kind === "array") {
+        const key = frame.indices === void 0 ? index : frame.indices[frame.indices.length - index - 1];
+        if (key === void 0) return void 0;
+        if (!Object.prototype.hasOwnProperty.call(frame.source, key)) return void 0;
+        frame.key = key;
+        current2 = frame.source[key];
+      } else {
+        const key = frame.keys[index];
+        if (key === void 0) return void 0;
+        frame.key = key;
+        current2 = frame.source[key];
+      }
+      break;
+    }
+  }
+}
+function snapshotJsonValue(value) {
+  return walkJsonValue(value, true);
+}
+function deepFreeze(value) {
+  const seen = /* @__PURE__ */ new WeakSet();
+  const pending = [{
+    kind: "visit",
+    node: value
+  }];
+  while (pending.length > 0) {
+    const task = pending.pop();
+    if (task === void 0) continue;
+    if (task.kind === "property") {
+      pending.push({
+        kind: "visit",
+        node: task.source[task.key]
+      });
+      continue;
+    }
+    const node = task.node;
+    if (node === null || typeof node !== "object") continue;
+    if (node instanceof AbortSignal) continue;
+    if (seen.has(node)) continue;
+    seen.add(node);
+    Object.freeze(node);
+    const keys = Object.keys(node);
+    for (let index = keys.length - 1; index >= 0; index--) {
+      const key = keys[index];
+      if (key === void 0) continue;
+      pending.push({
+        kind: "property",
+        source: node,
+        key
+      });
+    }
+  }
+  return value;
+}
+
+// node_modules/@deepseek-ai/dsh-typert-protocol/lib/index.js
+var RemoteError = class extends HarnessError {
   code;
   details;
   /** Structural marker: cross-realm/bundle identification never uses instanceof. */
@@ -66,7 +858,7 @@ var RemoteError = class extends Error {
   * @param options - standard Error options (`cause` survives in-process only).
   */
   constructor(code, message, details, options) {
-    super(message, options);
+    super(message, code, options);
     this.code = code;
     this.details = details;
     this.name = "RemoteError";
@@ -557,8 +1349,9 @@ function historyRecordLastSeq(record) {
   return record.event.seq;
 }
 
-// node_modules/@deepseek-ai/dsh-session/lib/types/known-event-types.js
-var KNOWN_SESSION_EVENT_TYPES = /* @__PURE__ */ new Set([
+// node_modules/@deepseek-ai/dsh-session/src/known-event-types.ts
+var KNOWN_SESSION_EVENT_TYPES2 = /* @__PURE__ */ new Set([
+  "action-cards/decision",
   "agent-preset/selected",
   "agent/inbox/spliced",
   "approval/asked",
@@ -581,6 +1374,8 @@ var KNOWN_SESSION_EVENT_TYPES = /* @__PURE__ */ new Set([
   "hook/invoked",
   "hook/result",
   "image/offload",
+  "job/registered",
+  "job/settled",
   "llm/retry",
   "llm/retry-started",
   "model/selection",
@@ -603,6 +1398,7 @@ var KNOWN_SESSION_EVENT_TYPES = /* @__PURE__ */ new Set([
   "team/member",
   "team/message/delivered",
   "team/message/queued",
+  "team/mode",
   "team/task",
   "todo/write",
   "tool-workflow/agent-end",
@@ -617,10 +1413,12 @@ var KNOWN_SESSION_EVENT_TYPES = /* @__PURE__ */ new Set([
   "turn/start",
   "user/message",
   "web/deepseek-search-llm-request",
+  "working-directory/change",
+  "workspace-root/change",
   "workspace/changes"
 ]);
 
-// node_modules/@deepseek-ai/dsh-session/lib/types/surface.js
+// node_modules/@deepseek-ai/dsh-session/src/surface.ts
 var SURFACE_EVENT_TYPES = /* @__PURE__ */ new Set([
   "system/message",
   "developer/message",
@@ -648,15 +1446,13 @@ function validateSessionEventData(event, subject) {
       if (event.type === "developer/message" && Array.isArray(message["content"])) {
         let hasAdditions = false;
         for (const block of message["content"]) {
-          if (!isRecord(block) || block["type"] !== "tool-addition" && block["type"] !== "tool-removal")
-            continue;
+          if (!isRecord(block) || block["type"] !== "tool-addition" && block["type"] !== "tool-removal") continue;
           if (typeof block["toolName"] !== "string" || block["toolName"].length === 0) {
             throw new Error(`${subject} ${block["type"]} requires a nonempty toolName`);
           }
           if (block["type"] === "tool-addition") {
             hasAdditions = true;
-            if (Object.hasOwn(block, "tool"))
-              throw new Error(`${subject} tool-addition must omit inline tool definitions`);
+            if (Object.hasOwn(block, "tool")) throw new Error(`${subject} tool-addition must omit inline tool definitions`);
           }
         }
         if (hasAdditions ? !isEventSeq(data["headerSeq"]) : Object.hasOwn(data, "headerSeq")) {
@@ -666,13 +1462,10 @@ function validateSessionEventData(event, subject) {
     }
   }
   if (event.type === "request/header") {
-    if (!isRecord(data))
-      throw new Error(`${subject} data must be an object`);
+    if (!isRecord(data)) throw new Error(`${subject} data must be an object`);
     const header = data["header"];
-    if (!isRecord(header))
-      throw new Error(`${subject} header must be an object`);
-    if (Object.hasOwn(header, "system"))
-      throw new Error(`${subject} must omit header.system; use system/message`);
+    if (!isRecord(header)) throw new Error(`${subject} header must be an object`);
+    if (Object.hasOwn(header, "system")) throw new Error(`${subject} must omit header.system; use system/message`);
     if (Array.isArray(header["tools"]) && header["tools"].length === 0) {
       throw new Error(`${subject} must omit empty tools`);
     }
@@ -681,10 +1474,8 @@ function validateSessionEventData(event, subject) {
       throw new Error(`${subject} must omit empty adapterDefaults`);
     }
   } else if (event.type === "tool/result") {
-    if (!isRecord(data))
-      throw new Error(`${subject} data must be an object`);
-    if (data["error"] === void 0)
-      return;
+    if (!isRecord(data)) throw new Error(`${subject} data must be an object`);
+    if (data["error"] === void 0) return;
     const message = data["message"];
     if (!isRecord(message) || message["isError"] !== true) {
       throw new Error(`${subject} error requires message.isError === true`);
@@ -701,8 +1492,7 @@ function isReplaceOp(value) {
 function surfaceOpOf(event) {
   const raw = event;
   if (!isSurfaceEligibleType(event.type)) {
-    if (!KNOWN_SESSION_EVENT_TYPES.has(event.type) && event.ignorable === true)
-      return;
+    if (!KNOWN_SESSION_EVENT_TYPES2.has(event.type) && event.ignorable === true) return;
     if (raw.surfaceOp !== void 0) {
       throw new Error(`session event "${event.type}" is not surface-eligible and cannot carry surfaceOp`);
     }
@@ -715,8 +1505,7 @@ function surfaceOpOf(event) {
   if (op === void 0) {
     throw new Error(`session event "${event.type}" is surface-eligible and requires a surfaceOp marker`);
   }
-  if (op === "append")
-    return op;
+  if (op === "append") return op;
   if (op === null || typeof op !== "object" || Array.isArray(op)) {
     throw new Error(`session event "${event.type}" carries an invalid surfaceOp`);
   }
@@ -744,8 +1533,7 @@ function assertSourceEventReferences(event, shadowedSeqs) {
         throw new Error(`session event "${event.type}" sourceEventSeqs must densely contain non-negative safe integers`);
       }
       sources.add(source);
-      if (nonEarlierSource === void 0 && source >= event.seq)
-        nonEarlierSource = source;
+      if (nonEarlierSource === void 0 && source >= event.seq) nonEarlierSource = source;
     }
     if (sources.size !== raw.length) {
       throw new Error("sourceEventSeqs must not contain duplicates");
@@ -764,8 +1552,7 @@ function validateSurfaceMetadata(event) {
   if (op !== void 0 && op !== "append" && (op.startSeq >= event.seq || op.endSeq >= event.seq)) {
     throw new Error(`surface replace at seq ${event.seq}: startSeq and endSeq must reference earlier events`);
   }
-  if (op !== void 0)
-    assertSourceEventReferences(event, []);
+  if (op !== void 0) assertSourceEventReferences(event, []);
   return op;
 }
 
@@ -1724,7 +2511,7 @@ function attachPersistence(api, name) {
   });
 }
 function devFreeze(value) {
-  return freeze(value, true);
+  return value;
 }
 
 // vendor/dsh-session-controller/packages/api/session-controller/src/client/contract/events.ts
@@ -2076,799 +2863,69 @@ function resolvedClientTimeZone() {
   return timeZone;
 }
 
-// node_modules/@deepseek-ai/dsh-util-values/lib/index.js
-var SIMPLE_ESCAPES = {
-  '"': '"',
-  "\\": "\\",
-  "/": "/",
-  b: "\b",
-  f: "\f",
-  n: "\n",
-  r: "\r",
-  t: "	"
+// node_modules/@deepseek-ai/dsh-llm/lib/types/error.js
+var LLM_FAILURE_CODES = {
+  ABORTED: {},
+  ACCOUNT_QUOTA: {},
+  ACCOUNT_SIGN_IN_REQUIRED: {},
+  ACCOUNT_TOKEN_INVALID: {},
+  AUTH: {},
+  CLIENT_UPGRADE_REQUIRED: {},
+  CONTENT_REFUSED: {},
+  CONTEXT_WINDOW_EXCEEDED: {},
+  DISCOVERY_FAILED: {},
+  DISCOVERY_UNSUPPORTED: {},
+  DUPLICATE_ADAPTER: {},
+  DUPLICATE_DIRECTORY: {},
+  DUPLICATE_DISCOVERY: {},
+  EMPTY_RESPONSE: { retryChoice: true },
+  FILES_API: {},
+  IMAGE_OFFLOAD_REQUIRED: {},
+  INVALID_ADAPTER: {},
+  INVALID_CATALOG: {},
+  INVALID_CONFIG: {},
+  INVALID_CREDENTIAL: {},
+  INVALID_DIRECTORY: {},
+  INVALID_DISCOVERY: {},
+  INVALID_MODEL_CONTEXT: {},
+  INVALID_MODEL_INFO: {},
+  INVALID_MODEL_MAX_TOKENS: {},
+  INVALID_MODEL_REASONING: {},
+  INVALID_PREPARED_CALL: {},
+  INVALID_REPLAY_STATE: {},
+  INVALID_REQUEST: {},
+  INVALID_RESPONSE: {},
+  // Completed tool-call arguments are invalid JSON or not an object. The attempt fails before
+  // any tool runs; a new request samples fresh output. Protocol violations stay MALFORMED_RESPONSE.
+  INVALID_TOOL_ARGUMENTS: { retryChoice: true },
+  MALFORMED_RESPONSE: { retryChoice: true },
+  MISSING_CREDENTIAL: {},
+  MODEL_SWITCH_COMPACTION_FAILED: {},
+  MODEL_UNSUPPORTED: {},
+  NO_ADAPTER: {},
+  NO_CREDENTIAL_STORE: {},
+  NO_DISCOVERY: {},
+  PI_AI_ERROR: {},
+  QUOTA: { retryChoice: true },
+  RATE_LIMIT: { retryChoice: true },
+  REGISTRATION_DISPOSED: {},
+  REQUEST_EXTENSION: {},
+  REQUEST_HEADERS: {},
+  SERVER: { retryChoice: true },
+  STREAM_CLOSED: { retryChoice: true },
+  TIMEOUT: { retryChoice: true },
+  TRANSPORT: { retryChoice: true },
+  UNKNOWN: {},
+  UNKNOWN_MODEL: {},
+  UNSTORABLE_PROVIDER_ID: {},
+  UNSUPPORTED_CONTENT: {},
+  UNSUPPORTED_OPTION: {},
+  UNSUPPORTED_REASONING_EFFORT: {}
 };
-var CONTENT_ESCAPE = /[\\\u0000-\u001f]/u;
-function isWhitespace(c) {
-  return c === " " || c === "\n" || c === "\r" || c === "	";
-}
-function isHex(c) {
-  return c >= "0" && c <= "9" || c >= "a" && c <= "f" || c >= "A" && c <= "F";
-}
-var PartialArguments = class PartialArguments2 {
-  /** The view of a call with no arguments available. */
-  static EMPTY = PartialArguments2.fromObject({});
-  /**
-  * View finished argument text without scanning it until a reader asks.
-  * @param text - the complete argument JSON text.
-  * @returns a sealed view.
-  */
-  static fromText(text) {
-    const view = new PartialArguments2();
-    view.append(text);
-    view.sealed = true;
-    return view;
-  }
-  /**
-  * View an already parsed argument payload, such as a PTC dispatch object.
-  * @param value - the parsed argument value.
-  * @returns a sealed view; a non-object payload has no fields.
-  */
-  static fromObject(value) {
-    const view = new PartialArguments2();
-    view.object = typeof value === "object" && value !== null && !Array.isArray(value) ? value : {};
-    view.sealed = true;
-    return view;
-  }
-  /**
-  * The source: text so far or a parsed object, plus whether it can still grow.
-  * These are the only enumerable fields, so two views over the same source
-  * compare equal structurally however far each has been read.
-  */
-  chunks = [];
-  object;
-  sealed = false;
-  #ends = [];
-  #size = 0;
-  #consumed = 0;
-  #mode = "root";
-  #escape = false;
-  #keyStart = 0;
-  #keyEscaped = false;
-  #key = "";
-  #current = null;
-  #nestedEnds = [];
-  #nestedInString = false;
-  #invalidAt;
-  #invalidValue = false;
-  #entries = /* @__PURE__ */ new Map();
-  #order = [];
-  #reads = /* @__PURE__ */ new Map();
-  /** Whether this view rejects further appends; does not scan text or register reads. */
-  get isSealed() {
-    return this.sealed;
-  }
-  /** Whether indexing or a content read found invalid JSON; unread value contents are not validated. */
-  get invalid() {
-    this.scan();
-    return this.#mode === "invalid" || this.#invalidValue;
-  }
-  /**
-  * Retain streamed argument text without scanning or comparing observed answers.
-  * @param fragment - the text following every fragment appended before.
-  */
-  append(fragment) {
-    if (this.sealed) throw new Error("PartialArguments: cannot append to a sealed view");
-    if (fragment.length === 0) return;
-    this.chunks.push(fragment);
-    this.#size += fragment.length;
-    this.#ends.push(this.#size);
-  }
-  /**
-  * Reconcile a streamed prefix with authoritative complete text without joining the fragments.
-  * @param text - the final argument text, which replaces missing or conflicting deltas.
-  * @returns this view sealed with its caches retained when every character matches; otherwise a new sealed view.
-  */
-  settle(text) {
-    if (this.object !== void 0 || text.length !== this.#size) return PartialArguments2.fromText(text);
-    let offset = 0;
-    for (const chunk of this.chunks) {
-      if (!text.startsWith(chunk, offset)) return PartialArguments2.fromText(text);
-      offset += chunk.length;
-    }
-    this.chunks = text.length === 0 ? [] : [text];
-    this.#ends = text.length === 0 ? [] : [text.length];
-    this.sealed = true;
-    return this;
-  }
-  /**
-  * Compare observed answers and advance their publication baseline. Unread views remain unscanned.
-  * @returns whether any observed answer changed since its first read or the preceding refresh.
-  */
-  refresh() {
-    if (this.#reads.size === 0) return false;
-    this.scan();
-    let changed = false;
-    let completions = false;
-    for (const read of this.#reads.values()) {
-      if (read.completion) {
-        completions = true;
-        continue;
-      }
-      changed = this.refreshRead(read) || changed;
-    }
-    if (completions) {
-      for (const read of this.#reads.values()) if (read.completion) changed = this.refreshRead(read) || changed;
-    }
-    if (this.sealed) this.#reads.clear();
-    return changed;
-  }
-  refreshRead(read) {
-    const now = read.answer();
-    if (Object.is(now, read.last)) return false;
-    read.last = now;
-    return true;
-  }
-  /**
-  * Check whether no further fields can arrive.
-  * @returns whether the outer object closed, indexing failed, or the view is sealed; unread values are not validated.
-  */
-  closed() {
-    return this.remember("closed", "", () => this.closedNow());
-  }
-  /**
-  * List discovered fields in first-appearance order.
-  * @returns top-level keys seen so far, in first-appearance order.
-  */
-  keys() {
-    return this.remember("keys", "", () => this.keysNow(), (keys) => keys.length);
-  }
-  /**
-  * Check whether a top-level field has appeared.
-  * @param key - argument name.
-  * @returns whether the field has appeared (a string opened or another value began).
-  */
-  has(key) {
-    return this.remember("has", key, () => this.hasNow(key));
-  }
-  /**
-  * Check whether a field's closing delimiter has arrived, without validating its contents.
-  * @param key - argument name.
-  * @returns whether its delimiter arrived and no content reader has reported an error for this value.
-  */
-  complete(key) {
-    return this.remember("complete", key, () => this.completeNow(key));
-  }
-  /**
-  * Read string length without materializing its text.
-  * @param key - argument name.
-  * @param options - change granularity for a streaming string.
-  * @returns decoded UTF-16 length of the string field so far; undefined when absent or not a string.
-  */
-  stringLength(key, options) {
-    const step = Math.max(1, Math.floor(options?.step ?? 1));
-    const offset = options?.offset ?? 0;
-    return this.remember(`length:${step}:${offset}`, key, () => this.lengthNow(key), (length) => length === void 0 ? void 0 : Math.ceil((length + offset) / step));
-  }
-  /**
-  * Check a string against a decoded UTF-16 length limit without materializing it.
-  * @param key - argument name.
-  * @param maxLength - decoded UTF-16 limit, floored to at least zero.
-  * @returns whether the string is longer than the limit; false when absent or not a string.
-  */
-  stringExceeds(key, maxLength) {
-    const limit = Math.max(0, Math.floor(maxLength));
-    return this.remember(`exceeds:${limit}`, key, () => (this.lengthNow(key, limit + 1) ?? 0) > limit);
-  }
-  /**
-  * Read a decoded string, including a streaming prefix.
-  * @param key - argument name.
-  * @returns the string field's decoded text so far; undefined when absent or not a string.
-  */
-  text(key) {
-    return this.remember("text", key, () => this.textNow(key));
-  }
-  /**
-  * Read at most the first decoded UTF-16 units of a string.
-  * @param key - argument name.
-  * @param maxLength - maximum decoded UTF-16 length, floored to at least one.
-  * @returns the bounded string prefix; undefined when absent or not a string.
-  */
-  textPrefix(key, maxLength) {
-    const limit = Math.max(1, Math.floor(maxLength));
-    return this.remember(`prefix:${limit}`, key, () => this.textPrefixNow(key, limit));
-  }
-  /**
-  * Read a completed non-string argument.
-  * @param key - argument name.
-  * @returns the parsed non-string value once it closed; undefined while open, absent, or a string.
-  */
-  value(key) {
-    return this.remember("value", key, () => this.valueNow(key));
-  }
-  /** Answer a question and, on a streaming view, remember it for change detection. */
-  remember(kind, key, read, comparison) {
-    this.scan();
-    const result = read();
-    if (!this.sealed) {
-      const id = `${kind}/${key}`;
-      if (!this.#reads.has(id)) this.#reads.set(id, {
-        completion: kind === "complete",
-        answer: comparison === void 0 ? read : () => comparison(read()),
-        last: comparison === void 0 ? result : comparison(result)
-      });
-    }
-    return result;
-  }
-  closedNow() {
-    return this.sealed || this.#mode === "closed" || this.#mode === "invalid";
-  }
-  keysNow() {
-    return this.object === void 0 ? this.#order : Object.keys(this.object);
-  }
-  hasNow(key) {
-    return this.object === void 0 ? this.#entries.has(key) : Object.hasOwn(this.object, key);
-  }
-  completeNow(key) {
-    if (this.object !== void 0) return Object.hasOwn(this.object, key);
-    const entry = this.#entries.get(key);
-    return entry !== void 0 && entry.end >= 0 && (entry.kind === "string" ? entry.invalidAt === void 0 : !entry.invalid);
-  }
-  lengthNow(key, limit = Number.POSITIVE_INFINITY) {
-    if (this.object !== void 0) {
-      const field = Object.hasOwn(this.object, key) ? this.object[key] : void 0;
-      return typeof field === "string" ? field.length : void 0;
-    }
-    const entry = this.#entries.get(key);
-    if (entry?.kind !== "string") return void 0;
-    if (entry.text !== void 0 && entry.text.at === entry.end) return entry.text.length;
-    const read = entry.length ??= {
-      at: entry.start,
-      length: 0,
-      text: ""
-    };
-    this.readString(entry, read, limit, false);
-    return read.length;
-  }
-  textNow(key) {
-    if (this.object !== void 0) {
-      const field = Object.hasOwn(this.object, key) ? this.object[key] : void 0;
-      return typeof field === "string" ? field : void 0;
-    }
-    const entry = this.#entries.get(key);
-    if (entry?.kind !== "string") return void 0;
-    if (entry.text === void 0 && entry.end >= 0 && entry.needsDecoding && entry.invalidAt === void 0) {
-      let text;
-      try {
-        text = JSON.parse(`"${this.slice(entry.start, entry.end)}"`);
-      } catch (_error) {
-      }
-      if (text !== void 0) entry.text = {
-        at: entry.end,
-        length: text.length,
-        text
-      };
-    }
-    const read = entry.text ??= {
-      at: entry.start,
-      length: 0,
-      text: ""
-    };
-    this.readString(entry, read, Number.POSITIVE_INFINITY, true);
-    return read.text;
-  }
-  textPrefixNow(key, maxLength) {
-    if (this.object !== void 0) {
-      const field = Object.hasOwn(this.object, key) ? this.object[key] : void 0;
-      return typeof field === "string" ? field.slice(0, maxLength) : void 0;
-    }
-    const entry = this.#entries.get(key);
-    if (entry?.kind !== "string") return void 0;
-    const prefixes = entry.prefixes ??= /* @__PURE__ */ new Map();
-    let read = prefixes.get(maxLength);
-    if (read === void 0) {
-      read = {
-        at: entry.start,
-        length: 0,
-        text: ""
-      };
-      prefixes.set(maxLength, read);
-    }
-    this.readString(entry, read, maxLength, true);
-    return read.text;
-  }
-  valueNow(key) {
-    if (this.object !== void 0) {
-      if (!Object.hasOwn(this.object, key)) return void 0;
-      const field = this.object[key];
-      return typeof field === "string" ? void 0 : field;
-    }
-    const entry = this.#entries.get(key);
-    if (entry?.kind !== "value" || entry.end < 0 || entry.invalid) return void 0;
-    if (entry.parsed === void 0) try {
-      entry.parsed = JSON.parse(this.slice(entry.start, entry.end));
-    } catch (_error) {
-      entry.invalid = true;
-      this.#invalidValue = true;
-    }
-    return entry.parsed;
-  }
-  chunkAt(at) {
-    let low = 0;
-    let high = this.#ends.length;
-    while (low < high) {
-      const mid = low + high >>> 1;
-      if (this.#ends[mid] <= at) low = mid + 1;
-      else high = mid;
-    }
-    return low;
-  }
-  /** Materialize only a requested range, never the cumulative source. */
-  slice(start, end) {
-    if (start >= end) return "";
-    const first = this.chunkAt(start);
-    const last = this.chunkAt(end - 1);
-    const base = first === 0 ? 0 : this.#ends[first - 1];
-    if (first === last) return this.chunks[first].slice(start - base, end - base);
-    const parts = [this.chunks[first].slice(start - base)];
-    for (let i = first + 1; i < last; i++) parts.push(this.chunks[i]);
-    parts.push(this.chunks[last].slice(0, end - this.#ends[last - 1]));
-    return parts.join("");
-  }
-  readString(entry, read, limit, materialize2) {
-    const end = Math.min(entry.end < 0 ? this.#consumed : entry.end, entry.invalidAt ?? Number.POSITIVE_INFINITY, this.#invalidAt ?? Number.POSITIVE_INFINITY);
-    if (!entry.needsDecoding) {
-      const length = Math.min(end - read.at, limit - read.length);
-      if (length <= 0) return;
-      if (materialize2) read.text += this.slice(read.at, read.at + length);
-      read.at += length;
-      read.length += length;
-      return;
-    }
-    let chunkIndex = this.chunkAt(read.at);
-    while (read.at < end && read.length < limit) {
-      const base = chunkIndex === 0 ? 0 : this.#ends[chunkIndex - 1];
-      const chunk = this.chunks[chunkIndex];
-      const remaining = chunk.slice(read.at - base, Math.min(chunk.length, end - base));
-      const boundary = remaining.search(CONTENT_ESCAPE);
-      const length = Math.min(boundary < 0 ? remaining.length : boundary, limit - read.length);
-      if (length > 0) {
-        if (materialize2) read.text += remaining.slice(0, length);
-        read.at += length;
-        read.length += length;
-        if (read.at === base + chunk.length) chunkIndex++;
-        continue;
-      }
-      const type = remaining.length > 1 ? remaining[1] : read.at + 1 < end ? this.chunks[chunkIndex + 1][0] : void 0;
-      let decoded;
-      let width = 2;
-      if (remaining[0] === "\\" && type === void 0 && entry.end < 0) return;
-      if (remaining[0] === "\\" && type === "u") {
-        const hex = this.slice(read.at + 2, Math.min(end, read.at + 6));
-        let valid = true;
-        for (let i = 0; i < hex.length; i++) if (!isHex(hex[i])) valid = false;
-        if (valid) {
-          if (hex.length < 4 && entry.end < 0) return;
-          if (hex.length === 4) decoded = String.fromCharCode(Number.parseInt(hex, 16));
-        }
-        width = 6;
-      } else if (remaining[0] === "\\" && type !== void 0) decoded = SIMPLE_ESCAPES[type];
-      if (decoded === void 0) {
-        entry.invalidAt = read.at;
-        this.#invalidValue = true;
-        return;
-      }
-      if (materialize2) read.text += decoded;
-      read.length++;
-      read.at += width;
-      while (chunkIndex < this.chunks.length && read.at >= this.#ends[chunkIndex]) chunkIndex++;
-    }
-  }
-  /** Locate new field ranges without decoding or parsing their contents. */
-  scan() {
-    if (this.object !== void 0 || this.#consumed === this.#size) return;
-    for (let i = this.chunkAt(this.#consumed); i < this.chunks.length && this.#invalidAt === void 0; i++) {
-      const pending = this.chunks[i];
-      const base = i === 0 ? 0 : this.#ends[i - 1];
-      for (let index = this.#consumed - base; index < pending.length && this.#mode !== "invalid"; index++) {
-        if (this.#mode === "string" || this.#mode === "nested" && this.#nestedInString) {
-          const end = this.stringBoundary(pending, index);
-          this.#consumed += end - index;
-          index = end;
-          if (index === pending.length) break;
-        }
-        this.step(pending[index], this.#consumed);
-        this.#consumed++;
-      }
-    }
-  }
-  /** Only raw quotes and their preceding backslash runs can terminate a string. */
-  stringBoundary(fragment, start) {
-    let at = start;
-    while (true) {
-      const quote = fragment.indexOf('"', at);
-      const end = quote < 0 ? fragment.length : quote;
-      if (this.#mode === "string") {
-        const entry = this.#current;
-        if (!entry.needsDecoding && CONTENT_ESCAPE.test(fragment.slice(at, end))) entry.needsDecoding = true;
-      }
-      let slashStart = end;
-      while (slashStart > at && fragment[slashStart - 1] === "\\") slashStart--;
-      const escaped = (end - slashStart) % 2 === 1 !== (slashStart === at && this.#escape);
-      this.#escape = quote < 0 && escaped;
-      if (quote < 0 || !escaped) return end;
-      at = quote + 1;
-    }
-  }
-  step(c, at) {
-    switch (this.#mode) {
-      case "root":
-        if (isWhitespace(c)) return;
-        if (c === "{") {
-          this.#mode = "key-or-end";
-          return;
-        }
-        this.fail();
-        return;
-      case "key-or-end":
-        if (isWhitespace(c)) return;
-        if (c === "}") {
-          this.#mode = "closed";
-          return;
-        }
-        if (c === '"') {
-          this.beginKey(at);
-          return;
-        }
-        this.fail();
-        return;
-      case "key-only":
-        if (isWhitespace(c)) return;
-        if (c === '"') {
-          this.beginKey(at);
-          return;
-        }
-        this.fail();
-        return;
-      case "key":
-        this.stepKey(c, at);
-        return;
-      case "colon":
-        if (isWhitespace(c)) return;
-        if (c === ":") {
-          this.#mode = "value";
-          return;
-        }
-        this.fail();
-        return;
-      case "value":
-        this.beginValue(c, at);
-        return;
-      case "string": {
-        const entry = this.#current;
-        entry.end = at;
-        this.#current = null;
-        this.#mode = "comma-or-end";
-        return;
-      }
-      case "scalar":
-        this.stepScalar(c, at);
-        return;
-      case "nested":
-        this.stepNested(c, at);
-        return;
-      case "comma-or-end":
-        if (isWhitespace(c)) return;
-        if (c === ",") {
-          this.#mode = "key-only";
-          return;
-        }
-        if (c === "}") {
-          this.#mode = "closed";
-          return;
-        }
-        this.fail();
-        return;
-      case "closed":
-        if (isWhitespace(c)) return;
-        this.fail();
-        return;
-      /* v8 ignore next 2 -- scan() stops stepping once the view is invalid. */
-      case "invalid":
-        return;
-      /* v8 ignore next 2 -- Every scanner mode has a handler above. */
-      default:
-        assertNever(this.#mode);
-    }
-  }
-  fail() {
-    this.#invalidAt = this.#consumed;
-    this.#mode = "invalid";
-    this.#current = null;
-  }
-  beginKey(at) {
-    this.#mode = "key";
-    this.#keyStart = at + 1;
-    this.#keyEscaped = false;
-    this.#escape = false;
-  }
-  stepKey(c, at) {
-    if (c < " ") {
-      this.fail();
-      return;
-    }
-    if (this.#escape) {
-      this.#escape = false;
-      return;
-    }
-    if (c === "\\") {
-      this.#escape = true;
-      this.#keyEscaped = true;
-      return;
-    }
-    if (c !== '"') return;
-    const raw = this.slice(this.#keyStart, at);
-    if (this.#keyEscaped) try {
-      this.#key = JSON.parse(`"${raw}"`);
-    } catch (_error) {
-      this.fail();
-      return;
-    }
-    else this.#key = raw;
-    this.#mode = "colon";
-  }
-  open(entry) {
-    if (!this.#entries.has(this.#key)) this.#order.push(this.#key);
-    this.#entries.set(this.#key, entry);
-    this.#current = entry;
-  }
-  beginValue(c, at) {
-    if (isWhitespace(c)) return;
-    if (c === '"') {
-      this.open({
-        kind: "string",
-        start: at + 1,
-        end: -1,
-        needsDecoding: false,
-        invalidAt: void 0,
-        length: void 0,
-        text: void 0,
-        prefixes: void 0
-      });
-      this.#escape = false;
-      this.#mode = "string";
-      return;
-    }
-    if (c === "}" || c === "," || c === ":" || c === "]") {
-      this.fail();
-      return;
-    }
-    this.open({
-      kind: "value",
-      start: at,
-      end: -1,
-      parsed: void 0,
-      invalid: false
-    });
-    if (c === "{" || c === "[") {
-      this.#mode = "nested";
-      this.#nestedEnds = [c === "{" ? "}" : "]"];
-      this.#nestedInString = false;
-      this.#escape = false;
-      return;
-    }
-    this.#mode = "scalar";
-  }
-  stepScalar(c, at) {
-    if (c !== "," && c !== "}" && !isWhitespace(c)) return;
-    this.closeValue(at);
-    this.#mode = c === "," ? "key-only" : c === "}" ? "closed" : "comma-or-end";
-  }
-  stepNested(c, at) {
-    if (this.#nestedInString) {
-      this.#nestedInString = false;
-      return;
-    }
-    if (c === '"') {
-      this.#nestedInString = true;
-      return;
-    }
-    if (c === "{" || c === "[") {
-      this.#nestedEnds.push(c === "{" ? "}" : "]");
-      return;
-    }
-    if (c === "}" || c === "]") {
-      if (this.#nestedEnds.pop() !== c) {
-        this.fail();
-        return;
-      }
-      if (this.#nestedEnds.length === 0) {
-        this.closeValue(at + 1);
-        this.#mode = "comma-or-end";
-      }
-    }
-  }
-  closeValue(end) {
-    const entry = this.#current;
-    entry.end = end;
-    this.#current = null;
-  }
-};
-function assertNever(value, context) {
-  const rendered = JSON.stringify(value) ?? String(value);
-  throw new Error(`unreachable variant${context ? ` in ${context}` : ""}: ${rendered}`);
-}
-function hasIntrinsicConstructor(prototype, name) {
-  const constructor = Object.getOwnPropertyDescriptor(prototype, "constructor")?.value;
-  if (typeof constructor !== "function") return false;
-  try {
-    return constructor.name === name && constructor.prototype === prototype && Function.prototype.toString.call(constructor) === Function.prototype.toString.call(name === "Array" ? Array : Object);
-  } catch {
-    return false;
-  }
-}
-function isIntrinsicObjectPrototype(value) {
-  return Object.getPrototypeOf(value) === null && hasIntrinsicConstructor(value, "Object");
-}
-function hasPlainArrayPrototype(value) {
-  const prototype = Object.getPrototypeOf(value);
-  if (!Array.isArray(prototype) || !hasIntrinsicConstructor(prototype, "Array")) return false;
-  const objectPrototype = Object.getPrototypeOf(prototype);
-  return typeof objectPrototype === "object" && objectPrototype !== null && isIntrinsicObjectPrototype(objectPrototype);
-}
-function hasPlainObjectPrototype(value) {
-  const prototype = Object.getPrototypeOf(value);
-  return prototype === null || typeof prototype === "object" && isIntrinsicObjectPrototype(prototype);
-}
-function enumerableStringKeys(value) {
-  const keys = Reflect.ownKeys(value);
-  if (keys.some((key) => typeof key !== "string" || !Object.prototype.propertyIsEnumerable.call(value, key))) return void 0;
-  return keys;
-}
-function walkJsonValue(value, detach) {
-  const ancestors = /* @__PURE__ */ new Set();
-  let root;
-  const assign = (destination, item) => {
-    if (destination === void 0) return;
-    if (destination.kind === "root") root = item;
-    else if (destination.kind === "array") destination.target[destination.index] = item;
-    else Object.defineProperty(destination.target, destination.key, {
-      value: item,
-      enumerable: true,
-      configurable: true,
-      writable: true
-    });
-  };
-  const tasks = [{
-    kind: "visit",
-    value,
-    ...detach ? { destination: { kind: "root" } } : {}
-  }];
-  for (let task = tasks.pop(); task !== void 0; task = tasks.pop()) {
-    if (task.kind === "leave") {
-      ancestors.delete(task.source);
-      continue;
-    }
-    if (task.kind === "array-item") {
-      if (!Object.prototype.hasOwnProperty.call(task.source, task.index)) return void 0;
-      tasks.push({
-        kind: "visit",
-        value: task.source[task.index],
-        ...task.target === void 0 ? {} : { destination: {
-          kind: "array",
-          target: task.target,
-          index: task.index
-        } }
-      });
-      continue;
-    }
-    if (task.kind === "object-property") {
-      tasks.push({
-        kind: "visit",
-        value: task.source[task.key],
-        ...task.target === void 0 ? {} : { destination: {
-          kind: "object",
-          target: task.target,
-          key: task.key
-        } }
-      });
-      continue;
-    }
-    const current2 = task.value;
-    if (current2 === null) {
-      assign(task.destination, null);
-      continue;
-    }
-    if (typeof current2 === "boolean" || typeof current2 === "string") {
-      assign(task.destination, current2);
-      continue;
-    }
-    if (typeof current2 === "number") {
-      if (!Number.isFinite(current2) || Object.is(current2, -0)) return void 0;
-      assign(task.destination, current2);
-      continue;
-    }
-    if (typeof current2 !== "object") return void 0;
-    if (ancestors.has(current2)) return void 0;
-    if (Array.isArray(current2)) {
-      if (!hasPlainArrayPrototype(current2)) return void 0;
-      const length = current2.length;
-      if (Reflect.ownKeys(current2).length !== length + 1) return void 0;
-      const target2 = detach ? [] : void 0;
-      if (target2 !== void 0) assign(task.destination, target2);
-      ancestors.add(current2);
-      tasks.push({
-        kind: "leave",
-        source: current2
-      });
-      for (let index = length - 1; index >= 0; index--) tasks.push({
-        kind: "array-item",
-        source: current2,
-        index,
-        ...target2 === void 0 ? {} : { target: target2 }
-      });
-      continue;
-    }
-    if (!hasPlainObjectPrototype(current2)) return void 0;
-    const keys = enumerableStringKeys(current2);
-    if (keys === void 0) return void 0;
-    const target = detach ? {} : void 0;
-    if (target !== void 0) assign(task.destination, target);
-    ancestors.add(current2);
-    tasks.push({
-      kind: "leave",
-      source: current2
-    });
-    for (let index = keys.length - 1; index >= 0; index--) {
-      const key = keys[index];
-      if (key === void 0) return void 0;
-      tasks.push({
-        kind: "object-property",
-        source: current2,
-        key,
-        ...target === void 0 ? {} : { target }
-      });
-    }
-  }
-  return detach ? root : true;
-}
-function snapshotJsonValue(value) {
-  return walkJsonValue(value, true);
-}
-function deepFreeze(value) {
-  const seen = /* @__PURE__ */ new WeakSet();
-  const pending = [{
-    kind: "visit",
-    node: value
-  }];
-  while (pending.length > 0) {
-    const task = pending.pop();
-    if (task === void 0) continue;
-    if (task.kind === "property") {
-      pending.push({
-        kind: "visit",
-        node: task.source[task.key]
-      });
-      continue;
-    }
-    const node = task.node;
-    if (node === null || typeof node !== "object") continue;
-    if (node instanceof AbortSignal) continue;
-    if (seen.has(node)) continue;
-    seen.add(node);
-    Object.freeze(node);
-    const keys = Object.keys(node);
-    for (let index = keys.length - 1; index >= 0; index--) {
-      const key = keys[index];
-      if (key === void 0) continue;
-      pending.push({
-        kind: "property",
-        source: node,
-        key
-      });
-    }
-  }
-  return value;
-}
+var RETRY_CODE_CHOICES = Object.freeze(Object.keys(LLM_FAILURE_CODES).filter((code) => "retryChoice" in LLM_FAILURE_CODES[code]));
+var STRUCTURED_CONTEXT_OVERFLOW = new RegExp(String.raw`(?:^|[^a-z0-9])context[\s_-](?:length|window)[\s_-]` + String.raw`(?:exceed(?:ed|s)?|overflow(?:ed)?|limit[\s_-]exceeded)(?:$|[^a-z0-9])`, "i");
+var TOO_LARGE_FOR_CONTEXT = new RegExp(String.raw`\b(?:request|prompt|input|messages?)\s+(?:is\s+|are\s+)?` + String.raw`too\s+(?:large|long)\s+for\s+(?:(?:this|the)\s+)?` + String.raw`(?:model(?:'s)?\s+)?context(?:\s+window)?\b`, "i");
+var EXCEEDS_MODEL_CONTEXT = new RegExp(String.raw`\b(?:input|prompt|request|messages?)\b.{0,40}` + String.raw`\b(?:exceed(?:s|ed)?|overflows?|is\s+larger\s+than)\b.{0,40}` + String.raw`\b(?:the\s+)?(?:model(?:'s)?\s+)?context(?:\s+(?:length|window))?\b`, "i");
 
 // node_modules/@deepseek-ai/dsh-llm/lib/types/assistant-stream.js
 function safeTime(value) {

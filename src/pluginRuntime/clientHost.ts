@@ -113,8 +113,40 @@ class OwnedClientSlots extends SlotRegistry {
 /** Only original Controller events are published; subscribing owns no execution or retention. */
 function createOwnedSessionRemotes(ctx:Context) {
   const listeners=new Map<string,Set<(...args:any[])=>void>>();
+  const toolResults={
+    async *watch(_request:{sessionId:string;seq:number},signal:AbortSignal) {
+      if(signal.aborted) return;
+      yield {available:false as const};
+      await new Promise<void>(resolve=>{
+        if(signal.aborted) return resolve();
+        signal.addEventListener('abort',()=>resolve(),{once:true});
+      });
+    },
+  };
   class OwnedSessionRemotes extends Service {
+    readonly toolResults=toolResults;
     constructor() {super(ctx,'remote');}
+    $stream(options:{name?:string;open:(signal:AbortSignal)=>AsyncIterable<any>;ended?:(accepted:boolean)=>Error;carrierFailed?:(error:unknown)=>void}) {
+      const lifetime=new AbortController();
+      return {
+        signal:lifetime.signal,
+        dispose:async()=>{lifetime.abort(new Error(`${options?.name||'stream'} disposed`));},
+        async *[Symbol.asyncIterator]() {
+          try {
+            const source=options.open(lifetime.signal);
+            for await (const value of source) {
+              if(lifetime.signal.aborted) break;
+              yield {value,accept(){}};
+            }
+          } catch(error) {
+            if(!lifetime.signal.aborted) {
+              options.carrierFailed?.(error);
+              throw error;
+            }
+          }
+        },
+      };
+    }
     $on(name:string,listener:(...args:any[])=>void) {
       if(!['api-session/added','api-session/removed','api-session/status','api-session/activity','api-session/error'].includes(name))
         throw new Error(`当前应用尚未提供此 DSH 事件：${name}`);
@@ -125,6 +157,7 @@ function createOwnedSessionRemotes(ctx:Context) {
     }
   }
   new OwnedSessionRemotes();
+  ctx.provide('remote.toolResults',toolResults);
   return {publish(name:string,args:any[]) {
     for(const listener of [...listeners.get(name)??[]]) {
       try {listener(...args);} catch(error) {console.error('[plugin] DSH 会话事件订阅失败：',error);}

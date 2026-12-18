@@ -15,7 +15,7 @@
 // 领域助手给"安全默认值"（不抛错、返回空值），未知导出用 Proxy 兜底并记名——
 // 目标是让模块能加载、界面能起来，而不是假装完整复刻 DSH。
 
-import { isAppendSurfaceEvent, isReplacementSurfaceEvent } from '@deepseek-ai/dsh-session/surface';
+import { isAppendSurfaceEvent, isReplacementSurfaceEvent } from '@deepseek-ai/dsh-session/types';
 import * as Events from './vendor/dsh-settings/event-projection.js';
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store';
 

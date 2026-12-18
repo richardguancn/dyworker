@@ -1,5 +1,6 @@
 import { Context } from '@deepseek-ai/cordis';
-import Sessions from '@deepseek-ai/dsh-session';
+import Sessions from '@deepseek-ai/dsh-session-store';
+import SessionDataPersisted from '@deepseek-ai/dsh-session-data-persisted';
 import Projections from '@deepseek-ai/dsh-session-projection';
 import FileSystem from '@deepseek-ai/dsh-fs-local';
 import SandboxPolicy from '@deepseek-ai/dsh-sandbox-policy';
@@ -36,13 +37,15 @@ export class PtcExecutor {
     }
     const ctx = this.ctx = new Context();
     try {
-      await ctx.plugin(Sessions); await ctx.plugin(Projections);
+      await ctx.plugin(Sessions); await ctx.plugin(SessionDataPersisted); await ctx.plugin(Projections);
       await ctx.plugin(FileSystem, { cwd: workspace });
       await ctx.plugin(SandboxPolicy, { mode: 'workspace-write', workspaceRoot: workspace });
       await ctx.plugin(LocalSubprocess); await ctx.plugin(RestrictedSandbox);
       const spawn = ctx.subprocess.spawn.bind(ctx.subprocess);
       ctx.subprocess.spawn = (spec: any) => spawn({ ...spec, env: { ...spec.env, ELECTRON_RUN_AS_NODE: '1', NODE_NO_WARNINGS: '1' } });
-      await ctx.plugin(NodePtcRuntime, { bootstrapPath: bootstrap, nodeExecutable: executable,
+      await ctx.plugin(NodePtcRuntime, {
+        executionMode: 'per-call',
+        launch: { kind: 'node-script', executable, bootstrapPath: bootstrap },
         timeoutMs: 120_000, maxTimeoutMs: 600_000, graceMs: 1000 });
       await ctx.fiber.await();
       return ctx;

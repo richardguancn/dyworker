@@ -19,7 +19,7 @@ test('本机操作移出内置插件目录后三个平台默认启用规则一�
       const entries = service.compose();
       assert.ok(entries.length >= 5);
       assert.deepEqual(entries.filter(row => !row.disabled).map(row => row.id),
-        []);
+        ['@deepseek-ai/dsh-client-ui-trajectory']);
     }
   } finally { Object.defineProperty(process, 'platform', original); }
 });

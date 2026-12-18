@@ -35,13 +35,12 @@ import fs from "node:fs/promises";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
-import { readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { pathToFileURL } from "node:url";
-import { entryListSchema } from '@deepseek-ai/cordis-plugin-include';
+import { parseEntryYaml, stringifyEntryYaml } from '@deepseek-ai/cordis-plugin-include';
 import { evaluatePluginCompatibility, readProfileVersionExemptions, setProfileVersionExemption } from '@deepseek-ai/dsh-app-boot';
 import { fileURLToPath } from 'node:url';
 
-const treeYaml = createRequire(import.meta.resolve('@deepseek-ai/cordis-plugin-include'))('js-yaml');
 import semver from "semver";
 
 declare module "@deepseek-ai/cordis" {
@@ -94,13 +93,13 @@ function normalizeRow(row: any) {
 }
 
 export function parseTree(text) {
-  const data = treeYaml.load(text || "", { schema: entryListSchema }) ?? [];
+  const data = parseEntryYaml(text || "") ?? [];
   if (!Array.isArray(data)) throw new Error(`${TREE_FILE} 顶层必须是条目数组`);
   return data.map(normalizeRow);
 }
 
 export function stringifyTree(rows) {
-  return HEADER + (rows.length ? treeYaml.dump(rows, { schema: entryListSchema, lineWidth: 120, noRefs: true }) : "[]\n");
+  return HEADER + (rows.length ? stringifyEntryYaml(rows, { lineWidth: 120 }) : "[]\n");
 }
 
 /** 判断某个 bundle 的 patch 是否会插入该 id（用于"这条是哪个包带来的"） */
@@ -150,6 +149,19 @@ function packageNameFromMissing(missing: string, profileDir: string): string {
   return name.includes("/") && name.endsWith("/") ? "" : name;
 }
 
+
+const OFFICIAL_TRAJECTORY_PLUGIN = "@deepseek-ai/dsh-client-ui-trajectory";
+const LEGACY_TRAJECTORY_PLUGIN = "dyworker-trajectory";
+
+function resolveHostTrajectoryDir(): string | null {
+  try {
+    const dir = hostPackageDir(OFFICIAL_TRAJECTORY_PLUGIN);
+    if (dir && existsSync(path.join(dir, "package.json"))) return dir;
+  } catch {
+    // 缺少官方轨迹包时跳过
+  }
+  return null;
+}
 
 export class PluginHostService extends Service {
   // loader 由 mountPluginHost 在构造时注入并持有，服务内部只用 this.loader。
@@ -231,6 +243,19 @@ export class PluginHostService extends Service {
       }
     };
     readDir(root, "");
+    if ((existsSync(path.join(root, "dyworker-context", "package.json")) || existsSync(path.join(root, "dyworker-terminal", "package.json")))
+      && !found.some((entry) => entry.name === OFFICIAL_TRAJECTORY_PLUGIN)) {
+      const trajectoryDir = resolveHostTrajectoryDir();
+      if (trajectoryDir) {
+        found.push({
+          id: OFFICIAL_TRAJECTORY_PLUGIN,
+          name: OFFICIAL_TRAJECTORY_PLUGIN,
+          dir: trajectoryDir,
+          supportedPlatforms: undefined,
+          defaultDisabled: false,
+        });
+      }
+    }
     return found;
   }
 
@@ -264,6 +289,7 @@ export class PluginHostService extends Service {
   activated = new Map<string, string>();
   isolatedIds = new Set<string>();
   sessionRequired = new Set<string>();
+  clientOnlyBuiltins = new Set<string>();
 
   constructor(ctx, config = {} as any) {
     super(ctx, "plugins");
@@ -378,6 +404,14 @@ export class PluginHostService extends Service {
       const list = Array.isArray(data?.bundles) ? data.bundles : [];
       this.bundles = list.filter((item) => item && typeof item.name === "string");
       this.overrides = data?.overrides && typeof data.overrides === "object" ? data.overrides : {};
+      if (LEGACY_TRAJECTORY_PLUGIN in (this.overrides as any)) {
+        const legacyPatch = (this.overrides as any)[LEGACY_TRAJECTORY_PLUGIN];
+        if (!(OFFICIAL_TRAJECTORY_PLUGIN in (this.overrides as any))) {
+          (this.overrides as any)[OFFICIAL_TRAJECTORY_PLUGIN] = legacyPatch;
+        }
+        delete (this.overrides as any)[LEGACY_TRAJECTORY_PLUGIN];
+        void this.persistBundles().catch(() => {});
+      }
     } catch {
       this.bundles = [];
       this.overrides = {};
@@ -439,7 +473,21 @@ export class PluginHostService extends Service {
       return { ok: true };
     }
     try {
-      this.baseRows = parseTree(text);
+      const parsed = parseTree(text);
+      const hasOfficialBuiltin = this.builtinPlugins().some((entry) => entry.name === OFFICIAL_TRAJECTORY_PLUGIN);
+      let migrated = false;
+      const nextRows: any[] = [];
+      for (const row of parsed) {
+        if (hasOfficialBuiltin && (row?.id === LEGACY_TRAJECTORY_PLUGIN || row?.name === LEGACY_TRAJECTORY_PLUGIN)) {
+          migrated = true;
+          const already = parsed.some((item) => item !== row && (item?.id === OFFICIAL_TRAJECTORY_PLUGIN || item?.name === OFFICIAL_TRAJECTORY_PLUGIN));
+          if (!already) nextRows.push({ ...row, id: OFFICIAL_TRAJECTORY_PLUGIN, name: OFFICIAL_TRAJECTORY_PLUGIN, builtin: true });
+          continue;
+        }
+        nextRows.push(row);
+      }
+      this.baseRows = nextRows;
+      if (migrated) void this.persist().catch(() => {});
       this.failures.delete('<tree>');
       return { ok: true };
     } catch (error: any) {
@@ -937,9 +985,20 @@ export class PluginHostService extends Service {
 
   /** 插件声明的客户端模块依赖图（依赖在前），以及解析不到的模块 */
   async clientModulePlan(target) {
-    const { manifest } = await this.clientEntriesOf(target);
+    const { row, manifest, entries: bundleEntries } = await this.clientEntriesOf(target);
     const client = manifest.dsh?.client || manifest.dyworker?.client || {};
-    const declared = [...(Array.isArray(client.inject) ? client.inject : []), ...(Array.isArray(client.external) ? client.external : [])].map(String);
+    const selfRequired = row.builtin && row.name === OFFICIAL_TRAJECTORY_PLUGIN
+      ? bundleEntries.flatMap((entry) => {
+          try {
+            return readStaticRequires(readFileSync(entry.file, "utf8")).filter((spec) => spec.startsWith("@deepseek-ai/"));
+          } catch {
+            return [];
+          }
+        })
+      : [];
+    const declared = row.builtin && row.name === OFFICIAL_TRAJECTORY_PLUGIN
+      ? [...new Set([...selfRequired, ...(Array.isArray(client.external) ? client.external : [])].map(String))]
+      : [...(Array.isArray(client.inject) ? client.inject : []), ...(Array.isArray(client.external) ? client.external : [])].map(String);
     // 除了声明，还要把 bundle 里**字面量 require** 到的可解析模块算进来：
     // 有的模块（如 dsh-client-ui-slots）没被声明，但会被别的模块 require。
     const roots = [...declared];
@@ -1111,6 +1170,24 @@ export class PluginHostService extends Service {
   async activate(row, creating) {
     row = normalizeRow(row);
     const resolved = this.resolveSpecifier(row.name);
+    if (row.builtin && row.name === OFFICIAL_TRAJECTORY_PLUGIN) {
+      // 官方原版轨迹插件的主机侧依赖 DSH 远端 Typert 服务，桌面宿主核心能力为其客户端视图半边。
+      const packageDir = this.packageDirOf(row.name);
+      const manifest = await readPackageManifest(packageDir);
+      if (!resolveClientEntries(manifest, packageDir).length) {
+        throw new Error(`内置轨迹插件缺少客户端入口：${row.name}`);
+      }
+      this.isolatedIds.add(row.id);
+      if (row.disabled === true) {
+        this.clientOnlyBuiltins.delete(row.id);
+        this.activeIds.delete(row.id);
+      } else {
+        this.clientOnlyBuiltins.add(row.id);
+        this.activeIds.add(row.id);
+      }
+      this.activated.set(row.id, await this.activationSignature(row));
+      return resolved;
+    }
     // 含 DSH 插件的组整体交给官方会话加载器，保留组内提供服务和依赖等待。
     if (row.group && Array.isArray(row.config) && await this.containsDshPlugin(row.config)) {
       this.isolatedIds.add(row.id);
@@ -1201,6 +1278,7 @@ export class PluginHostService extends Service {
   }
   async deactivate(id: string) {
     this.sessionRequired.delete(id);
+    this.clientOnlyBuiltins.delete(id);
     await this.ctx.get('dshRuntime')?.stopOwners([id]);
     const remote = this.remote.get(id);
     if (remote) {
@@ -1264,6 +1342,7 @@ export class PluginHostService extends Service {
   /** 读取官方 loader 的真实 fiber，待依赖不能显示成已启动。 */
   runtimeState(id: string, disabled = false) {
     if (disabled) return { state: "disabled", active: false, missingServices: [] };
+    if (this.clientOnlyBuiltins.has(id)) return { state: "active", active: true, missingServices: [] };
     if (this.remote.has(id)) return { state: "active", active: true, missingServices: [] };
     if (this.failures.has(id)) return { state: "failed", active: false, missingServices: [] };
     if (this.sessionRequired.has(id)) return { state: "session-required", active: false, missingServices: [] };
@@ -1365,7 +1444,7 @@ export class PluginHostService extends Service {
         if (this.isolatedIds.has(id) || !this.activated.has(id)) await this.activate(current, true);
         else await (this.loader as any).update(id, { disabled: !enabled });
         await this.loader.await();
-        if (!this.remote.has(id)) { try { await this.loader.resolve(id).fiber?.await(); } catch {} }
+        if (!this.remote.has(id) && !this.clientOnlyBuiltins.has(id)) { try { await this.loader.resolve(id).fiber?.await(); } catch {} }
         if (enabled) { this.failures.delete(id); if (this.runtimeState(id).active) this.activeIds.add(id); }
         else this.activeIds.delete(id);
         results.push({ id, ok: true });

@@ -10,6 +10,7 @@ import {createSessionHistory} from '../electron/host/dsh-runtime/session-history
 import {OfficialDshSession} from '../electron/host/dsh-runtime/full-session.mts';
 import {createSessionHistoryClient} from '../src/pluginRuntime/sessionHistory.ts';
 import {createHost,disposeHost} from '../electron/host/context.mts';
+import {createTestDshSession} from './helpers/dsh-session.mjs';
 
 const address={kind:'session',sessionId:'operations-root'};
 const signal=()=>new AbortController().signal;
@@ -22,13 +23,13 @@ const carrier=runtime=>async input=>{
 async function fixture(t){
   const dir=await directory(t),ctx=await createOfficialDshContext({dataDir:dir,workspacePath:dir});
   t.after(async()=>{await ctx.fiber.dispose();await fs.rm(dir,{recursive:true,force:true});});const history=createSessionHistory(ctx,address.sessionId,dir);
-  const root=ctx.sessions.create(address.sessionId,{meta:{cwd:dir}});
+  const root=createTestDshSession(ctx,address.sessionId,{meta:{cwd:dir}});
   return {ctx,root,request:(action,payload,abort=signal())=>history.request(action,payload,abort)};
 }
 
 test('原始搜索在排名前限定根任务，其他任务大量命中也不会挤掉本任务；非法内容和取消明确失败',async t=>{
   const {ctx,root,request}=await fixture(t);
-  for(let i=0;i<65;i++)text(ctx.sessions.create(`foreign-${i}`,{meta:{cwd:root.header.cwd}}),'searchmarker searchmarker 外部资料');
+  for(let i=0;i<65;i++)text(createTestDshSession(ctx,`foreign-${i}`,{meta:{cwd:root.header.cwd}}),'searchmarker searchmarker 外部资料');
   text(root,'当前任务自己的 searchmarker 内容');
   const found=await request('history-search',{address,query:' searchmarker '});
   assert.deepEqual(found.items.map(row=>row.sessionId),[address.sessionId]);assert.equal(found.hasMore,false);

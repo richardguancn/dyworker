@@ -1506,7 +1506,7 @@ function attachPersistence(api, name) {
   });
 }
 function devFreeze(value) {
-  return freeze(value, true);
+  return value;
 }
 
 // vendor/dsh-conversation-assembly/packages/client/ui-conversation/src/client/contract/request-inspection.ts
@@ -1534,7 +1534,7 @@ function inspectRequestPrompt(previous, event, system) {
   };
 }
 
-// node_modules/@deepseek-ai/dsh-session/lib/types/surface.js
+// node_modules/@deepseek-ai/dsh-session/src/surface.ts
 var SURFACE_EVENT_TYPES = /* @__PURE__ */ new Set([
   "system/message",
   "developer/message",
@@ -1543,8 +1543,7 @@ var SURFACE_EVENT_TYPES = /* @__PURE__ */ new Set([
   "tool/result"
 ]);
 function isSurfaceEvent(event) {
-  if (!SURFACE_EVENT_TYPES.has(event.type))
-    return false;
+  if (!SURFACE_EVENT_TYPES.has(event.type)) return false;
   const candidate = event;
   return candidate.surfaceOp !== void 0;
 }

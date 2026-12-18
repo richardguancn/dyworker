@@ -7,28 +7,63 @@ import path from 'node:path';
 const BUFFER_LIMIT = 1024 * 1024;
 const size = (value, fallback, max) => Number.isFinite(value) ? Math.min(max, Math.max(2, Math.round(value))) : fallback;
 
+const isAlive = pid => {
+  try { process.kill(pid, 0); return true; }
+  catch (error) { return error?.code === 'EPERM'; }
+};
+
 function terminate(terminal, inspectProcesses) {
   const stopShell = () => {
     try { if (process.platform !== 'win32') process.kill(-terminal.pid, 'SIGHUP'); } catch {}
     try { terminal.kill(); } catch {}
     try { terminal.destroy?.(); } catch {}
   };
-  if (process.platform === 'win32') { stopShell(); return; }
+  if (process.platform === 'win32' || !Number.isInteger(terminal?.pid) || terminal.pid <= 0) {
+    stopShell();
+    return;
+  }
+  // A child forked right before close can swallow SIGHUP in its shell signal
+  // queue prior to execve, or ignore SIGHUP. Follow up only for survivors.
+  const escalate = (targets, pgids, seen) => {
+    const signalAlive = (pids, signal) => {
+      const alivePids = pids.filter(isAlive);
+      if (alivePids.length === 0) return [];
+      const groups = new Set();
+      for (const pid of alivePids) {
+        const pgid = pgids.get(pid);
+        if (pgid && (pgid === terminal.pid || seen.has(pgid))) groups.add(pgid);
+      }
+      for (const pgid of groups) {
+        try { process.kill(-pgid, signal); } catch {}
+      }
+      for (const pid of [...alivePids].reverse()) {
+        try { process.kill(pid, signal); } catch {}
+      }
+      return alivePids;
+    };
+    const termTimer = setTimeout(() => {
+      const remaining = signalAlive(targets, 'SIGTERM');
+      if (remaining.length === 0) return;
+      const killTimer = setTimeout(() => { signalAlive(remaining, 'SIGKILL'); }, 500);
+      killTimer.unref?.();
+    }, 150);
+    termTimer.unref?.();
+  };
   // Interactive shells put jobs in separate process groups. Find descendants
   // before stopping the shell, while their parent relationship still exists.
   const stopDescendants = (error, stdout) => {
+    const descendants = [terminal.pid];
+    const seen = new Set(descendants);
+    const pgids = new Map([[terminal.pid, terminal.pid]]);
     if (!error) {
       const children = new Map();
-      const pgids = new Map();
-      for (const line of stdout.trim().split('\n')) {
+      for (const line of String(stdout || '').trim().split('\n')) {
         const [pid, parent, pgid] = line.trim().split(/\s+/).map(Number);
         if (!Number.isInteger(pid) || pid <= 0 || !Number.isInteger(parent)) continue;
         if (!children.has(parent)) children.set(parent, []);
         children.get(parent).push(pid);
         if (Number.isInteger(pgid) && pgid > 0) pgids.set(pid, pgid);
       }
-      const descendants = [terminal.pid];
-      const seen = new Set(descendants);
       for (let index = 0; index < descendants.length; index++) {
         for (const pid of children.get(descendants[index]) || []) {
           if (!seen.has(pid)) { seen.add(pid); descendants.push(pid); }
@@ -47,10 +82,14 @@ function terminate(terminal, inspectProcesses) {
       }
     }
     stopShell();
+    escalate(descendants, pgids, seen);
   };
   try {
     inspectProcesses('/bin/ps', ['-axo', 'pid=,ppid=,pgid='], { timeout: 5000, maxBuffer: 4 * 1024 * 1024 }, stopDescendants);
-  } catch { stopShell(); }
+  } catch {
+    stopShell();
+    escalate([terminal.pid], new Map([[terminal.pid, terminal.pid]]), new Set([terminal.pid]));
+  }
 }
 
 /** Sessions are owned by their renderer, including output replay and teardown. */
