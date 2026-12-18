@@ -7,8 +7,10 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { SubprocessSpawnSpec } from "@deepseek-ai/dsh-subprocess";
 import { COMPUTER_USE_TOOL_PREFIX } from "../computer-use.mts";
+import { spawnDshNodeWorker } from "../host/dsh-runtime/node-worker.mts";
 import type { DesktopCursorActionKind, DesktopCursorEvent } from "./computer-use-runtime.mts";
 import type { LinuxComputerUseRuntimeLike, LinuxCuaCallContext } from "./linux-cua-provider.mts";
+import { MAC_CUA_APP, macCuaHelperPath } from "./mac-cua-helper.mts";
 
 export const OFFICIAL_CUA_RAW_TOOL_NAME = "cua_run_code";
 export const OFFICIAL_CUA_TOOL_NAME = `${COMPUTER_USE_TOOL_PREFIX}${OFFICIAL_CUA_RAW_TOOL_NAME}`;
@@ -127,7 +129,7 @@ function pointerGestureToAction(gesture: any): DesktopCursorActionKind {
 }
 
 const DEFAULT_CUA_TOOL_DESCRIPTION = [
-  "在宿主机后台安全执行 TypeScript 桌面自动化脚本（官方 DSH Computer Use）。",
+  "在宿主机后台安全执行 TypeScript 桌面自动化脚本（DYWorker Computer Use）。",
   "全局变量 `cua` 已就绪，并在同一会话内保持 `app` / `win` 对象与窗口上下文；默认拦截系统键鼠输入，不抢占用户鼠标键盘。",
   "常用流程：",
   "1) 用 `await cua.listApps()` 列出运行中的应用，按 displayName 或 id 查找。将返回的 id 原样传给 cua.getApp，例如 `const app = await cua.getApp('com.apple.Safari')`。",
@@ -245,7 +247,7 @@ export function createOfficialCuaHost(options: OfficialCuaHostOptions = {}): Off
 
   async function ensureReady(): Promise<any> {
     if (disposed) throw new Error("OfficialCuaHost 已释放");
-    if (!supported) throw new Error(`当前平台（${platform}）不支持官方 DSH Computer Use`);
+    if (!supported) throw new Error(`当前平台（${platform}）不支持 DYWorker Computer Use`);
     if (readyPromise) return readyPromise;
 
     readyPromise = (async () => {
@@ -335,7 +337,7 @@ export function createOfficialCuaHost(options: OfficialCuaHostOptions = {}): Off
 
         const rawSpawn = hostCtx.subprocess.spawn.bind(hostCtx.subprocess);
         hostCtx.subprocess.spawn = (spec: SubprocessSpawnSpec) =>
-          rawSpawn(withCuaWorkerEnvironment(spec, selfExec, selfReal));
+          spawnDshNodeWorker(rawSpawn, withCuaWorkerEnvironment(spec, selfExec, selfReal), platform);
 
         await hostCtx.plugin(LocalSandbox);
         await hostCtx.plugin(ComputerUseRegistry);
@@ -397,6 +399,7 @@ export function createOfficialCuaHost(options: OfficialCuaHostOptions = {}): Off
         const needsExplicitLaunch = unpackedBootstrap !== rawBootstrap || Boolean(process.versions?.electron);
 
         await hostCtx.plugin(providerMod, {
+          ...(platform === "darwin" ? { helperPath: macCuaHelperPath(options.resourcesPath) } : {}),
           blockSystemInput,
           offerSkill: false,
           screenshotTarget: { longEdge: 1568, maxBytes: 4 * 1024 * 1024 },
@@ -491,7 +494,7 @@ export function createOfficialCuaHost(options: OfficialCuaHostOptions = {}): Off
         : await access.systemStatus();
       if (status.platform !== "darwin") throw new Error("无法读取 macOS 权限状态");
       return {
-        application: status.launchApplication?.name || "DSH Computer Use.app",
+        application: status.launchApplication?.name || MAC_CUA_APP,
         accessibility: status.accessibility,
         screenRecording: status.screenRecording,
       };
@@ -513,7 +516,7 @@ export function createOfficialCuaHost(options: OfficialCuaHostOptions = {}): Off
 
     async call(args: Record<string, any> = {}, context: OfficialCuaCallContext = {}): Promise<OfficialCuaCallResult> {
       if (!this.isSupported()) {
-        return { ok: false, result: `当前平台（${platform}）不支持官方 DSH Computer Use` };
+        return { ok: false, result: `当前平台（${platform}）不支持 DYWorker Computer Use` };
       }
       const code = typeof args.code === "string" ? args.code : "";
       if (!code.trim()) {

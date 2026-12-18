@@ -14,6 +14,7 @@ import { cpSync, existsSync, mkdirSync, rmSync } from "node:fs";
 import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
+import { buildMacComputerUse } from "./build-mac-computer-use.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const outDir = path.join(root, "dist", "electron");
@@ -41,6 +42,7 @@ const tsc = spawnSync(process.execPath, [tscBin, "-p", "tsconfig.electron.json"]
 if (tsc.status !== 0) {
   process.exit(tsc.status ?? 1);
 }
+if (process.platform === "darwin") buildMacComputerUse(root, outDir);
 
 // 产物自检：桥接文件或入口缺失时明确失败，不要产出一个「界面能开、保存全哑」的包。
 const required = [...staticAssets, "main.mjs", "linux-window-shadow.mjs", "scripts/linux_window_shadow.py", "scripts/windows_acl_startup.cjs", "scripts/windows_command_runner.cjs", "scripts/windows_package_probe.cjs", "scripts/decision_server.py", "assets/icon-light.png", "assets/icon-dark.png", "assets/dock-light.png", "assets/dock-dark.png", 'host/dsh-runtime/vendor/session-history.mjs'];

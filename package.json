@@ -226,7 +226,6 @@
       "dist/electron/scripts/decision_server.py",
       "node_modules/**/*",
       "builtin-plugins/curated/**/*",
-      "node_modules/@deepseek-ai/dsh-cua-macos/native/**/*",
       "node_modules/@deepseek-ai/dsh-cua-windows/native/**/*",
       "node_modules/@deepseek-ai/dsh-cua-animations/native/**/*"
     ],
@@ -250,9 +249,12 @@
     "files": [
       "dist/client/**/*",
       "dist/electron/**/*",
+      "!dist/electron/Helpers/**",
       "package.json",
       "builtin-plugins/**/*",
       "!node_modules/**/*.map",
+      "!node_modules/@deepseek-ai/dsh-cua-macos/native/**",
+      "!node_modules/@deepseek-ai/dsh-cua-macos/cua-helper.json",
       "!node_modules/**/*.d.ts",
       "!node_modules/**/*.d.mts",
       "!node_modules/**/*.d.cts",
@@ -300,7 +302,6 @@
       "icon": "build/icon.icns",
       "artifactName": "dyworker-${version}-${arch}.${ext}",
       "signIgnore": [
-        "/node_modules/@deepseek-ai/dsh-cua-macos/native/bin/darwin-(?:arm64|x64)/[a-f0-9]{64}/DSH Computer Use\\.app(?:/|$)",
         "\\.(?:nib|pak|dat|bin|asar|png|jpe?g|gif|icns|xlsx|pptx|docx|json|wasm|bcmap|icc|pfb|ttf|otf|woff2?)$",
         "/node-llama-cpp/llama/gitRelease\\.bundle$"
       ]

@@ -18,7 +18,6 @@ module.exports = {
   mac: {
     ...build.mac,
     extraResources: [],
-    signIgnore: (build.mac.signIgnore || []).filter((pattern) => !pattern.includes('DSH Computer Use')),
     target: ['mas'],
   },
   mas: {
