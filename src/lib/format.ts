@@ -63,6 +63,14 @@ export function defaultNextRun() {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:00`;
 }
 
+export function toDateTimeLocalValue(iso?: string): string {
+  if (!iso) return defaultNextRun();
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return defaultNextRun();
+  const pad = (value: number) => String(value).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
 export function formatFileSize(bytes?: number): string {
   if (typeof bytes !== "number" || !Number.isFinite(bytes) || bytes <= 0) return "";
   if (bytes < 1024) return `${Math.round(bytes)} B`;

@@ -98,6 +98,7 @@ function linuxHarness({
   const calls = [];
   let stateCalls = 0;
   let currentRev = revision;
+  let lastObservedRev;
   const runtime = createComputerUseRuntime(
     { command: "unused", platform: "linux", arch: "x64", kind: "cua-driver", env: sharedInput ? { DYWORKER_CUA_ALLOW_SHARED_INPUT: "1" } : {} },
     () => ({
@@ -150,6 +151,7 @@ function linuxHarness({
         if (name === "get_window_state") {
           stateCalls++;
           const rev = typeof currentRev === "function" ? currentRev(stateCalls) : currentRev;
+          lastObservedRev = rev;
           const png = stateCalls === 1 ? initialPng : (typeof freshPng === "function" ? freshPng(stateCalls) : freshPng);
           const elList = typeof elements === "function" ? elements(stateCalls) : elements;
           const md = typeof treeMarkdown === "function" ? treeMarkdown(stateCalls) : treeMarkdown;
@@ -172,7 +174,8 @@ function linuxHarness({
           return { isError: true, errorCode: "background_unavailable", text: "background_unavailable: XSendEvent rejected", images: [] };
         }
         const expectedRev = typeof currentRev === "function" ? currentRev(stateCalls) : currentRev;
-        if (args.ui_tree_revision != null && args.ui_tree_revision !== expectedRev) {
+        if ((args.ui_tree_revision != null && args.ui_tree_revision !== expectedRev)
+          || (lastObservedRev !== undefined && lastObservedRev !== expectedRev)) {
           return { isError: true, errorCode: "stale_revision", text: "stale_revision: revision mismatch", images: [] };
         }
         return { text: "ok", images: [] };
@@ -363,7 +366,7 @@ test("Linux reviewer 模式：审核观察走 get_window_state，服从用户钩
   assert.ok(revCalls.filter(c => c.name === "get_window_state").length >= 2);
   const clickCall = revCalls.find(c => c.name === "click");
   assert.equal(clickCall.args.delivery_mode, "background");
-  assert.equal(clickCall.args.ui_tree_revision, 1);
+  assert.equal(clickCall.args.ui_tree_revision, undefined);
   assert.ok(result.executedMessages.some(m => m.role === "tool" && /界面修订号过期/.test(m.content)));
   void stateCall;
   void calls;

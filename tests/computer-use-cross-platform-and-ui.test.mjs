@@ -497,6 +497,17 @@ test("AI 悬浮光标浮窗不抢焦点、隔离动作不弹主屏、支持快�
   assert.equal(createdWindows[0].visible, true);
   assert.match(createdWindows[0].scripts.at(-1), /__dywShowCursor\?\.\(""/);
 
+  // 任务退出/暂停调用 hide() 后立即隐藏指针且清除 lastPoint（后续重启开关不会把旧任务光标复活）
+  overlay.hide();
+  assert.equal(createdWindows[0].visible, false);
+  assert.ok(createdWindows[0].scripts.at(-1).includes("__dywHideCursor"));
+  const scriptsBeforeToggle = createdWindows[0].scripts.length;
+  overlay.setEnabled(false);
+  overlay.setEnabled(true);
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(createdWindows[0].visible, false);
+  assert.equal(createdWindows[0].scripts.length, scriptsBeforeToggle + 1);
+
   overlay.dispose();
   assert.equal(createdWindows[0].destroyed, true);
 });
@@ -699,4 +710,108 @@ test("真实验收契约：人工接管动作参数 100% 符合真实 @trycua/cu
     inStream.end();
     await workerLoop;
   }
+});
+
+test("动态窗口审核期复核：ui_tree_revision 跳变但目标控件语义与位置未变时放行，控件消失时仍拦截", async () => {
+  let currentRevision = 1001;
+  let includeButton = true;
+  let capturedNativeArgs = null;
+
+  const client = {
+    connect: async () => {},
+    tools: [
+      { name: "get_window_state", description: "read", inputSchema: { type: "object", properties: {} } },
+      { name: "list_apps", description: "apps", inputSchema: { type: "object", properties: {} } },
+      {
+        name: "click",
+        description: "click",
+        inputSchema: {
+          type: "object",
+          properties: {
+            pid: { type: "integer" },
+            window_id: { type: "integer" },
+            element_token: { type: "string" },
+          },
+        },
+      },
+    ],
+    async callTool(name, rawArgs) {
+      if (name === "get_window_state") {
+        const elements = includeButton
+          ? [{ element_token: `s0000002a:${currentRevision}`, element_index: 1, role: "button", label: "提交", frame: { x: 100, y: 200, w: 80, h: 30 } }]
+          : [{ element_token: `s0000002a:${currentRevision}`, element_index: 1, role: "staticText", label: "加载中", frame: { x: 100, y: 200, w: 80, h: 30 } }];
+        return {
+          text: includeButton ? "1 button 提交" : "1 staticText 加载中",
+          images: [],
+          structuredContent: {
+            pid: 1234,
+            window_id: 42,
+            ui_tree_revision: currentRevision,
+            elements,
+          },
+          isError: false,
+        };
+      }
+      if (name === "click") {
+        capturedNativeArgs = rawArgs;
+        return { text: "clicked", images: [], isError: false };
+      }
+      if (name === "list_apps") {
+        return { text: "app", structuredContent: { apps: [{ pid: 1234, running: true, active: false }] }, images: [], isError: false };
+      }
+      return { text: "ok", images: [], isError: false };
+    },
+    async close() {},
+  };
+
+  const runtime = createComputerUseRuntime(
+    { command: "mock-cua", args: [], platform: "darwin" },
+    () => client,
+  );
+  await runtime.definitions();
+  const obs = await runtime.call(`${COMPUTER_USE_TOOL_PREFIX}get_window_state`, { pid: 1234, window_id: 42 }, { sessionId: "s", runId: "r" });
+  assert.equal(obs.ok, true, obs.result);
+  const obsId = obs.result.match(/观察编号：([^\n]+)/)?.[1]?.trim();
+  const token = "s0000002a:1001";
+
+  // 思考期间整窗 ui_tree_revision 跳变，但目标按钮仍存在原位 -> 审核复核应放行
+  currentRevision = 999999;
+  const reviewOk = await runtime.call(
+    `${COMPUTER_USE_TOOL_PREFIX}get_window_state`,
+    { pid: 1234, window_id: 42, observation_id: obsId },
+    {
+      sessionId: "s",
+      runId: "r",
+      review: true,
+      reviewAction: { name: "click", args: { pid: 1234, window_id: 42, observation_id: obsId, element_token: token } },
+    },
+  );
+  assert.equal(reviewOk.ok, true, reviewOk.result);
+
+  // 目标控件消失 -> 审核复核仍必须拒绝
+  includeButton = false;
+  const reviewMissing = await runtime.call(
+    `${COMPUTER_USE_TOOL_PREFIX}get_window_state`,
+    { pid: 1234, window_id: 42, observation_id: obsId },
+    {
+      sessionId: "s",
+      runId: "r",
+      review: true,
+      reviewAction: { name: "click", args: { pid: 1234, window_id: 42, observation_id: obsId, element_token: token } },
+    },
+  );
+  assert.equal(reviewMissing.ok, false);
+  assert.match(reviewMissing.result, /目标控件已消失/);
+
+  // 恢复控件后执行动作，不应再把整窗 ui_tree_revision 透传给底层 click
+  includeButton = true;
+  const execRes = await runtime.call(
+    `${COMPUTER_USE_TOOL_PREFIX}click`,
+    { pid: 1234, window_id: 42, observation_id: obsId, element_token: token },
+    { sessionId: "s", runId: "r" },
+  );
+  assert.equal(execRes.ok, true, execRes.result);
+  assert.equal(capturedNativeArgs.ui_tree_revision, undefined);
+
+  await runtime.stopAll();
 });

@@ -3,7 +3,7 @@ import { createRequire } from 'node:module';
 import test from 'node:test';
 
 const require = createRequire(import.meta.url);
-const { build } = require('../package.json');
+const { build, scripts } = require('../package.json');
 const developerId = require('../build/mac-developer-id.cjs');
 const rules = build.mac.signIgnore.map(pattern => new RegExp(pattern));
 const ignored = file => rules.some(rule => rule.test(file));
@@ -14,6 +14,7 @@ test('普通包和 Developer ID 包共用资源签名规则，并保留正式签
   assert.equal(developerId.forceCodeSigning, true);
   assert.equal(developerId.mac.hardenedRuntime, true);
   assert.equal(build.mac.timestamp, undefined, '正式签名仍使用默认可信时间戳');
+  assert.equal(scripts['package:mac:signed'], 'node scripts/build.mjs package mac-signed');
 });
 
 test('语言、字体、PDF 资源及内置文档不逐个请求签名', () => {
@@ -43,4 +44,17 @@ test('应用、辅助程序和所有原生模块继续签名，其他 bundle 也
     `${app}/Contents/Resources/app.asar.unpacked/node_modules/node-llama-cpp/llama/gitReleaseXbundle`,
   ];
   for (const file of executables) assert.equal(ignored(file), false, file);
+});
+
+test('保留原版 DSH Computer Use 及其内部程序的签名，避免 macOS 无法沿用已有授权', () => {
+  for (const arch of ['arm64', 'x64']) {
+    const root = app + '/Contents/Resources/app.asar.unpacked/node_modules/@deepseek-ai/dsh-cua-macos/native/bin/darwin-' + arch + '/' + 'a'.repeat(64);
+    const helper = root + '/DSH Computer Use.app';
+    for (const subpath of ['', '/Contents/MacOS/dsh-cua-native', '/Contents/Helpers/dsh-app-cast-helper']) {
+      assert.equal(ignored(helper + subpath), true);
+    }
+    assert.equal(ignored(helper + '.other'), false);
+    assert.equal(ignored(root + '/unrelated.node'), false);
+    assert.equal(ignored(app + '/Contents/Helpers/DSH Computer Use.app'), false);
+  }
 });

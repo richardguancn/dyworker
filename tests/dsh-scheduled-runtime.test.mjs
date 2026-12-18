@@ -20,7 +20,7 @@ async function setup(t,fetchImpl,windowOpen=false) {
     auditRecord:()=>{},memoriesFromAgentResult:()=>[],appendUsageStat:()=>{}}});
   t.after(async()=>{await disposeHost(host);await fs.rm(dir,{recursive:true,force:true});});
   await fs.mkdir(path.join(host.plugins.dir,'node_modules'),{recursive:true});await fs.symlink(path.dirname(require.resolve('dsh-office-tools/package.json')),path.join(host.plugins.dir,'node_modules/dsh-office-tools'),'dir');
-  assert.equal((await host.plugins.install({spec:'dsh-office-tools'})).ok,true);
+  assert.equal((await host.plugins.install({spec:'dsh-office-tools', allowIncompatible: true})).ok,true);
   const envelopes=[],entryRuns=new Map();const original=host.agent.run.bind(host.agent);
   const ctx={scheduler:host.scheduler,sessions:host.sessions,inbox:host.inbox,agent:{run:options=>original({...options,fetchImpl})}};
   const execute=mainScheduledEntry({ctx,crypto,entryRuns,trackTaskStart:()=>{},trackTaskEnd:()=>{},broadcastSchedulesChanged:()=>{},

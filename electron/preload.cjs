@@ -152,6 +152,7 @@ contextBridge.exposeInMainWorld("dyworker", {
     ipcRenderer.on("browser-control:resumed", listener);
     return () => ipcRenderer.removeListener("browser-control:resumed", listener);
   },
+  macComputerUsePermissions: (request, locale) => ipcRenderer.invoke("computer-use:mac-permissions", { request, locale }),
   getIsolatedDesktopStatus: () => ipcRenderer.invoke("isolated-desktop:status"),
   captureIsolatedDesktopFrame: (payload) => ipcRenderer.invoke("isolated-desktop:capture-frame", payload),
   sendIsolatedDesktopInput: (payload) => ipcRenderer.invoke("isolated-desktop:input", payload),

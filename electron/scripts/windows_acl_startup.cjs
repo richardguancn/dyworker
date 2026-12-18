@@ -5,10 +5,10 @@ const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 
 try {
-  // @deepseek-ai/dsh-sandbox-windows-acl 0.2.1-alpha.1。升级依赖时须重验 Windows 桌面进程。
-  const target = realpathSync(path.join(path.dirname(process.argv[1]), 'types-Cl_DXjhk.js'));
+  // @deepseek-ai/dsh-sandbox-windows-acl 0.3.0-rc.3。升级依赖时须重验 Windows 桌面进程。
+  const target = realpathSync(path.join(path.dirname(process.argv[1]), 'types-DXWX0PXB.js'));
   const original = readFileSync(target);
-  const expectedHash = '0bb3a34508785bdc34626542f9358d398fd9f60fdaf4b48201dfdff2122f25fc';
+  const expectedHash = '3a769a66d96b0673c2aef852639ab11c87bb53b286881ea010a469a46ae8eba4';
   if (createHash('sha256').update(original).digest('hex') !== expectedHash) {
     throw new Error('当前 Windows 命令保护组件与已验证版本不同');
   }

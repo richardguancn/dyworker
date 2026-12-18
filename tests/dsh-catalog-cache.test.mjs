@@ -14,6 +14,9 @@ import {ApiSessionList} from '../electron/host/dsh-runtime/vendor/session-histor
 import {readPluginCatalogCache} from '../electron/host/dsh-runtime/catalog-cache.mts';
 import {listDshSessions} from '../electron/host/dsh-runtime/global-catalog.mts';
 import {OfficialDshSession} from '../electron/host/dsh-runtime/full-session.mts';
+import {createTestDshSession} from './helpers/dsh-session.mjs';
+import {buildSessionHeader,checkSessionLog} from '@deepseek-ai/dsh-session';
+import {ArraySessionData} from '@deepseek-ai/dsh-session-data';
 const require=createRequire(import.meta.url);
 const generic=`import {z} from 'zod';
 export const inject=['sessionProjections'];
@@ -43,14 +46,14 @@ async function fixture(t,{isolatedTemp=false}={}){
   const ctx=await createOfficialDshContext({dataDir:sourceDir,workspacePath:workspace});
   try{
    new ApiSessionList(ctx,16);await mountDshProfile(ctx,{...input,dataDir:sourceDir});
-   const session=ctx.sessions.create('cache-root',{meta:{cwd:workspace}});
+   const session=createTestDshSession(ctx,'cache-root',{meta:{cwd:workspace}});
    ctx.sessionTitle.rename(session,'原始缓存标题');
    session.append('user/message',createUserMessage({source:{kind:'user'},content:[{type:'text',text:'真实目录记录'}]}),{surfaceOp:'append'});
    const handle=await ctx.sessionPersistence.create(session.header);
    try{await handle.append(session.snapshotEvents());await handle.flush();}finally{await handle.close();}
    await ctx.sessionProjectionCache.write(session);
    input.headers=[session.header];
-   const expected=ctx.sessionProjectionCache.cachedSnapshot(session.header);
+   const expected=ctx.sessionProjections.getProjectionsFromCache(session.header);
    await host.sessions.upsert({id:'cache-root',runtime:'dsh',workspacePath:workspace,createdAt:new Date(session.header.createdAt).toISOString(),messages:[]});
    return expected;
   }finally{await ctx.fiber.dispose();}
@@ -139,8 +142,9 @@ test('运行中的目录提示可以落后，最终保存统计以完整读取�
  try{
   const list=new ApiSessionList(ctx,16);await mountDshProfile(ctx,{...input,dataDir:input.sourceDir});
   // 准备但不挂入运行目录的 Session 不发布事件；已有提示不会自行折叠后续记录。
-  const session=ctx.sessions.prepare('cache-root',{meta:{cwd:input.workspacePath}});header=session.header;
+  const session=createTestDshSession(ctx,'cache-root',{meta:{cwd:input.workspacePath}});header=session.header;
   assert.equal(ctx.sessionProjections.snapshot(session).values['catalog-test'],10);
+  await ctx.sessionProjectionCache.write(session);
   for(const text of ['第一条尚未计入提示的记录','第二条尚未计入提示的记录'])
    session.append('user/message',createUserMessage({source:{kind:'user'},content:[{type:'text',text}]}),{surfaceOp:'append'});
   // 同步比较，不靠等待时间碰运气：目录只取现有提示，完整读取才推进统计。
@@ -161,7 +165,7 @@ test('真实父子任务均使用已保存的插件统计，冷读取没有新�
  const {host,input,plugin,list}=await fixture(t);await plugin();
  await host.dshRuntime.request('','session-create',{cwd:input.workspacePath,sessionId:'cache-root'});let calls=0;
  const runtime=new OfficialDshSession({...input,dataDir:input.sourceDir,sessionId:'cache-root',approve:async()=>true,
-  async *generate(request){calls++;const block=calls===1?{type:'tool-call',id:'child',name:'subagent',arguments:JSON.stringify({description:'实际缓存子任务',prompt:'子任务',run_in_background:false})}
+  async *generate(request){calls++;const block=calls===1?{type:'tool-call',id:'child',name:'subagent',arguments:JSON.stringify({description:'实际缓存子任务',prompt:'子任务'})}
    :{type:'text',text:request.sessionId==='cache-root'?'父任务':'子任务'};
    yield {type:'block-start',index:0,blockType:block.type};yield {type:'block-end',index:0,block};
    yield {type:'finish',reason:{kind:block.type==='tool-call'?'tool-calls':'stop'}};
@@ -172,7 +176,7 @@ test('真实父子任务均使用已保存的插件统计，冷读取没有新�
   const rows=(await runtime.request('history-list',{address:{kind:'session',sessionId:'cache-root'}})).items;
   for(const row of rows){
    const address=row.sessionId==='cache-root'?{kind:'session',sessionId:'cache-root'}
-    :{kind:'subagent',parentSessionId:row.parentSessionId,childSessionId:row.sessionId,mode:'one-shot'};
+    :{kind:'subagent',parentSessionId:row.parentSessionId,childSessionId:row.sessionId,mode:'continuable'};
    // history-list 是可能尚未刷新的提示；与保存结果比较前必须取得同一任务的完整统计。
    const state=await runtime.request('history-state',{address});expected.set(row.sessionId,state.projections.values['catalog-test']);
   }
@@ -182,7 +186,7 @@ test('真实父子任务均使用已保存的插件统计，冷读取没有新�
  assert.equal(calls,baseline,'冷读取不能新增模型请求');assert.deepEqual(await bytes(input.sourceDir),before,'冷读取不能改写原始存档');
  assert.equal(result.items.length,2);const child=result.items.find(row=>row.parentSessionId==='cache-root');assert.ok(child);
  for(const row of result.items)assert.equal(row.projections.values['catalog-test'],expected.get(row.sessionId),`会话 ${row.sessionId} 应保留完整读取后的统计`);
- assert.equal(result.rootIdBySession[child.sessionId],'cache-root');assert.equal(result.addresses[child.sessionId].mode,'one-shot');
+ assert.equal(result.rootIdBySession[child.sessionId],'cache-root');assert.equal(result.addresses[child.sessionId].mode,'continuable');
 });
 
 for(const disable of [true,false])test(`读取完成前${disable?'真实停用插件':'原依赖目录切换后回滚'}会拒绝旧结果`,{timeout:20000},async t=>{

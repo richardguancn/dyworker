@@ -44,6 +44,14 @@
   box-shadow: var(--shadow-md);
 }
 
+.composer-branch-menu {
+  top: auto;
+  right: auto;
+  bottom: calc(100% + 8px);
+  left: 0;
+  width: min(300px, calc(100vw - 48px));
+}
+
 .branch-menu-action {
   display: flex;
   width: 100%;

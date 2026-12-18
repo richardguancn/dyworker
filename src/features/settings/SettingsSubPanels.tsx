@@ -1,9 +1,9 @@
 import { AlertTriangle, Check, ChevronRight, Download, FolderOpen, Globe, Landmark, LoaderCircle, RefreshCw, ShieldAlert, Sparkles, SquareTerminal, Trash2, UserRound, X } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { MarkdownSnippet } from "../../InteractiveMessage";
 import { defaultSettings } from "../../lib/settings";
-import { t } from "../../i18n";
-import type { AppUpdateStatus, ChannelConnectionStatus, ChannelsConfig, ChannelsStatusMap, HookRule, ProviderSettings, StandingRule, TelemetrySettings, TelemetryStatus, UserIdentity } from "../../types";
+import { getLocale, t } from "../../i18n";
+import type { AppUpdateStatus, ChannelConnectionStatus, ChannelsConfig, ChannelsStatusMap, DyworkerBridge, HookRule, ProviderSettings, StandingRule, TelemetrySettings, TelemetryStatus, UserIdentity } from "../../types";
 
 export function FullAccessDialog({ onClose, onConfirm }: { onClose: () => void; onConfirm: () => Promise<boolean> }) {
   const [showDetails, setShowDetails] = useState(false);
@@ -428,6 +428,78 @@ function formatStandingRuleTitle(rule: StandingRule) {
   return rule.label || rule.pattern;
 }
 
+type MacPermissions = NonNullable<DyworkerBridge["macComputerUsePermissions"]>;
+
+function MacComputerUsePermissions({ check }: { check: MacPermissions }) {
+  const [status, setStatus] = useState<Awaited<ReturnType<MacPermissions>>>();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const latest = useRef(0);
+  const refresh = useCallback(async (request?: Parameters<MacPermissions>[0]) => {
+    const id = ++latest.current;
+    setBusy(true);
+    setError("");
+    try {
+      const next = await check(request, getLocale());
+      if (latest.current === id) setStatus(next);
+    } catch (err) {
+      if (latest.current === id) {
+        setStatus(undefined);
+        setError(err instanceof Error ? err.message : String(err));
+      }
+    } finally {
+      if (latest.current === id) setBusy(false);
+    }
+  }, [check]);
+
+  useEffect(() => {
+    const read = () => void refresh();
+    read();
+    window.addEventListener("focus", read);
+    return () => {
+      latest.current++;
+      window.removeEventListener("focus", read);
+    };
+  }, [refresh]);
+
+  const permissions = [
+    ["accessibility", t("hooks.macAccessibility", "辅助功能"), t("hooks.macAccessibilityHint", "读取和操作窗口中的控件")],
+    ["screenRecording", t("hooks.macScreenRecording", "屏幕录制"), t("hooks.macScreenRecordingHint", "查看窗口标题并截取窗口画面")],
+  ] as const;
+  const refreshTitle = t("hooks.macRefresh", "重新检查权限");
+  return (
+    <section className="cdp-access-card mac-cua-permissions" aria-busy={busy}>
+      <div className="cdp-access-header">
+        <div className="cdp-access-title-group">
+          <strong>{status?.application || t("hooks.macPermissions", "macOS 权限")}</strong>
+        </div>
+        <button type="button" className="icon-button subtle" disabled={busy} title={refreshTitle}
+          aria-label={refreshTitle} onClick={() => void refresh()}>
+          <RefreshCw size={14} className={busy ? "spin" : undefined} />
+        </button>
+      </div>
+      {error && <p role="alert" className="cdp-access-desc">{error}</p>}
+      {!status && busy && <p className="cdp-access-desc">{t("common.loading", "正在加载…")}</p>}
+      {status && permissions.map(([key, label, hint]) => (
+        <div className="cdp-access-header mac-cua-row" key={key}>
+          <div>
+            <div className="cdp-access-title-group">
+              <strong>{label}</strong>
+              <span className={`cdp-access-badge ${status[key] ? "on" : "off"}`}>
+                {status[key] ? t("hooks.macGranted", "已授权") : t("hooks.macMissing", "未授权")}
+              </span>
+            </div>
+            <p className="cdp-access-desc">{hint}</p>
+          </div>
+          {!status[key] && <button type="button" className="button-secondary" disabled={busy}
+            aria-label={t("hooks.macOpenLabel", "设置{permission}权限", { permission: label })}
+            onClick={() => void refresh(key)}>{t("hooks.macOpen", "前往设置")}</button>}
+        </div>
+      ))}
+    </section>
+  );
+}
+
 export function HooksPanel({ value, onSave }: {
   value: ProviderSettings;
   onSave: (value: ProviderSettings, successMessage?: string) => Promise<boolean>;
@@ -513,6 +585,8 @@ export function HooksPanel({ value, onSave }: {
         />
       )}
       <div className="dialog-section-title">Computer Use</div>
+      {typeof window !== "undefined" && window.dyworker?.platform === "darwin" && !window.dyworker.mas && window.dyworker.macComputerUsePermissions &&
+        <MacComputerUsePermissions check={window.dyworker.macComputerUsePermissions} />}
       <div className="cdp-access-card">
         <div className="cdp-access-header">
           <div className="cdp-access-title-group">

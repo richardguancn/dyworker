@@ -1311,6 +1311,12 @@ export interface DyworkerBridge {
   onBrowserControlState?(callback: (state: BrowserControlState) => void): () => void;
   /** 浏览器 Computer Use：监听控制恢复广播（用于自动触发续跑任务） */
   onBrowserControlResumed?(callback: (payload: { ownerSessionId?: string; runId?: string; tabId?: string }) => void): () => void;
+  /** 不传权限名时仅读取状态，指定权限后打开对应的 macOS 设置。 */
+  macComputerUsePermissions?(request?: "accessibility" | "screenRecording", locale?: string): Promise<{
+    application: string;
+    accessibility: boolean;
+    screenRecording: boolean;
+  }>;
   /** 隔离桌面（跨平台虚拟显示/沙盒/容器）：查询后端可用性与运行会话 */
   getIsolatedDesktopStatus?(): Promise<IsolatedDesktopStatus>;
   /** 隔离桌面：抓取最新实时画面与 AI 光标位置 */

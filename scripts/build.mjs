@@ -13,7 +13,9 @@ const force = args.includes('--force');
 const modes = new Set(['build', 'verify', 'package']);
 if (!modes.has(command)) throw new Error(`未知构建命令：${command}`);
 const packageTargets = {
-  dir: ['--dir'], mac: ['--mac', 'dmg', 'zip'],
+  dir: ['--dir'],
+  mac: ['--mac', 'dmg', 'zip'],
+  'mac-signed': ['--config', 'build/mac-developer-id.cjs', '--mac', 'dmg', 'zip'],
   'linux-arm64': ['--linux', 'AppImage', 'deb', '--arm64'],
   'windows-x64': ['--win', '--x64'],
 };

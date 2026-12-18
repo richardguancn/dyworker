@@ -1,9 +1,17 @@
 import { RemoteError } from '@deepseek-ai/dsh-typert-protocol';
 import { readSessionFamily } from './session-family.mts';
-import { applyChildComposition, foldSubagentDescriptor, resolveChildDepth } from '@deepseek-ai/dsh-subagent';
+import { foldSubagentDescriptor } from '@deepseek-ai/dsh-subagent';
 import { isChildPrompt } from './child-request.mts';
 
-const fail = (code: ConstructorParameters<typeof RemoteError>[0], message: string, details: any = {}): never => { throw new RemoteError(code, message, details); };
+declare module '@deepseek-ai/dsh-typert-protocol' {
+  interface RemoteErrorDetailsMap {
+    'subagent/parent-unavailable': { readonly parentSessionId?: string };
+  }
+}
+
+const fail = (code: keyof import('@deepseek-ai/dsh-typert-protocol').RemoteErrorDetailsMap, message: string, details: any = {}): never => {
+  throw new RemoteError(code, message, details);
+};
 
 /** 先核对根目录和精确父任务，再调用官方可续跑子任务控制；只读进程没有执行资格。 */
 export function createChildControl(ctx: any, rootId: string, open: () => boolean) {
@@ -27,8 +35,8 @@ export function createChildControl(ctx: any, rootId: string, open: () => boolean
     async prompt(payload: any, signal: AbortSignal, preparedFiles?: Map<string, any>) {
       if (!isChildPrompt(payload)) fail('gateway/bad-request','子任务提交格式无效');
       await resolve(payload, signal);
-      if (!ctx.agents.get(payload.parentSessionId))
-        fail('subagent/parent-unavailable', '直接父任务当前没有执行资格', { parentSessionId: payload.parentSessionId });
+      if (!ctx.agents.get(rootId))
+        fail('subagent/parent-unavailable', '所属任务当前没有执行资格', { parentSessionId: rootId });
       const key = JSON.stringify([payload.childSessionId, payload.requestId]);
       if (pending.has(key)) return pending.get(key)!;
       const operation = (async () => {
@@ -47,7 +55,8 @@ export function createChildControl(ctx: any, rootId: string, open: () => boolean
         const content = payload.content.map((part: any) => {
           if (part?.type === 'text' && typeof part.text === 'string') return { type: 'text', text: part.text };
           if (part?.type === 'file' && typeof part.receiptId === 'string') {
-            const staged = ctx.fileUploads.resolve(root, part.receiptId);
+            const rawStaged = ctx.fileUploads.resolve(root, part.receiptId);
+            const staged = rawStaged?.type === 'file' ? rawStaged.attachment : rawStaged?.type ? undefined : rawStaged;
             const file = preparedFiles?.get(part.receiptId) ?? staged;
             if (!file) fail('subagent/attachment-invalid', '文件凭据不存在或属于其他会话', { reason: 'FILE_NOT_STAGED' });
             if (staged) ids.push(part.receiptId); return { type: 'file', attachment: file };
@@ -77,7 +86,7 @@ export function createChildControl(ctx: any, rootId: string, open: () => boolean
       void operation.finally(() => { if (pending.get(key) === operation) pending.delete(key); }).catch(() => {});
       return operation;
     },
-    async resumeParents(payload: any, signal: AbortSignal, agentOptions: any) {
+    async resumeParents(payload: any, signal: AbortSignal, _agentOptions: any) {
       const child = await resolve(payload, signal);
       const family = await readSessionFamily(ctx, rootId, signal);
       const ancestors: any[] = [];
@@ -88,33 +97,19 @@ export function createChildControl(ctx: any, rootId: string, open: () => boolean
           fail('subagent/not-resumable', '直接父任务不能恢复执行', { childSessionId: id });
         ancestors.unshift(parent); id = parent.parentId;
       }
-      const handles: any[] = [];
-      try {
-        for (const ancestor of ancestors) {
-          signal.throwIfAborted(); assertOpen();
-          if (!ctx.agents.get(ancestor.id)) {
-            const observed = await ctx.sessionQuery.observeSession(ancestor.id,{signal});
-            try {
-              const descriptor = foldSubagentDescriptor(observed.events.slice(observed.inheritedEventCount));
-              if (!descriptor || descriptor.mode !== 'continuable') fail('subagent/not-resumable','父任务恢复记录无效',{childSessionId:ancestor.id});
-              const parent = ctx.agents.get(ancestor.parentId);
-              const composition = {persona:'persona' in descriptor ? descriptor.persona : undefined,
-                toolFilter:'toolFilter' in descriptor ? descriptor.toolFilter : undefined};
-              handles.push(await ctx.agents.resume({resumeSessionId:ancestor.id,parentAgent:parent,
-                agentOptions:{...agentOptions,subagentDepth:resolveChildDepth(parent,undefined)},signal,
-                setup:(childCtx: any)=>applyChildComposition(childCtx,parent,composition)}));
-            } finally {observed[Symbol.dispose]();}
-          }
-        }
-        return handles;
-      } catch (error) {
-        for (const handle of handles.reverse()) await handle.dispose();
-        throw error;
+      for (const ancestor of ancestors) {
+        signal.throwIfAborted(); assertOpen();
+        const observed = await ctx.sessionQuery.observeSession(ancestor.id, { signal });
+        try {
+          const descriptor = foldSubagentDescriptor(observed.events.slice(observed.inheritedEventCount));
+          if (!descriptor || descriptor.mode !== 'continuable') fail('subagent/not-resumable', '父任务恢复记录无效', { childSessionId: ancestor.id });
+        } finally { observed[Symbol.dispose](); }
       }
+      return [];
     },
     async interrupt(payload: any, signal: AbortSignal) {
       await resolve(payload, signal);
-      return ctx.subagents.interruptByParent(payload.childSessionId, payload.parentSessionId, 'continuable');
+      return ctx.subagents.interruptByUser(payload.childSessionId);
     },
   };
 }

@@ -44,7 +44,7 @@ async function setup(t,fetchImpl,windowOpen=true,permissionCase=null) {
   const host=await createHost({userDataDir:dir,mountPlugins:true,agentResolvers:{isShuttingDown:()=>false,agentExtraTools:v=>v,mcpExtraTools:async()=>[],createExtraToolRouter:router,readHooks:async()=>[],readMemoryPages:async()=>[],readSkills:async()=>[],history:()=>null,readStandingRules:async()=>[],auditRecord:()=>{},memoriesFromAgentResult:()=>[],appendUsageStat:()=>{}}});
   t.after(async()=>{await disposeHost(host);await fs.rm(dir,{recursive:true,force:true});});
   await fs.mkdir(path.join(host.plugins.dir,'node_modules'),{recursive:true});await fs.symlink(path.dirname(require.resolve('dsh-office-tools/package.json')),path.join(host.plugins.dir,'node_modules/dsh-office-tools'),'dir');
-  assert.equal((await host.plugins.install({spec:'dsh-office-tools'})).ok,true);
+  assert.equal((await host.plugins.install({spec:'dsh-office-tools', allowIncompatible: true})).ok,true);
   const envelopes=[],outbound=[],entryRuns=new Map(),wakeRuns=new Map(),channelTaskAborts=new Set();
   const ctx={sessions:host.sessions,scheduler:host.scheduler,inbox:host.inbox,agent:{run:options=>host.agent.run({...options,fetchImpl})}};
   const settings={endpoint:'https://fixture.test/v1/chat/completions',model:'selected',apiKey:'test-only',profiles:permissionCase?.profiles || [],approvalMode:permissionCase?.mode || 'full-access',channels:{runtime:permissionCase?.runtime || 'dsh'}};

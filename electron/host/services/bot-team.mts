@@ -202,7 +202,8 @@ export async function createBotTeam({ dataDir, entryUrl, readSettings, host, gen
       if (!stored || path.resolve(stored.header.cwd) !== path.resolve(workspacePath)) throw new Error('对话不属于机器人团队');
       const selection = { current: savedSelections[id] || defaultSelection(), assembled: undefined };
       const handle = await ctx.agents.resume({ resumeSessionId: id,
-        agentOptions: selection.current || {}, setup: (scope: any) => { installModelSelection(scope, selection); } });
+        agentOptions: selection.current || {}, setup: (scope: any) => { installModelSelection(scope); } });
+      if (selection.current) handle.agent.model.select(selection.current);
       handles.set(id, handle); selections.set(id, selection);
       await inheritHarnessContext(id, handle.agent).catch(() => {});
       return handle;
@@ -239,7 +240,8 @@ export async function createBotTeam({ dataDir, entryUrl, readSettings, host, gen
         if (closed || workspaceId !== workspace.id) throw new Error('机器人团队工作文件夹不可用');
         const sessionId = randomUUID(), selection = { current: defaultSelection(), assembled: undefined };
         const handle = await ctx.agents.create({ sessionId, meta: { cwd: workspacePath },
-          agentOptions: selection.current || {}, setup: (scope: any) => { installModelSelection(scope, selection); } });
+          agentOptions: selection.current || {}, setup: (scope: any) => { installModelSelection(scope); } });
+        if (selection.current) handle.agent.model.select(selection.current);
         handles.set(sessionId, handle); selections.set(sessionId, selection);
         await inheritHarnessContext(sessionId, handle.agent).catch(() => {});
         return { sessionId };
@@ -247,10 +249,11 @@ export async function createBotTeam({ dataDir, entryUrl, readSettings, host, gen
       resolveAgent: async (id: string) => ({ agent: await resolveAgent(id) }),
       selectModel: async ({ sessionId, provider, model }: any) => {
         if (!profiles.some(p => p.provider === provider && p.model === model)) throw new Error('模型不可用');
-        await resolveAgent(sessionId);
+        const agent = await resolveAgent(sessionId);
+        agent.model.select({ provider, model });
         selections.get(sessionId).current = { provider, model };
         savedSelections[sessionId] = { provider, model }; await saveSelections();
-        return { provider, model };
+        return { selected: { provider, model }, provider, model };
       },
       prompt: async ({ sessionId, content }: any, signal: AbortSignal) => {
         signal?.throwIfAborted();

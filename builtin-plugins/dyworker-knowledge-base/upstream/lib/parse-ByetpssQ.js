@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { mkdirSync, readFileSync } from "node:fs";
 import { basename, dirname, extname, join } from "node:path";
 import { spawnSync } from "node:child_process";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import { isLocalSource } from '../../local-source.js';
 //#region lib/types/kb.js
 /**
@@ -353,11 +353,15 @@ async function readTextFile(filePath) {
 async function extractPdfWithPdfjs(filePath) {
 	installPdfjsPolyfills();
 	const { getDocument } = await import("pdfjs-dist/legacy/build/pdf.mjs");
+	const pdfjsDir = dirname(fileURLToPath(import.meta.resolve("pdfjs-dist/package.json")));
+	// Node 环境下 pdfjs-dist 的 NodeBinaryDataFactory 直接调用 fs.readFile(url)，
+	// 传 file:// URL 字符串会 ENOENT；同时 getFactoryUrlProp 要求以正斜杠 "/" 结尾。
+	const pdfjsAssetDir = (subdir) => `${join(pdfjsDir, subdir).replace(/\\/g, "/")}/`;
 	const loadingTask = getDocument({
 		data: new Uint8Array(readFileSync(filePath)),
-		cMapUrl: pathToFileURL(join(dirname(fileURLToPath(import.meta.resolve("pdfjs-dist/package.json"))), "cmaps") + "/").href,
+		cMapUrl: pdfjsAssetDir("cmaps"),
 		cMapPacked: true,
-		standardFontDataUrl: pathToFileURL(join(dirname(fileURLToPath(import.meta.resolve("pdfjs-dist/package.json"))), "standard_fonts") + "/").href
+		standardFontDataUrl: pdfjsAssetDir("standard_fonts")
 	});
 	const doc = await loadingTask.promise;
 	try {

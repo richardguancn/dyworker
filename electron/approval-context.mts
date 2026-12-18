@@ -148,7 +148,7 @@ export function reviewActionFacts(action: any) {
 export function isStatefulUiOperation(name: string, args: any = {}) {
   if (typeof name !== "string" || !name) return false;
   return (isComputerUseTool(name) && classify(name, args).consequential
-    && !["launch_app", "launch_isolated_app", "install_dependencies", "get_shared_app_state", "get_isolated_desktop_state"].includes(computerUseAction(name)))
+    && !["launch_app", "launch_isolated_app", "install_dependencies", "get_shared_app_state", "get_isolated_desktop_state", "cua_run_code"].includes(computerUseAction(name)))
     || (name.startsWith("browser__") && classify(name, args).consequential
       && name !== "browser__open" && name !== "browser__connect"
       && !(name === "browser__tabs" && String(args?.action || "").trim() === "open"));

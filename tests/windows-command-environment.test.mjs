@@ -82,7 +82,7 @@ test('打包后的已识别 Windows 保护入口从物理目录启动，权限�
 test('Windows 启动修正仅加载固定依赖，加载失败时不启动命令', async (t) => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'dyworker-acl-startup-'));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
-  const chunk = 'types-Cl_DXjhk.js';
+  const chunk = 'types-DXWX0PXB.js';
   const dependency = fs.readFile(new URL(chunk, import.meta.resolve('@deepseek-ai/dsh-sandbox-windows-acl/runner')), 'utf8');
   const target = path.join(root, chunk);
   const runner = path.join(root, 'runner.mjs');

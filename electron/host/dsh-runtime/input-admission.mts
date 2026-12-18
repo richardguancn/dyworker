@@ -38,7 +38,8 @@ export function createInputAdmission(ctx: any, agent: any, open: () => boolean) 
         const parts = payload.content.map((part: any) => {
           if (part?.type === 'text' && typeof part.text === 'string') return {type:'text',text:part.text};
           if (part?.type === 'file' && typeof part.receiptId === 'string') {
-            const file = ctx.fileUploads.resolve(agent, part.receiptId);
+            const staged = ctx.fileUploads.resolve(agent, part.receiptId);
+            const file = staged?.type === 'file' ? staged.attachment : staged?.type ? undefined : staged;
             if (!file) fail('session/attachment-invalid','文件凭据不存在或属于其他会话',{reason:'FILE_NOT_STAGED'});
             receiptIds.push(part.receiptId); return {type:'file',attachment:file};
           }

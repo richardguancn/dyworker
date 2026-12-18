@@ -1,5 +1,6 @@
 import {Context} from '@deepseek-ai/cordis';
-import Sessions from '@deepseek-ai/dsh-session';
+import Sessions from '@deepseek-ai/dsh-session-store';
+import SessionDataPersisted from '@deepseek-ai/dsh-session-data-persisted';
 import Projections from '@deepseek-ai/dsh-session-projection';
 import {titleProjectionDefinition} from '@deepseek-ai/dsh-session-title';
 import Storage from '@deepseek-ai/dsh-storage';
@@ -20,8 +21,11 @@ export async function listDshSessions(options:CorpusOptions & {pluginCache?:{pro
    for(const root of records){
     options.signal.throwIfAborted();
     if(!sources.has(root.id))continue;
-    const existing=options.active(root.id)?.persistenceContext?.sessionProjectionCache;
-    if(existing){caches.set(root.id,existing);continue;}
+    const existing=options.active(root.id)?.persistenceContext;
+    if(existing){caches.set(root.id,{
+      cachedSnapshot:(header:any)=>existing.sessionProjections.getProjectionsFromCache(header),
+      cachedPredecessorTitle:(header:any)=>existing.sessionProjections.getProjectionsFromCache(header,['title'],{acceptLowerFormatVersion:true}),
+    });continue;}
     if(options.pluginCache?.plugins.length){
      const headers=[...sources.values()].filter(source=>source.rootId===root.id).map(source=>source.header);
      caches.set(root.id,await readPluginCatalogCache({...options.pluginCache,
@@ -30,7 +34,16 @@ export async function listDshSessions(options:CorpusOptions & {pluginCache?:{pro
      continue;
     }
     const reader=new Context();readers.push(reader);
-    await reader.plugin(Sessions);await reader.plugin(Projections);
+    await reader.plugin(Sessions);await reader.plugin(SessionDataPersisted);await reader.plugin(Projections);
+    if(!(reader.sessionProjections as any).cachedSnapshot){
+      (reader.sessionProjections as any).cachedSnapshot=(session:any,keys?:any)=>{
+        if((reader as any).agents?.get?.(session?.id)?.session!==session){
+          const cached=reader.sessionProjections.getProjectionsFromCache?.(session?.header,keys);
+          if(cached!==undefined&&Object.keys(cached.values||{}).length>0)return cached;
+        }
+        return reader.sessionProjections.snapshot(session,keys);
+      };
+    }
     reader.sessionProjections.register(titleProjectionDefinition);
     reader.sessionProjections.register(subagentCatalogProjectionDefinition);
     reader.sessionProjections.register(subagentIdentityProjectionDefinition);
@@ -39,7 +52,10 @@ export async function listDshSessions(options:CorpusOptions & {pluginCache?:{pro
     await reader.plugin(JsonStorage,{root:path.join(options.dir,createHash('sha256').update(root.id).digest('hex'),'storages')});
     await reader.plugin(StorageDomain,{backend:'json'});
     await reader.plugin(ProjectionCache,{writeEveryEvents:200,writeIntervalMs:5000});
-    await reader.fiber.await();caches.set(root.id,reader.sessionProjectionCache);
+    await reader.fiber.await();caches.set(root.id,{
+      cachedSnapshot:(header:any)=>reader.sessionProjections.getProjectionsFromCache(header),
+      cachedPredecessorTitle:(header:any)=>reader.sessionProjections.getProjectionsFromCache(header,['title'],{acceptLowerFormatVersion:true}),
+    });
    }
    // Delegate cache reads to the original service, which validates lifecycle,
    // schema and unit versions. No parsed checkpoint object impersonates it.

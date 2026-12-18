@@ -1,4 +1,5 @@
 import test from 'node:test';
+import {createTestDshSession} from './helpers/dsh-session.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -6,7 +7,7 @@ import path from 'node:path';
 import {createHash} from 'node:crypto';
 import sharp from 'sharp';
 import {createUserMessage} from '@deepseek-ai/dsh-llm';
-import {buildForkSeed} from '@deepseek-ai/dsh-session/fork';
+import {buildForkSeed} from '@deepseek-ai/dsh-session';
 import {createHost,disposeHost} from '../electron/host/context.mts';
 import {createOfficialDshContext} from '../electron/host/dsh-runtime/official-context.mts';
 import {createSessionHistory} from '../electron/host/dsh-runtime/session-history.mts';
@@ -76,7 +77,7 @@ test('实际存档的完成历史按原始边界复制，未结束的明确切�
 test('复制仅带入切点以前的真实图片与文件，删除源存储后仍可读取；附件损坏不留下半个新任务',async t=>{
   const {host,dir}=await fixture(t),sourceDir=path.join(dir,'source-assets');
   const ctx=await createOfficialDshContext({dataDir:sourceDir,workspacePath:dir});t.after(()=>ctx.fiber.dispose());
-  const session=ctx.sessions.create('attachment-source',{meta:{cwd:dir}});
+  const session=createTestDshSession(ctx,'attachment-source',{meta:{cwd:dir}});
   const image=await ctx.attachments.saveImage({mediaType:'image/png',data:await sharp({create:{width:3,height:2,channels:3,background:'#338855'}}).png().toBuffer()});
   const file=await ctx.attachments.saveFile({name:'真实文件.txt',data:Buffer.from('附件的真实内容')});
   const future=await ctx.attachments.saveFile({name:'后续私有文件.txt',data:Buffer.from('不能复制')});
@@ -103,7 +104,7 @@ test('复制仅带入切点以前的真实图片与文件，删除源存储后�
 
 test('原任务在发布前删除或换工作区、取消创建时，复制失败并移除自己的暂存数据',async t=>{
   const {host,dir}=await fixture(t),ctx=await createOfficialDshContext({dataDir:path.join(dir,'source'),workspacePath:dir});t.after(()=>ctx.fiber.dispose());
-  const session=ctx.sessions.create('race-source',{meta:{cwd:dir}});session.append('user/message',createUserMessage({source:{kind:'user'},content:[{type:'text',text:'原历史'}]}),{surfaceOp:'append'});
+  const session=createTestDshSession(ctx,'race-source',{meta:{cwd:dir}});session.append('user/message',createUserMessage({source:{kind:'user'},content:[{type:'text',text:'原历史'}]}),{surfaceOp:'append'});
   const source={id:session.id,runtime:'dsh',workspacePath:dir,createdAt:new Date().toISOString(),messages:[]};await host.sessions.upsert(source);
   for(const action of ['delete','replace','abort']){
     await host.sessions.upsert(source);const abort=new AbortController();
@@ -168,7 +169,7 @@ test('真实子任务可成为独立分支，继承目录不冒充自有后代�
   const rootFork=await host.dshRuntime.request('','session-fork',{sourceRootId:'child-source',address:{kind:'session',sessionId:'child-source'}});
   assert.equal(Object.keys((await host.dshRuntime.request(rootFork.sessionId,'family')).byId).length,1);
   await assert.rejects(host.dshRuntime.request('','session-fork',{sourceRootId:'child-source',address:{...address,parentSessionId:'wrong-root'}}),error=>error.code==='subagent/unauthorized');
-  assert.equal(calls,3);
+  assert.equal(calls,4);
 });
 
 test('运行中复制已完成前缀不打断模型；精确切点收尾后不会重新执行源任务',{timeout:30000},async t=>{

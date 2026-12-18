@@ -71,7 +71,7 @@ export class ClientModuleLoader {
       } });
       return descriptor.factory!(instrument);
     };
-    try { this.registration.load({ id: owner, ...(descriptor.chunk ? { chunk: descriptor.chunk } : {}), factory: wrapped }); }
+    try { this.registration.load({ ...descriptor, id: owner, ...(descriptor.chunk ? { chunk: descriptor.chunk } : {}), factory: wrapped }); }
     catch (error: any) { record.error = String(error?.message || error); }
     Object.defineProperty(record, 'exports', { enumerable: true, get: () => {
       if (record.error) return undefined;

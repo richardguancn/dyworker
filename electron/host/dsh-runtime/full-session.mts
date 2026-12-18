@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { spawnPluginProcess, terminatePluginProcess } from './process.mts';
 import { Context } from '@deepseek-ai/cordis';
-import Persistence from '@deepseek-ai/dsh-session-persistence-jsonl';
+import * as Persistence from '@deepseek-ai/dsh-session-persistence-jsonl';
 import { PtcExecutor } from './ptc-executor.mts';
 import LocalAttachments from '@deepseek-ai/dsh-attachment-local';
 import { StreamedAttachmentUpload } from './streamed-upload.mts';
@@ -29,6 +29,7 @@ export class OfficialDshSession {
   requests = new Map<string, AbortController>();
   extraGrants = new Map<string, string>();
   ptcGrants = new Map<string, string>();
+  backgroundPtcCalls = new Set<string>();
   modCalls = new Set<string>();
   ptcExecutor: PtcExecutor;
   persistenceContext: any;
@@ -135,7 +136,16 @@ export class OfficialDshSession {
       this.forwardedEventSeq.set(message.sessionId,Math.max(this.forwardedEventSeq.get(message.sessionId) ?? -1,message.event.seq));
       this.persistenceContext.emit('session/event', { id: message.sessionId }, message.event);
       if (message.event?.type === 'tool/result') this.extraGrants.delete(message.event.data?.message?.source?.callId);
-      if (message.event?.type === 'tool/result') this.ptcGrants.delete(message.event.data?.message?.source?.callId);
+      if (message.event?.type === 'job/registered' && message.event.data?.kind === 'workflow' && message.event.data?.toolCall?.callId)
+        this.backgroundPtcCalls.add(message.event.data.toolCall.callId);
+      if (message.event?.type === 'job/settled' && message.event.data?.toolCall?.callId) {
+        this.backgroundPtcCalls.delete(message.event.data.toolCall.callId);
+        this.ptcGrants.delete(message.event.data.toolCall.callId);
+      }
+      if (message.event?.type === 'tool/result') {
+        const callId = message.event.data?.message?.source?.callId;
+        if (!this.backgroundPtcCalls.has(callId)) this.ptcGrants.delete(callId);
+      }
       this.options.onEvent?.(message); return;
     }
     if (message.type === 'cancel-request') {
@@ -273,6 +283,7 @@ export class OfficialDshSession {
       } else if (message.type === 'ptc-run') {
         const owner = message.spec?.sandboxPolicy?.sessionId ?? input.sessionId;
         if (!this.ownsSession(owner)) throw new Error('工作流不属于当前会话');
+        this.backgroundPtcCalls.delete(message.tool?.callId);
         const grant = this.ptcGrants.get(message.tool?.callId); this.ptcGrants.delete(message.tool?.callId);
         const authorized = grant && grant === JSON.stringify([owner, message.tool.name, message.tool.args]);
         if (!authorized && !(typeof this.options.approve === 'function' && await this.options.approve({
@@ -375,6 +386,7 @@ export class OfficialDshSession {
       this.extraGrants.clear();
       for(const key of this.modCalls)this.options.mods?.cancelTool(key);this.modCalls.clear();
       this.ptcGrants.clear();
+      this.backgroundPtcCalls.clear();
       await this.ptcExecutor?.close();
       await Promise.all([...this.handles.values()].map(handle => handle.close())); this.handles.clear();
       await this.persistenceContext?.fiber.dispose(); this.sessionHeaders.clear();

@@ -330,9 +330,8 @@ export function ConversationPane(props: ConversationPaneProps) {
             className={`conversation-tab ${conversationView === "chat" ? "active" : ""}`}
             onClick={() => setConversationView("chat")}
           >{t("conversation.tabChat", "对话")}</button>
-          {/* 「轨迹」不再硬编码在这里：它由内置插件 dyworker-trajectory 注册进
-              conversation.view 插槽（与官方 DSH 的轨迹插件同一套契约），
-              视图代码仍是 src/TraceView，插件负责注册与按会话取 trace。 */}
+          {/* 「轨迹」由官方 DSH 插件 @deepseek-ai/dsh-client-ui-trajectory 注册进
+              conversation.view 插槽。 */}
           {pluginConversationViews.map((view) => (
             <button
               key={view.key}

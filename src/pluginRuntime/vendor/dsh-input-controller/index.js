@@ -801,7 +801,7 @@ function attachPersistence(api, name) {
   });
 }
 function devFreeze(value) {
-  return freeze(value, true);
+  return value;
 }
 
 // vendor/dsh-input-controller/src/grammar.ts

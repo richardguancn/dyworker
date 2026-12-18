@@ -48,7 +48,12 @@ exports.default = async function afterPack(context) {
         timeout: 90000, stdio: 'inherit' });
     }
   }
-  if (!isMac || context.electronPlatformName === "mas" || process.env.CSC_LINK || process.env.CSC_NAME) return;
+  const hasFormalIdentity = Boolean(
+    process.env.CSC_LINK
+    || process.env.CSC_NAME
+    || context.packager.platformSpecificBuildOptions?.identity,
+  );
+  if (!isMac || context.electronPlatformName === "mas" || hasFormalIdentity) return;
   const bundleId = context.packager.appInfo.id;
   execFileSync("codesign", ["--force", "--deep", "--sign", "-", appPath], { stdio: "inherit" });
   // 顶层再签一次，写入 identifier 锚定的指定要求（--deep 会破坏嵌套组件各自的 DR，所以分两步）

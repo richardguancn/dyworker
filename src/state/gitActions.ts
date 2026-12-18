@@ -7,7 +7,7 @@ import { getComposerWorkspacePath, useSessionStore } from "./sessionStore";
 import { useViewStore } from "./viewStore";
 
 export const refreshGitInfo = async () => {
-  const { setGitInfo } = useSessionStore.getState();
+  const { setGitInfo, setWorkspaceContext } = useSessionStore.getState();
   const { ready } = useViewStore.getState();
   const composerWorkspacePath = getComposerWorkspacePath();
   if (!ready || !window.dyworker?.gitBranches || !composerWorkspacePath) {
@@ -17,6 +17,7 @@ export const refreshGitInfo = async () => {
   try {
     const info = await window.dyworker.gitBranches(composerWorkspacePath);
     setGitInfo(info.isRepo ? info : null);
+    setWorkspaceContext((current) => current ? { ...current, branch: info.isRepo ? info.current : "" } : current);
   } catch {
     setGitInfo(null);
   }
@@ -42,11 +43,16 @@ export const openCommitPanel = () => {
   }
 };
 
-export const switchBranch = async (name: string) => {
+export const switchBranch = async (name: string, onSuccess?: () => void) => {
   const { gitBusy, gitInfo, setGitBusy, setBranchMenuOpen } = useSessionStore.getState();
   const { setError, setNotice } = useViewStore.getState();
   const composerWorkspacePath = getComposerWorkspacePath();
-  if (!window.dyworker?.gitCheckout || gitBusy || name === gitInfo?.current) return;
+  if (!window.dyworker?.gitCheckout || gitBusy) return;
+  if (name === gitInfo?.current) {
+    setBranchMenuOpen(false);
+    onSuccess?.();
+    return;
+  }
   setGitBusy("switch");
   try {
     const result = await window.dyworker.gitCheckout(composerWorkspacePath, name);
@@ -57,16 +63,17 @@ export const switchBranch = async (name: string) => {
     setNotice(`已切换到分支 ${name}`);
     setBranchMenuOpen(false);
     await refreshGitInfo();
+    onSuccess?.();
   } finally {
     setGitBusy("");
   }
 };
 
-export const createBranch = async () => {
+export const createBranch = async (nameOverride?: string, onSuccess?: () => void) => {
   const { newBranchName, gitBusy, setGitBusy, setNewBranchName, setCreatingBranch, setBranchMenuOpen } = useSessionStore.getState();
   const { setError, setNotice } = useViewStore.getState();
   const composerWorkspacePath = getComposerWorkspacePath();
-  const name = newBranchName.trim();
+  const name = (nameOverride ?? newBranchName).trim();
   if (!window.dyworker?.gitCreateBranch || !name || gitBusy) return;
   setGitBusy("switch");
   try {
@@ -80,6 +87,7 @@ export const createBranch = async () => {
     setCreatingBranch(false);
     setBranchMenuOpen(false);
     await refreshGitInfo();
+    onSuccess?.();
   } finally {
     setGitBusy("");
   }

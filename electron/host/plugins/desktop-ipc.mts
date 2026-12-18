@@ -1,7 +1,10 @@
-// IPC 域插件：跨平台隔离桌面状态、实时画面预览、AI 光标状态及人工接管输入透传。
+import type { OfficialCuaHost } from "../../desktop/official-cua-host.mts";
+
+// IPC 域插件：本机权限、隔离桌面状态、实时画面预览、AI 光标状态及人工接管输入透传。
 export function desktopIpcPlugin(deps: {
   trustedHandle: (channel: string, handler: (event: any, payload?: any) => Promise<any>) => void;
   isTrustedRendererUrl: (url: unknown) => boolean;
+  macPermissions?: OfficialCuaHost["macPermissions"];
   getIsolatedStatus: () => Promise<any>;
   captureIsolatedFrame: (sessionKey?: string, options?: { maxDimension?: number }) => Promise<any>;
   sendIsolatedInput: (sessionKey: string | undefined, input: any) => Promise<{ ok: boolean; message?: string }>;
@@ -22,6 +25,16 @@ export function desktopIpcPlugin(deps: {
         isAiCursorEnabled,
         setAiCursorEnabled,
       } = deps;
+
+      trustedHandle("computer-use:mac-permissions", async (event, payload) => {
+        if (!isTrustedRendererUrl(event.senderFrame?.url)) throw new Error("请求来源无效");
+        if (!deps.macPermissions) throw new Error("当前版本不支持 macOS 桌面操作权限设置");
+        const request = payload?.request;
+        if (request !== undefined && request !== "accessibility" && request !== "screenRecording") {
+          throw new Error("未知的 macOS 权限");
+        }
+        return deps.macPermissions(request, typeof payload?.locale === "string" ? payload.locale : undefined);
+      });
 
       trustedHandle("isolated-desktop:status", async (event) => {
         if (!isTrustedRendererUrl(event.senderFrame?.url)) {

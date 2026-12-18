@@ -11,6 +11,8 @@ import { createHost, disposeHost } from '../electron/host/context.mts';
 import { PluginRouteRegistry } from '../electron/host/services/connection.mts';
 import { transactPluginProfile } from '../electron/host/plugin-transaction.mts';
 import { ClientModuleLoader } from '../src/pluginRuntime/moduleLoader.ts';
+import { setProfileVersionExemption } from '@deepseek-ai/dsh-app-boot';
+import { DSH_VERSION } from '../electron/host/dsh-runtime/baseline.mts';
 const require = createRequire(import.meta.url);
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 async function fixture(t) {
@@ -27,6 +29,10 @@ async function copyPlugin(ctx, name, id, config) {
   await fs.cp(source, target, { recursive: true });
   const peers = await ctx.plugins.ensureRuntimePeers(name);
   assert.deepEqual(peers.failed, []);
+  if (name === 'dsh-office-tools') {
+    const version = JSON.parse(await fs.readFile(path.join(target, 'package.json'), 'utf8')).version;
+    await setProfileVersionExemption(ctx.plugins.dir, `${name}@${version}`, DSH_VERSION, true, true);
+  }
   const added = await ctx.plugins.add({ id, name, config });
   assert.equal(added.ok, true, added.error);
   return target;
@@ -258,7 +264,7 @@ test('真实插件升级启动失败：保留旧办公版本和工具，随后�
     if(args[0]==='install'){
       const stage=args[args.indexOf('--prefix')+1];
       const target=path.join(stage,'node_modules/dsh-office-tools');
-      const manifest=JSON.parse(await fs.readFile(path.join(target,'package.json'),'utf8'));manifest.version='1.0.6';
+      const manifest=JSON.parse(await fs.readFile(path.join(target,'package.json'),'utf8'));manifest.version='1.0.6';manifest.engines={...manifest.engines,dsh:DSH_VERSION};
       await fs.writeFile(path.join(target,'package.json'),JSON.stringify(manifest));
       await fs.writeFile(path.join(target,'lib/index.js'),"export const inject=['tools'];export function apply(){throw new Error('升级启动失败验收')} ");
     }
@@ -266,7 +272,7 @@ test('真实插件升级启动失败：保留旧办公版本和工具，随后�
   }});
   assert.equal(failed.ok,false);assert.equal(failed.rolledBack,true);
   assert.match(failed.error,/升级启动失败验收/);
-  assert.equal(JSON.parse(await fs.readFile(path.join(pkg,'package.json'),'utf8')).version,'1.0.5');
+  assert.equal(JSON.parse(await fs.readFile(path.join(pkg,'package.json'),'utf8')).version,require('dsh-office-tools/package.json').version);
   assert.equal(await fs.readFile(path.join(pkg,'lib/index.js'),'utf8'),original);
   assert.equal(ctx.plugins.entries().find(row=>row.id==='office').active,true);
   await call(ctx,'plugin__office__word_create',{path:'after-failed-update.docx',paragraphs:['旧插件仍正常']},execution);

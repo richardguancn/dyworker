@@ -200,6 +200,21 @@
   line-height: 1.55;
 }
 
+.mac-cua-row {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+  flex-wrap: wrap;
+}
+
+.mac-cua-row .cdp-access-desc {
+  margin-top: 3px;
+}
+
+.mac-cua-permissions .cdp-access-desc {
+  overflow-wrap: anywhere;
+}
+
 .hook-rule-row {
   display: grid;
   grid-template-columns: auto 1fr;

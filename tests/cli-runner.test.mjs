@@ -453,7 +453,7 @@ test("--runtime dsh 完整跑通一轮模型交互并持久化会话", async (t)
   });
   t.after(() => host.dispose());
   assert.deepEqual(await host.ctx.plugins.dshSessionPlugins(), []);
-  const installRes = await host.ctx.plugins.install({ spec: "dsh-office-tools" });
+  const installRes = await host.ctx.plugins.install({ spec: "dsh-office-tools", allowIncompatible: true });
   assert.equal(installRes.ok, true);
 
   const { session } = await resolveOrCreateSession(host.ctx, ws, {

@@ -1,7 +1,8 @@
 import {Context} from '@deepseek-ai/cordis';
-import Sessions from '@deepseek-ai/dsh-session';
+import Sessions from '@deepseek-ai/dsh-session-store';
+import SessionDataPersisted from '@deepseek-ai/dsh-session-data-persisted';
 import Projections from '@deepseek-ai/dsh-session-projection';
-import Persistence from '@deepseek-ai/dsh-session-persistence-jsonl';
+import * as Persistence from '@deepseek-ai/dsh-session-persistence-jsonl';
 import {SessionPersistence,SessionPersistenceNotFoundError,SessionReadOnlyError} from '@deepseek-ai/dsh-session-persistence';
 import Query from '@deepseek-ai/dsh-session-query-sqlite';
 import {ApiSessionList,foldSubagentDescriptor,subagentCatalogProjectionDefinition as catalog} from './vendor/session-history.mjs';
@@ -19,7 +20,16 @@ export async function withDshCorpus<T>(options:CorpusOptions,operation:(corpus:{
  const {signal}=options;signal.throwIfAborted();
  const ctx=new Context(),readers:Context[]=[],sources=new Map<string,CorpusSource>(),identities=new Map<string,any>();
  try{
-  await ctx.plugin(Sessions);await ctx.plugin(Projections);
+  await ctx.plugin(Sessions);await ctx.plugin(SessionDataPersisted);await ctx.plugin(Projections);
+  if (!(ctx.sessionProjections as any).cachedSnapshot) {
+    (ctx.sessionProjections as any).cachedSnapshot = (session: any, keys?: any) => {
+      if ((ctx as any).agents?.get?.(session?.id)?.session !== session) {
+        const cached = ctx.sessionProjections.getProjectionsFromCache?.(session?.header, keys);
+        if (cached !== undefined && Object.keys(cached.values || {}).length > 0) return cached;
+      }
+      return ctx.sessionProjections.snapshot(session, keys);
+    };
+  }
   class Corpus extends SessionPersistence{
    async create(header:any):Promise<any>{throw new SessionReadOnlyError(header.id,'create');}
    async open(id:any,access:any,opts:any={}):Promise<any>{

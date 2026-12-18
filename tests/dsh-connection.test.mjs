@@ -13,6 +13,7 @@ import {z} from 'zod';
 import {LlmAdapter,createUserMessage} from '@deepseek-ai/dsh-llm';
 import {SessionControlController,ApiSessionList} from '../electron/host/dsh-runtime/vendor/session-history.mjs';
 import {followSessionControl} from '../electron/host/dsh-runtime/session-control.mts';
+import {createTestDshSession} from './helpers/dsh-session.mjs';
 
 const config={backoffBaseMs:10,backoffMaxMs:30,generationReadyWarnMs:3000,generationReadyTimeoutMs:10000};
 const reply=message=>new Response(JSON.stringify({choices:[{message,finish_reason:message.tool_calls?'tool_calls':'stop'}]}),{headers:{'content-type':'application/json'}});
@@ -38,7 +39,7 @@ test('发现实际新任务期间较早的创建状态不能盖掉正在运行�
   ctx.sessionProjections.register({key:'discovery-barrier',stateSchema:z.number(),stateVersion:1,init:()=>0,
     apply:(value,event)=>event.type==='test/discovery-barrier'?event.data.value:value,wire:{viewSchema:z.number(),view:value=>value}});
   class Model extends LlmAdapter{async *stream(){started.resolve();await finish.promise;yield {type:'block-start',index:0,blockType:'text'};yield {type:'block-end',index:0,block:{type:'text',text:'真实发现任务结束'}};yield {type:'finish',reason:{kind:'stop'}};}}
-  ctx.llm.registerAdapter(['discovery'],new Model());ctx.sessions.create('discovery-root',{meta:{cwd:dir}});
+  ctx.llm.registerAdapter(['discovery'],new Model());createTestDshSession(ctx,'discovery-root',{meta:{cwd:dir}});
   let delayed=true,handle;
   const scopes=async()=>{
     if(ctx.sessions.get('discovery-child')&&delayed){discovery.resolve();await releaseDiscovery.promise;}
@@ -183,7 +184,7 @@ test('旧连接迟到的真实投影读取不能覆盖新连接已确认的数�
   const dir=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'dyw-connection-projection-'))),ctx=await createOfficialDshContext({dataDir:dir,workspacePath:dir});
   ctx.sessionProjections.register({key:'connection-number',stateSchema:z.number(),stateVersion:1,init:()=>0,
     apply:(value,event)=>event.type==='test/connection-number'?event.data.value:value,wire:{viewSchema:z.number(),view:value=>value}});
-  const root=ctx.sessions.create('projection-root',{meta:{cwd:dir}});root.append('test/connection-number',{value:1});
+  const root=createTestDshSession(ctx,'projection-root',{meta:{cwd:dir}});root.append('test/connection-number',{value:1});
   const history=createSessionHistory(ctx,root.id,dir),gate=deferred(),entered=deferred();let hold=false,lateValue;
   const client=createSessionHistoryClient(root.id,async input=>{try{
     const value=await history.request(input.action,input.payload,new AbortController().signal);
@@ -201,7 +202,7 @@ test('旧连接迟到的真实投影读取不能覆盖新连接已确认的数�
 
 test('实际连接打开迟到时，销毁等待原订阅关闭；无初始记录的连接明确失败而不发布已连接',async t=>{
   const dir=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'dyw-connection-late-'))),ctx=await createOfficialDshContext({dataDir:dir,workspacePath:dir});
-  ctx.sessions.create('late-root',{meta:{cwd:dir}});const history=createSessionHistory(ctx,'late-root',dir),gate=deferred(),entered=deferred(),closed=[];let streamId;
+  createTestDshSession(ctx,'late-root',{meta:{cwd:dir}});const history=createSessionHistory(ctx,'late-root',dir),gate=deferred(),entered=deferred(),closed=[];let streamId;
   const operation=async input=>{try{
     const value=await history.request(input.action,input.payload,new AbortController().signal);
     if(input.action==='history-control-open'){streamId=value.streamId;entered.resolve();await gate.promise;}

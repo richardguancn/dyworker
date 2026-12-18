@@ -248,18 +248,31 @@ export function createAiCursorOverlayController(deps: AiCursorOverlayDeps = {}) 
     }
   }
 
+  function hide() {
+    if (hideTimer) {
+      clearTimeout(hideTimer);
+      hideTimer = undefined;
+    }
+    if (dragTimer) {
+      clearTimeout(dragTimer);
+      dragTimer = undefined;
+    }
+    lastPoint = null;
+    if (overlayWin && !overlayWin.isDestroyed()) {
+      overlayWin.webContents?.executeJavaScript("window.__dywHideCursor?.()", false).catch(() => {});
+      overlayWin.hide();
+    }
+  }
+
   function setEnabled(next: boolean) {
     const prev = enabled;
+    const savedPoint = lastPoint;
     enabled = Boolean(next);
     if (!enabled) {
-      if (hideTimer) clearTimeout(hideTimer);
-      if (dragTimer) clearTimeout(dragTimer);
-      if (overlayWin && !overlayWin.isDestroyed()) {
-        overlayWin.webContents?.executeJavaScript("window.__dywHideCursor?.()", false).catch(() => {});
-        overlayWin.hide();
-      }
-    } else if (!prev && lastPoint) {
-      void showAt(lastPoint.x, lastPoint.y, "", false);
+      hide();
+      lastPoint = savedPoint;
+    } else if (!prev && savedPoint) {
+      void showAt(savedPoint.x, savedPoint.y, "", false);
     }
   }
 
@@ -269,8 +282,7 @@ export function createAiCursorOverlayController(deps: AiCursorOverlayDeps = {}) 
 
   function dispose() {
     disposed = true;
-    if (hideTimer) clearTimeout(hideTimer);
-    if (dragTimer) clearTimeout(dragTimer);
+    hide();
     if (overlayWin && !overlayWin.isDestroyed()) {
       try {
         overlayWin.close();
@@ -283,6 +295,7 @@ export function createAiCursorOverlayController(deps: AiCursorOverlayDeps = {}) 
 
   return {
     reportAction,
+    hide,
     setEnabled,
     isEnabled,
     dispose,

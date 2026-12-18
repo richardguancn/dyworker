@@ -1,5 +1,5 @@
 // 从桌面入口拆出的工具服务器连接与调用。
-import { COMPUTER_USE_SERVER_ID,discoverComputerUseServer,isComputerUseTool } from "../computer-use.mts";
+import { COMPUTER_USE_SERVER_ID,COMPUTER_USE_TOOL_PREFIX,computerUseAction,discoverComputerUseServer,isComputerUseTool } from "../computer-use.mts";
 import { useVerifiedSteps, withVerifiedSteps } from "./verified-step.mts";
 import { preferSemanticObservation } from "../deepseek-flash.ts";
 import {
@@ -9,6 +9,13 @@ import {
   type IsolatedDesktopProvider,
   type IsolatedSessionEvent,
 } from "./computer-use-runtime.mts";
+import {
+  OFFICIAL_CUA_RAW_TOOL_NAME,
+  OFFICIAL_CUA_TOOL_NAME,
+  createOfficialCuaHost,
+  isOfficialCuaPlatform,
+  type OfficialCuaHost,
+} from "./official-cua-host.mts";
 import { createPlatformIsolatedDesktopProvider } from "./platform-isolated-display.mts";
 import { resolveMcpServer } from "../mcp-config.mts";
 import { HttpMcpClient } from "../mcp-http.mts";
@@ -18,6 +25,8 @@ import { estimateTextTokens } from "../agent/messages.mts";
 export function createMcpRuntime(deps: {
   mcpShuttingDown: boolean;
   computerUseRuntime?: ReturnType<typeof createComputerUseRuntime>;
+  officialCuaHost?: OfficialCuaHost | null;
+  enableOfficialCua?: boolean;
   isolatedProvider?: IsolatedDesktopProvider;
   resourcesPath?: string;
   isScreenLocked?: () => boolean;
@@ -38,6 +47,21 @@ const computerUse = deps.computerUseRuntime ?? createComputerUseRuntime(discover
   onCursorEvent: deps.onCursorEvent,
   onIsolatedSessionEvent: deps.onIsolatedSessionEvent,
 });
+const shouldAutoOfficialCua =
+  !deps.computerUseRuntime
+  && deps.enableOfficialCua !== false
+  && isOfficialCuaPlatform()
+  && (process.platform !== "linux" || Boolean(discoveredComputerUse));
+const officialCuaHost: OfficialCuaHost | null = deps.officialCuaHost !== undefined
+  ? deps.officialCuaHost
+  : (shouldAutoOfficialCua
+      ? createOfficialCuaHost({
+          resourcesPath: deps.resourcesPath,
+          computerUseRuntime: computerUse,
+          onCursorEvent: deps.onCursorEvent,
+        })
+      : null);
+const ISOLATED_TOOL_ACTIONS = new Set(["launch_isolated_app", "get_isolated_desktop_state"]);
 
 function mcpServersOf(settings) {
   const list = Array.isArray(settings?.mcpServers) ? settings.mcpServers : [];
@@ -106,8 +130,19 @@ function sanitizeMcpInputSchema(schema) {
 }
 
 async function mcpExtraTools(settings) {
-  const extra = withSemanticObservation(
-    withVerifiedSteps(await computerUse.definitions(), useVerifiedSteps(settings)), preferSemanticObservation(settings));
+  let desktopTools: any[];
+  if (officialCuaHost?.isSupported()) {
+    const officialTools = await officialCuaHost.definitions();
+    const isolatedTools = (await computerUse.definitions()).filter((tool: any) =>
+      ISOLATED_TOOL_ACTIONS.has(computerUseAction(tool?.function?.name)));
+    desktopTools = [...officialTools, ...isolatedTools];
+  } else {
+    desktopTools = withSemanticObservation(
+      withVerifiedSteps(await computerUse.definitions(), useVerifiedSteps(settings)),
+      preferSemanticObservation(settings),
+    );
+  }
+  const extra = [...desktopTools];
   for (const server of mcpServersOf(settings)) {
     try {
       const client = await getMcpClient(server);
@@ -133,6 +168,9 @@ async function mcpExtraTools(settings) {
 }
 
 async function callMcpTool(settings, fullName, args, context = {} as any) {
+  if ((fullName === OFFICIAL_CUA_TOOL_NAME || fullName === OFFICIAL_CUA_RAW_TOOL_NAME) && officialCuaHost?.isSupported()) {
+    return officialCuaHost.call(args, context);
+  }
   if (isComputerUseTool(fullName)) return computerUse.call(fullName, args, {
     ...context, verifiedSteps: useVerifiedSteps(settings), semanticObservation: preferSemanticObservation(settings),
   });
@@ -169,14 +207,25 @@ function cachedMcpStats(settings) {
 async function closeAllMcpClients() {
   const clients = [...mcpClients.values()];
   mcpClients.clear();
-  await Promise.allSettled([computerUse.stopAll(), ...clients.map((client) => client.close())]);
+  await Promise.allSettled([
+    computerUse.stopAll(),
+    officialCuaHost ? officialCuaHost.dispose() : Promise.resolve(),
+    ...clients.map((client) => client.close()),
+  ]);
+}
+async function stopComputerUse(sessionId?: string, runId?: string) {
+  await Promise.allSettled([
+    computerUse.stopRun(sessionId, runId),
+    officialCuaHost ? officialCuaHost.stopRun(sessionId, runId) : Promise.resolve(),
+  ]);
 }
   return {
     mcpExtraTools,
     callMcpTool,
     closeAllMcpClients,
     cachedMcpStats,
-    stopComputerUse: computerUse.stopRun,
+    stopComputerUse,
+    macPermissions: officialCuaHost?.macPermissions?.bind(officialCuaHost),
     getIsolatedStatus: computerUse.getIsolatedStatus,
     captureIsolatedFrame: computerUse.captureIsolatedFrame,
     sendIsolatedInput: computerUse.sendIsolatedInput,
