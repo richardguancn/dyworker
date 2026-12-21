@@ -11,8 +11,9 @@ export interface OverlayBrowserWindowLike {
   isDestroyed(): boolean;
   setIgnoreMouseEvents(ignore: boolean, options?: { forward?: boolean }): void;
   setAlwaysOnTop(flag: boolean, level?: string): void;
-  setVisibleOnAllWorkspaces?(visible: boolean, options?: { visibleOnFullScreen?: boolean }): void;
+  setVisibleOnAllWorkspaces?(visible: boolean, options?: { visibleOnFullScreen?: boolean; skipTransformProcessType?: boolean }): void;
   setBounds(bounds: OverlayWindowBounds, animate?: boolean): void;
+  getBounds?(): OverlayWindowBounds;
   showInactive(): void;
   hide(): void;
   close(): void;
@@ -22,8 +23,13 @@ export interface OverlayBrowserWindowLike {
   };
 }
 
+type Point = { x: number; y: number };
+type CursorTarget = Point & { windowId?: number | string };
+
 export interface AiCursorOverlayDeps {
   createWindow?: (options: Record<string, any>) => OverlayBrowserWindowLike | null;
+  getWindowOrigin?: (id: number | string) => Point | undefined;
+  screenToDipPoint?: (point: Point) => Point;
   getScreenWorkArea?: (point: { x: number; y: number }) => { x: number; y: number; width: number; height: number } | undefined;
   platform?: NodeJS.Platform;
   autoHideMs?: number;
@@ -85,7 +91,8 @@ export function buildOverlayHtml(): string {
     100% { transform: translate(-50%, -50%) scale(2.6); opacity: 0; }
   }
   .pointer {
-    position: absolute; left: ${CURSOR_ANCHOR_X - 4}px; top: ${CURSOR_ANCHOR_Y - 3}px;
+    position: absolute; left: ${CURSOR_ANCHOR_X - 5}px; top: ${CURSOR_ANCHOR_Y - 3}px;
+    transform-origin: 5px 3px;
     filter: drop-shadow(0 2px 6px rgba(15, 23, 42, 0.45));
   }
   .badge {
@@ -110,7 +117,17 @@ export function buildOverlayHtml(): string {
     <div class="badge" id="badge"></div>
   </div>
   <script>
-    window.__dywShowCursor = function(label, pulse) {
+    window.__dywPlaceCursor = function(x, y) {
+      const stage = document.getElementById('stage');
+      stage.style.left = (x - ${CURSOR_ANCHOR_X}) + 'px';
+      stage.style.top = (y - ${CURSOR_ANCHOR_Y}) + 'px';
+      const right = window.innerWidth - x;
+      const below = window.innerHeight - y;
+      stage.querySelector('.pointer').style.transform = 'scale(' + (right < 18 ? -1 : 1) + ',' + (below < 18 ? -1 : 1) + ')';
+      const badge = document.getElementById('badge');
+      badge.style.transform = 'translate(' + Math.min(0, right - 14 - badge.offsetWidth) + 'px,' + (below < 40 ? -54 : 0) + 'px)';
+    };
+    window.__dywShowCursor = function(label, pulse, x, y) {
       const stage = document.getElementById('stage');
       const badge = document.getElementById('badge');
       stage.classList.remove('pulse');
@@ -122,6 +139,7 @@ export function buildOverlayHtml(): string {
       } else {
         badge.classList.remove('visible');
       }
+      window.__dywPlaceCursor(x, y);
       if (pulse) stage.classList.add('pulse');
     };
     window.__dywHideLabel = function() {
@@ -147,20 +165,32 @@ export function createAiCursorOverlayController(deps: AiCursorOverlayDeps = {}) 
   let readyPromise: Promise<void> | undefined;
   let hideTimer: ReturnType<typeof setTimeout> | undefined;
   let dragTimer: ReturnType<typeof setTimeout> | undefined;
-  let lastPoint: { x: number; y: number } | null = null;
+  let followTimer: ReturnType<typeof setInterval> | undefined;
+  let lastPoint: CursorTarget | null = null;
+
+  function screenPoint(target: CursorTarget): Point | undefined {
+    if (!Number.isFinite(target.x) || !Number.isFinite(target.y)) return;
+    if (target.windowId === undefined) return target;
+    const origin = deps.getWindowOrigin?.(target.windowId);
+    if (!origin || !Number.isFinite(origin.x) || !Number.isFinite(origin.y)) return;
+    const point = { x: Math.round(origin.x + target.x), y: Math.round(origin.y + target.y) };
+    // Windows 要先相加，再按落点所在显示器的缩放换算，跨屏拖拽的两端可能不同。
+    return platform === "win32" ? deps.screenToDipPoint?.(point) : point;
+  }
 
   function clampBounds(targetX: number, targetY: number): OverlayWindowBounds {
     let x = Math.round(targetX - CURSOR_ANCHOR_X);
     let y = Math.round(targetY - CURSOR_ANCHOR_Y);
     const workArea = deps.getScreenWorkArea?.({ x: targetX, y: targetY });
     if (workArea) {
-      x = Math.max(workArea.x - 16, Math.min(workArea.x + workArea.width - 40, x));
-      y = Math.max(workArea.y - 16, Math.min(workArea.y + workArea.height - 40, y));
+      // 让浮窗留在目标屏内，避免跨过接缝后被系统分配给另一块屏幕。
+      x = Math.max(workArea.x, Math.min(workArea.x + workArea.width - OVERLAY_WIDTH, x));
+      y = Math.max(workArea.y, Math.min(workArea.y + workArea.height - OVERLAY_HEIGHT, y));
     }
     return { x, y, width: OVERLAY_WIDTH, height: OVERLAY_HEIGHT };
   }
 
-  async function ensureWindow(): Promise<OverlayBrowserWindowLike | null> {
+  async function ensureWindow(bounds: OverlayWindowBounds): Promise<OverlayBrowserWindowLike | null> {
     if (disposed || !deps.createWindow) return null;
     if (overlayWin && !overlayWin.isDestroyed()) {
       await readyPromise;
@@ -168,10 +198,7 @@ export function createAiCursorOverlayController(deps: AiCursorOverlayDeps = {}) 
     }
 
     const win = deps.createWindow({
-      width: OVERLAY_WIDTH,
-      height: OVERLAY_HEIGHT,
-      x: 0,
-      y: 0,
+      ...bounds,
       transparent: true,
       frame: false,
       hasShadow: false,
@@ -194,7 +221,7 @@ export function createAiCursorOverlayController(deps: AiCursorOverlayDeps = {}) 
 
     win.setIgnoreMouseEvents(true, { forward: true });
     win.setAlwaysOnTop(true, "screen-saver");
-    win.setVisibleOnAllWorkspaces?.(true, { visibleOnFullScreen: true });
+    win.setVisibleOnAllWorkspaces?.(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
     overlayWin = win;
     readyPromise = Promise.resolve(win.loadURL(buildOverlayHtml())).catch(() => {});
     await readyPromise;
@@ -210,16 +237,37 @@ export function createAiCursorOverlayController(deps: AiCursorOverlayDeps = {}) 
     hideTimer.unref?.();
   }
 
-  async function showAt(x: number, y: number, label: string, pulse: boolean) {
+  async function showAt(target: CursorTarget, label: string, pulse: boolean) {
     if (disposed || !enabled) return;
-    lastPoint = { x, y };
-    const win = await ensureWindow();
-    if (!win || win.isDestroyed() || disposed || !enabled) return;
-    win.setBounds(clampBounds(x, y), false);
+    if (followTimer) clearInterval(followTimer);
+    let point = screenPoint(target);
+    if (!point) return hide();
+    lastPoint = target;
+    const bounds = clampBounds(point.x, point.y);
+    const win = await ensureWindow(bounds);
+    if (!win || win.isDestroyed() || disposed || !enabled || lastPoint !== target) return;
+    function place(point: Point, bounds: OverlayWindowBounds) {
+      win.setBounds(bounds, false);
+      const actual = win.getBounds?.() ?? bounds;
+      return [point.x - actual.x, point.y - actual.y];
+    }
+    const [x, y] = place(point, bounds);
     win.showInactive();
+    if (target.windowId !== undefined) {
+      // 标签消失后箭头仍然常驻，窗口移屏时只更新位置，不重播点击动画。
+      followTimer = setInterval(() => {
+        const next = screenPoint(target);
+        if (!next || win.isDestroyed()) return hide();
+        if (next.x === point.x && next.y === point.y) return;
+        point = next;
+        const [x, y] = place(next, clampBounds(next.x, next.y));
+        win.webContents?.executeJavaScript(`window.__dywPlaceCursor?.(${x}, ${y})`, false).catch(() => {});
+      }, 200);
+      followTimer.unref?.();
+    }
     const safeLabel = JSON.stringify(label);
-    await win.webContents?.executeJavaScript(`window.__dywShowCursor?.(${safeLabel}, ${Boolean(pulse)})`, false).catch(() => {});
-    if (label) {
+    await win.webContents?.executeJavaScript(`window.__dywShowCursor?.(${safeLabel}, ${Boolean(pulse)}, ${x}, ${y})`, false).catch(() => {});
+    if (label && lastPoint === target) {
       scheduleLabelHide();
     }
   }
@@ -227,7 +275,10 @@ export function createAiCursorOverlayController(deps: AiCursorOverlayDeps = {}) 
   async function reportAction(event: DesktopCursorEvent): Promise<void> {
     if (disposed || !enabled) return;
     // 隔离桌面内的光标在右侧「隔离桌面」预览面板内渲染，不弹到用户物理主桌面
-    if (event.isolated || !event.hasScreenCoords) return;
+    if (event.isolated) return;
+    if (!event.hasScreenCoords && !event.windowRelative) return hide();
+    const windowId = event.windowRelative ? event.windowId : undefined;
+    if (event.windowRelative && windowId === undefined) return hide();
 
     if (dragTimer) {
       clearTimeout(dragTimer);
@@ -236,19 +287,25 @@ export function createAiCursorOverlayController(deps: AiCursorOverlayDeps = {}) 
 
     const label = actionLabelForCursor(event.action, event.label);
     const shouldPulse = event.action !== "move";
-    await showAt(event.x, event.y, label, shouldPulse);
+    const start = { x: event.x, y: event.y, windowId };
+    await showAt(start, label, shouldPulse);
+    if (lastPoint !== start) return;
 
     if (event.action === "drag" && typeof event.toX === "number" && typeof event.toY === "number") {
       const toX = event.toX;
       const toY = event.toY;
       dragTimer = setTimeout(() => {
-        void showAt(toX, toY, label, true);
+        void showAt({ x: toX, y: toY, windowId }, label, true);
       }, 220);
       dragTimer.unref?.();
     }
   }
 
   function hide() {
+    if (followTimer) {
+      clearInterval(followTimer);
+      followTimer = undefined;
+    }
     if (hideTimer) {
       clearTimeout(hideTimer);
       hideTimer = undefined;
@@ -272,7 +329,7 @@ export function createAiCursorOverlayController(deps: AiCursorOverlayDeps = {}) 
       hide();
       lastPoint = savedPoint;
     } else if (!prev && savedPoint) {
-      void showAt(savedPoint.x, savedPoint.y, "", false);
+      void showAt(savedPoint, "", false);
     }
   }
 

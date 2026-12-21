@@ -435,12 +435,13 @@ test("跨平台 Runtime 隔离开放、AI 绝对光标定位、实时抓帧与�
   assert.ok(isoEvents.some((e) => e.type === "stopped"));
 });
 
-test("AI 悬浮光标浮窗不抢焦点、隔离动作不弹主屏、支持快速关闭开关", async () => {
+function createTestCursor(options = {}) {
   const createdWindows = [];
   const overlay = createAiCursorOverlayController({
     platform: "darwin",
     autoHideMs: 40,
     getScreenWorkArea: () => ({ x: 0, y: 0, width: 1440, height: 900 }),
+    ...options,
     createWindow: (opts) => {
       const win = {
         opts,
@@ -448,11 +449,12 @@ test("AI 悬浮光标浮窗不抢焦点、隔离动作不弹主屏、支持快�
         visible: false,
         destroyed: false,
         ignoredMouse: false,
+        workspaceCalls: [],
         scripts: [],
         isDestroyed: () => win.destroyed,
         setIgnoreMouseEvents: (ignore) => { win.ignoredMouse = ignore; },
         setAlwaysOnTop: () => {},
-        setVisibleOnAllWorkspaces: () => {},
+        setVisibleOnAllWorkspaces: (visible, options) => { win.workspaceCalls.push({ visible, options }); },
         setBounds: (b) => { win.bounds = b; },
         showInactive: () => { win.visible = true; },
         hide: () => { win.visible = false; },
@@ -464,6 +466,63 @@ test("AI 悬浮光标浮窗不抢焦点、隔离动作不弹主屏、支持快�
       return win;
     },
   });
+  return { overlay, createdWindows };
+}
+
+test("副屏窗口内的光标跟随移屏，窗口关闭后隐藏，已有屏幕坐标不重复换算", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  let origin = { x: -396, y: -1462 };
+  const { overlay, createdWindows } = createTestCursor({
+    getWindowOrigin: id => id === "42" ? origin : undefined,
+    getScreenWorkArea: point => point.y < 0
+      ? { x: -556, y: -1692, width: 3008, height: 1692 }
+      : { x: 0, y: 0, width: 1710, height: 1107 },
+    screenToDipPoint: () => assert.fail("macOS 窗口坐标不应按像素再次缩放"),
+  });
+  t.after(() => overlay.dispose());
+  const event = { action: "click", x: 110, y: 80, windowId: "42", windowRelative: true, hasScreenCoords: false };
+  await overlay.reportAction({ ...event, windowId: "missing" });
+  assert.equal(createdWindows.length, 0);
+  await overlay.reportAction(event);
+  const [win] = createdWindows;
+  assert.deepEqual([win.opts.x, win.opts.y], [-308, -1404]);
+  origin = { x: 200, y: 264 };
+  t.mock.timers.tick(250);
+  assert.deepEqual([win.bounds.x, win.bounds.y], [288, 322]);
+  origin = { x: 652, y: -83 };
+  t.mock.timers.tick(250);
+  assert.equal(win.bounds.y + win.bounds.height, 0);
+  assert.match(win.scripts.at(-1), /__dywPlaceCursor\?\.\(22, 117\)/);
+  origin = undefined;
+  t.mock.timers.tick(250);
+  assert.equal(win.visible, false);
+  await overlay.reportAction({ ...event, windowRelative: false, hasScreenCoords: true });
+  assert.equal(win.visible, true);
+  assert.deepEqual([win.bounds.x, win.bounds.y], [88, 58]);
+});
+
+test("Windows 跨屏拖拽按起点和终点各自所在屏幕的缩放定位", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  const { overlay, createdWindows } = createTestCursor({
+    platform: "win32",
+    getWindowOrigin: () => ({ x: 1600, y: 200 }),
+    screenToDipPoint: ({ x, y }) => x < 1920 ? { x, y } : { x: 1920 + (x - 1920) / 2, y: y / 2 },
+    getScreenWorkArea: ({ x }) => ({ x: x < 1920 ? 0 : 1920, y: 0, width: 1920, height: 1080 }),
+  });
+  t.after(() => overlay.dispose());
+  await overlay.reportAction({
+    action: "drag", windowId: "71", windowRelative: true, hasScreenCoords: false,
+    x: 60, y: 100, toX: 720, toY: 400,
+  });
+  const [win] = createdWindows;
+  assert.deepEqual([win.bounds.x, win.bounds.y], [1638, 278]);
+  t.mock.timers.tick(250);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual([win.bounds.x, win.bounds.y], [2098, 278]);
+});
+
+test("AI 悬浮光标浮窗不抢焦点、隔离动作不弹主屏、支持快速关闭开关", async () => {
+  const { overlay, createdWindows } = createTestCursor();
 
   // 隔离桌面或无屏幕坐标动作不创建物理浮窗
   await overlay.reportAction({
@@ -479,6 +538,9 @@ test("AI 悬浮光标浮窗不抢焦点、隔离动作不弹主屏、支持快�
   assert.equal(createdWindows[0].opts.focusable, false);
   assert.equal(createdWindows[0].opts.transparent, true);
   assert.equal(createdWindows[0].ignoredMouse, true);
+  assert.deepEqual(createdWindows[0].workspaceCalls, [
+    { visible: true, options: { visibleOnFullScreen: true, skipTransformProcessType: true } },
+  ]);
   assert.equal(createdWindows[0].visible, true);
   assert.equal(createdWindows[0].bounds.x, 300 - 22);
   assert.match(createdWindows[0].scripts[0], /首次下载次数/);

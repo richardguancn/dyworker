@@ -207,8 +207,10 @@ export function ToolPanel(props: ToolPanelProps) {
     const el = browserContentRef.current;
     if (!el || activeToolPanelKind !== "browser" || menuPageShown) return;
     const measure = () => {
+      const style = getComputedStyle(el);
       const width = el.clientWidth;
-      const height = el.clientHeight;
+      // 接管浮条预留的底部空间不属于网页或响应式画框的可用区域。
+      const height = Math.max(0, el.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom));
       setBrowserContentSize((prev) => (prev.width === width && prev.height === height ? prev : { width, height }));
     };
     measure();

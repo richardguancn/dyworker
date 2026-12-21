@@ -264,7 +264,8 @@ test("Linux CUA Bridge：createOfficialCuaHost 端到端驱动 cua API、截图�
           result: `观察编号：${obsId}\n[e1] text_field "Search" value=""\n[e2] button "Go"`,
           structuredContent: {
             observation_id: obsId,
-            bounds: { x: 10, y: 20, width: 120, height: 80 },
+            window_bounds: { x: -1250, y: -430, width: 60, height: 40 },
+            screenshot_scale: 2,
             truncated: false,
           },
           ...(args.include_screenshot ? { images: [{ mimeType: "image/png", data: pngBase64 }] } : {}),
@@ -300,6 +301,7 @@ test("Linux CUA Bridge：createOfficialCuaHost 端到端驱动 cua API、截图�
       "inspect(img);",
       "await win.setValue('e1', 'hello cua');",
       "await win.click([40, 25]);",
+      "await win.drag([10, 20], [100, 60]);",
       "await win.typeText('world');",
       "console.log(JSON.stringify({ platform: caps.platform, appCount: apps.length, winCount: wins.length, snapshotId: state.snapshotId, imgW: img.width, imgH: img.height }));",
     ].join("\n");
@@ -334,9 +336,11 @@ test("Linux CUA Bridge：createOfficialCuaHost 端到端驱动 cua API、截图�
     assert.equal(setValueCall.context.sessionId, "linux-s1");
     assert.equal(setValueCall.context.runId, "linux-r1");
     assert.ok(
-      cursorEvents.some((ev) => ev.action === "click" && ev.x === 40 && ev.y === 25 && ev.sessionId === "linux-s1"),
-      "应发射 AI 光标指示 prepare 事件",
+      cursorEvents.some((ev) => ev.action === "click" && ev.x === -1230 && ev.y === -417 && ev.sessionId === "linux-s1"),
+      "点击仍使用截图内坐标，虚拟鼠标应显示在副屏",
     );
+    const drag = cursorEvents.find((ev) => ev.action === "drag");
+    assert.deepEqual([drag.x, drag.y, drag.toX, drag.toY], [-1245, -420, -1200, -400]);
   } finally {
     await host.dispose();
   }

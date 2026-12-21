@@ -5080,6 +5080,7 @@ test("系统提示词按静态纪律在前、动态信息在尾组织", async ()
   // 表达质量：技术解释/文档/操作/排障的写法标准，静态段且先于动态信息
   assert.match(system, /# 表达质量/);
   assert.ok(system.includes(communicationGuidance), "实际模型请求应包含完整共用表达规则");
+  assert.match(system, /确认题（包括是否允许、是否继续）.*options/);
   assert.ok(system.includes(chartGuidance), "实际模型请求应包含完整共用图表规则");
   assert.ok(system.includes(commandGuidance()), "实际模型请求应包含本机命令环境");
   assert.match(system, /简洁不得牺牲准确性与任务可用性/);

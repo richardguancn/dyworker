@@ -4,6 +4,7 @@ import { promises as fs, existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import { isSafeBrowserUrl, isSafeRelativePath } from "./agent.mts";
 import { BrowserControlManager, CONTROL_STATUS } from "./browser-control.mts";
+import { normalizeBrowserInput } from "./browser-url.ts";
 
 // Trusted task policy selects text first; explicit visual requests still work.
 function captureForObservation(semanticFirst: boolean, args: any = {}) {
@@ -256,7 +257,7 @@ constructor({
       }
     }
 
-    const check = isSafeBrowserUrl(rawUrl);
+    const check = isSafeBrowserUrl(normalizeBrowserInput(String(rawUrl || "")));
     if (!check.ok) return { ok: false, result: check.error };
     if (!this.openPanel) return { ok: false, result: "当前应用没有连接右侧浏览器面板" };
 
@@ -897,9 +898,9 @@ export function browserToolDefinitions() {
   return [
     tool(
       "browser__open",
-      "打开网页并返回界面结构（是否附图由所用模型决定）。默认使用任务独立的隐藏浏览器和空白登录状态；需要已登录状态时用 sessionSource 只读复用任意浏览器环境中该网站的登录数据。桌面会话可请求用户接管，其他入口可能不支持。需要右侧面板时设置 background=false。",
+      "打开网页并返回界面结构（是否附图由所用模型决定）。支持 localhost、本机及局域网站点。默认使用任务独立的隐藏浏览器和空白登录状态；需要已登录状态时用 sessionSource 只读复用任意浏览器环境中该网站的登录数据。桌面会话可请求用户接管，其他入口可能不支持。需要右侧面板时设置 background=false。",
       {
-        url: stringArg("HTTP/HTTPS 网址"),
+        url: stringArg("HTTP/HTTPS 网址，也可直接填写 localhost:端口 等本地地址"),
         tabId: stringArg("可选：指定标签页 ID（来自 browser__tabs list）"),
         background: { type: 'boolean', description: '默认 true，使用独立的后台浏览器；false 使用右侧面板（固定使用内置浏览器登录状态）。任务结束后后台页面及临时登录状态关闭。' },
         sessionSource: stringArg("仅后台浏览器：登录状态来源。默认 isolated（空白）；builtin 为内置浏览器；auto 先查内置浏览器，再选本机浏览器中该网站 Cookie 最多的画像；也可传任意浏览器 ID 或名称，如 chrome、edge、firefox、arc、vivaldi、opera、brave 或其他已发现的 Chromium/Firefox 系浏览器；Safari 等无法读取数据的浏览器请用 desktop 直接操作。只复制目标网站域名的 Cookie 和同源本地存储到本任务临时分区，不修改原浏览器。Chromium 系浏览器首次读取可能弹出系统钥匙串授权。"),

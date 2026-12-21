@@ -43,10 +43,14 @@
 
 .tool-panel-scroll.browser-scroll {
   padding: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
 }
 
 .browser-panel {
-  min-height: 100%;
+  flex: 1;
+  min-height: 0;
   display: flex;
   flex-direction: column;
 }
@@ -69,7 +73,8 @@
 
 .browser-webview {
   width: 100%;
-  height: 100%;
+  min-width: 0;
+  min-height: 0;
   flex: 1;
   border: 0;
   background: #fff;
@@ -652,18 +657,23 @@
 }
 
 .background-browser-handoff {
-  margin: 8px 16px;
+  width: min(940px, 76%);
+  min-width: 0;
+  margin: 0 0 10px;
   padding: 10px 12px;
-  border: 1px solid var(--border-color, #d0d5dd);
-  border-radius: 10px;
-  font-size: 13px;
-  color: var(--text-primary, #1e293b);
-  background: var(--bg-card, #fff);
+  border: 1px solid var(--border, #d0d5dd);
+  border-radius: 14px;
+  font-size: calc(13px * var(--font-ui-scale, 1));
+  line-height: 1.55;
+  color: var(--ink, #1e293b);
+  background: var(--card, #fff);
+  box-shadow: var(--shadow-xs);
+  pointer-events: auto;
 }
 .background-browser-handoff-note { margin-top: 4px; opacity: .75; }
-.background-browser-handoff-actions { display: flex; gap: 8px; margin-top: 8px; }
+.background-browser-handoff-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
 .background-browser-handoff-actions button {
-  border: 1px solid var(--border-color, #d0d5dd);
+  border: 1px solid var(--border-strong, #d0d5dd);
   border-radius: 7px;
   background: transparent;
   color: inherit;

@@ -8,7 +8,9 @@
 // 组件用 React.createElement 而不是 JSX：保持可在 Node 里被引用与测试。
 
 import * as React from "react";
+import type { ImageAttachmentRef } from "@deepseek-ai/dsh-attachment";
 import { clientHost, onPanelOpenRequest } from "./pluginRuntime/clientHostSingleton.ts";
+import { NativeTrajectoryView } from "./TraceView.tsx";
 import { buildSessionEvents } from "./pluginRuntime/sessionEvents.ts";
 
 export interface PluginPanelRequest {
@@ -74,6 +76,41 @@ class PluginSlotBoundary extends React.Component<{ children?: React.ReactNode; l
   }
 }
 
+type TrajectoryImageProps = {
+  attachment: ImageAttachmentRef;
+  label?: string;
+  thumbnail?: boolean;
+  loadImage: (attachment: ImageAttachmentRef) => Promise<string>;
+};
+
+function TrajectoryImage({ attachment, label, thumbnail, loadImage }: TrajectoryImageProps) {
+  const [url, setUrl] = React.useState<string>();
+  React.useEffect(() => {
+    let cancelled = false;
+    void loadImage(attachment).then(
+      value => { if (!cancelled) setUrl(value); },
+      () => { if (!cancelled) setUrl(""); },
+    );
+    return () => { cancelled = true; };
+  }, [attachment, loadImage]);
+  const alt = label || attachment.name || "图片";
+  if (!url) return React.createElement("span", null, url === "" ? `${alt}加载失败` : alt);
+  return React.createElement("img", { src: url, alt, style: thumbnail
+    ? { width: 48, height: 48, objectFit: "contain" }
+    : { maxWidth: "100%", height: "auto" } });
+}
+
+function renderTrajectorySlot(name: string, { images, thumbnail, loadImage }: {
+  images: Pick<TrajectoryImageProps, "attachment" | "label">[];
+  thumbnail?: boolean;
+  loadImage: TrajectoryImageProps["loadImage"];
+}) {
+  if (name !== "conversation.trajectory.images") return null;
+  return images.map(image => React.createElement(TrajectoryImage, {
+    ...image, key: image.attachment.attachmentId, thumbnail, loadImage,
+  }));
+}
+
 const PANEL_SLOTS = ["sidebar.right.pane.tab"] as const;
 
 /** 预取的投影键：DSH 的会话投影名字（目前只有上下文时间线） */
@@ -102,17 +139,34 @@ export function PluginSlotView({ pluginId, pluginKey, slot = "sidebar.right.pane
   const host = clientHost();
   const [, force] = React.useReducer((value: number) => value + 1, 0);
   React.useEffect(() => host.subscribe(() => force()), [host]);
-  const hasContributions = host.contributionsFor(slot).some(item => (!pluginId || item.pluginId === pluginId)
-    && (!pluginKey || String(item.meta.key ?? item.meta.id ?? '') === pluginKey));
-  const activeTargets = slot === 'conversation.view' ? host.contributionsFor(slot)
-    .filter(item => (!pluginId || item.pluginId === pluginId) && (!pluginKey || String(item.meta.key ?? item.meta.id ?? '') === pluginKey))
-    .map(item => String(item.meta.id ?? item.meta.key ?? '')).filter(Boolean) : [];
+  const isDsh = (session as any)?.runtime === 'dsh';
+  const contributions = host.contributionsFor(slot).filter((contribution) => {
+    // DSH 会话使用原样插件和权威事件；内置上下文组件读取的是本应用的估算接口。
+    if (isDsh && contribution.pluginId === 'dyworker-context') return false;
+    if (pluginId && contribution.pluginId !== pluginId) return false;
+    if (pluginKey) {
+      const key = String(contribution.meta.key ?? contribution.meta.id ?? "");
+      if (key !== pluginKey) return false;
+    }
+    return true;
+  });
+
+  const conversation = slot === 'conversation.view';
+  const isTrajectory = (item: typeof contributions[number]) => conversation
+    && item.pluginId === '@deepseek-ai/dsh-client-ui-trajectory' && item.meta.id === 'trajectory';
+  const needsSessionData = contributions.some(item => isDsh || !isTrajectory(item));
+  const activeTargets = conversation ? contributions.map(item => String(item.meta.id ?? item.meta.key ?? '')).filter(Boolean) : [];
+
+  // 会话提供的数据和单个视图 inject 的数据来自两处。切换期间不能借用上一个会话的来源。
+  const current = host.uiSession.adapter.current;
+  const scope = React.useSyncExternalStore(current.subscribe, current.getSnapshot, current.getSnapshot) as any;
+  const sessionScope = isDsh && conversation && sessionId && scope.key === sessionId ? scope : undefined;
   const targetKey = JSON.stringify(activeTargets);
   React.useEffect(() => {
-    if (sessionId && (session as any)?.runtime === 'dsh') {
+    if (sessionId && isDsh) {
       for (const target of JSON.parse(targetKey) as string[]) host.activateSessionView(sessionId, target);
     }
-  }, [host, sessionId, session, targetKey]);
+  }, [host, sessionId, isDsh, sessionScope, targetKey]);
 
   // DSH 客户端契约：壳层给插件视图提供 sessionId 与 useProjection(key)。
   // useProjection 是**同步**钩子（插件在渲染期调用），所以先按已知键预取，再同步返回缓存值；
@@ -120,21 +174,21 @@ export function PluginSlotView({ pluginId, pluginKey, slot = "sidebar.right.pane
   const [projections, setProjections] = React.useState<Record<string, unknown>>({});
   const [projectionError, setProjectionError] = React.useState('');
   React.useEffect(() => {
-    if (!sessionId || !hasContributions) { setProjections({}); return; }
+    setProjectionError('');
+    if (!sessionId || !needsSessionData) return;
     let cancelled = false;
     let loading = false;
-    const expectedBinding = (session as any)?.runtime === 'dsh' ? (host.ctx as any).sessions.binding(sessionId) : undefined;
-    if (expectedBinding) void host.openSessionHistory(sessionId).catch(error => {
-      if (!cancelled) setProjectionError(String(error?.message || error));
-    });
-    if (expectedBinding) {
+    if (isDsh) {
+      if (!(host.ctx as any).sessions.binding(sessionId)) return;
+      void host.openSessionHistory(sessionId).catch(error => {
+        if (!cancelled) setProjectionError(String(error?.message || error));
+      });
       if (slot === 'conversation.view') void host.refreshSubagents(sessionId).catch(error => {
         if (!cancelled) setProjectionError(String(error?.message || error));
       });
       return () => {cancelled=true;};
     }
     setProjections({});
-    setProjectionError('');
     const load = async () => {
       if (loading || cancelled) return;
       loading = true;
@@ -153,61 +207,59 @@ export function PluginSlotView({ pluginId, pluginKey, slot = "sidebar.right.pane
     void load();
     const timer = window.setInterval(() => void load(), 1500);
     return () => { cancelled = true; window.clearInterval(timer); };
-  }, [sessionId, session, hasContributions, slot]);
+  }, [host, sessionId, isDsh, sessionScope, needsSessionData, slot]);
 
-  const useProjection = React.useCallback((key: string) => ((session as any)?.runtime === 'dsh'
-    ? host.sessionHistoryProjections(sessionId || '')?.[String(key)] : projections[String(key)]) ?? null, [host,sessionId,session,projections]);
+  const useProjection = React.useCallback((key: string) => (isDsh
+    ? host.sessionHistoryProjections(sessionId || '')?.[String(key)] : projections[String(key)]) ?? null, [host, sessionId, isDsh, projections]);
 
   // 把会话消息喂给视图运行时（DSH 视图插件订阅的是事件流，不是消息数组）。
   // 喂完它会把装配好的视图快照放进 snapshot.views，插件据此渲染真实内容。
   const sessionMessages = (session as any)?.messages;
   React.useEffect(() => {
-    if ((session as any)?.runtime === 'dsh') return;
+    if (isDsh || !needsSessionData) return;
     const events = buildSessionEvents(Array.isArray(sessionMessages) ? sessionMessages : []);
     if (sessionId) host.ingestSessionEvents(events, sessionId);
-  }, [host, sessionId, sessionMessages, (session as any)?.runtime]);
-
-  const contributions = host.contributionsFor(slot).filter((contribution) => {
-    // DSH 会话使用原样插件和权威事件；内置上下文组件读取的是本应用的估算接口。
-    if ((session as any)?.runtime === 'dsh' && contribution.pluginId === 'dyworker-context') return false;
-    if (pluginId && contribution.pluginId !== pluginId) return false;
-    if (pluginKey) {
-      const key = String(contribution.meta.key ?? contribution.meta.id ?? "");
-      if (key !== pluginKey) return false;
-    }
-    return true;
-  });
+  }, [host, sessionId, sessionMessages, isDsh, needsSessionData]);
 
   if (!contributions.length) {
     if (hideEmpty) return null;
     return React.createElement("div", { className: "plugin-slot-empty" }, emptyMessage);
   }
 
+  const error = projectionError || (isDsh && sessionId && (
+    host.sessionHistorySnapshot(sessionId)?.openError?.message || host.sessionHistoryControlError(sessionId)?.message
+  ));
   return React.createElement(
     "div",
     { className: "plugin-slot-view", "data-plugin": pluginId || "", "data-slot": slot },
-    (projectionError || ((session as any)?.runtime === 'dsh' && (host.sessionHistorySnapshot(sessionId || '')?.openError?.message || host.sessionHistoryControlError(sessionId || '')?.message)))
-      ? React.createElement('p', { className: 'plugin-slot-error' }, projectionError || host.sessionHistorySnapshot(sessionId || '')?.openError?.message || host.sessionHistoryControlError(sessionId || '')?.message) : null,
+    error ? React.createElement('p', { className: 'plugin-slot-error' }, error) : null,
     contributions.map((contribution) => {
       const meta = contribution.meta as Record<string, unknown>;
-      // 插件用 inject(sessionId) 声明它需要的数据；渲染时把结果作为 props 传进去。
-      // 必须把 sessionId 传进去：DSH 的会话视图就靠这个参数去取会话数据
-      // （实测 dsh-client-ui-trajectory 的 inject 拿不到 sessionId 会抛"会话不可用"，
-      //  以前我们吞掉异常 → 界面一片空白，什么线索都没有）。
+      const key = JSON.stringify([contribution.sequence, sessionId]);
+      if (isTrajectory(contribution)) {
+        if (!sessionId) return React.createElement('p', { key, className: 'plugins-empty' }, '先选一个会话。');
+        // 普通会话的完整请求和工具记录保存在本地，不能交给 DSH 的会话读取器。
+        if (!isDsh) return React.createElement('div', { key, className: 'plugin-slot-item' },
+          React.createElement(PluginSlotBoundary, { label: '轨迹' },
+            React.createElement(NativeTrajectoryView, { sessionId, messages: sessionMessages })));
+        if (!sessionScope?.hooks.trajectory) {
+          return React.createElement('p', { key, className: 'plugins-empty' },
+            (host.ctx as any).sessions.binding(sessionId) ? '正在读取轨迹…' : '当前会话不可用，请重新选择会话。');
+        }
+      }
       let injected: Record<string, unknown> = {};
-      let injectionError = "";
       if (typeof meta.inject === "function") {
         try {
           injected = ((meta.inject as (id: string) => Record<string, unknown>)(sessionId || "")) || {};
         } catch (error: any) {
-          injected = {};
-          injectionError = String(error?.message || error);
+          return React.createElement('div', { key, className: 'plugin-slot-error' },
+            `插件视图数据没取到：${String(error?.message || error)}`);
         }
       }
       // DSH 会话视图的壳层契约：插件视图从 props 里拿这几个钩子/回调
       //   useSession(selector)  → 读会话快照（views/openState/loadingOlder/hasMore…）
       //   useDuration(selector) → 读插件自己的 duration store（inject 里给的 hooks.duration）
-      const snapshot = (session as any)?.runtime === 'dsh' ? {
+      const snapshot = isDsh ? {
         ...host.sessionHistorySnapshot(sessionId || ''), views:host.sessionViewSnapshots(sessionId || ''),
       } : {
         views: host.sessionViewSnapshots(sessionId || ''),
@@ -226,7 +278,9 @@ export function PluginSlotView({ pluginId, pluginKey, slot = "sidebar.right.pane
         return null;
       };
       const props = {
+        ...sessionScope?.props,
         ...injected,
+        ...(isTrajectory(contribution) ? { renderSlot: renderTrajectorySlot } : {}),
         wide,
         workspacePath, visible, onClose,
         useSessions: (selector: (value: unknown) => unknown = value => value) => selector(React.useSyncExternalStore(host.sessionCatalogStore.subscribe, host.sessionCatalogStore.getSnapshot, host.sessionCatalogStore.getSnapshot)),
@@ -252,7 +306,10 @@ export function PluginSlotView({ pluginId, pluginKey, slot = "sidebar.right.pane
       };
       // 官方插槽把 hooks 中的命名数据源转换为 useXxx。读取真实快照并订阅，
       // 配置保存和异步更新才能使原样插件组件重新渲染。
-      for (const [key, store] of Object.entries((injected.hooks as any) || {})) {
+      // 内置 useSession 还向旧版视图提供 views，不用官方的同名来源覆盖它。
+      const { session: _session, ...sessionHooks } = sessionScope?.hooks ?? {};
+      const hooks = { ...sessionHooks, ...(injected.hooks as any) };
+      for (const [key, store] of Object.entries(hooks)) {
         const source = store as any;
         const read = () => typeof source.getSnapshot === 'function' ? source.getSnapshot()
           : typeof source.get === 'function' ? source.get() : source.getState();
@@ -267,12 +324,7 @@ export function PluginSlotView({ pluginId, pluginKey, slot = "sidebar.right.pane
         : (component as React.ReactNode);
       return React.createElement(
         "div",
-        { className: "plugin-slot-item", key: String(meta.key ?? meta.id ?? contribution.sequence) },
-        // 插件的 inject 抛错时如实显示原因：否则界面只剩空白，排查时毫无线索
-        injectionError
-          ? React.createElement("div", { className: "plugin-slot-error" },
-              `插件视图数据没取到：${injectionError}`)
-          : null,
+        { className: "plugin-slot-item", key },
         React.createElement(PluginSlotBoundary, { label: String(meta.key ?? meta.id ?? "插件视图") }, element),
       );
     }),

@@ -15,7 +15,6 @@ export function InboxDialog({ items, onClose, onResolve, onDismiss, initialTab =
   onFocusConsumed?: () => void;
 }) {
   const [tab, setTab] = useState<"inbox" | "messages">(initialTab);
-  const [answers, setAnswers] = useState<Record<string, string>>({});
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [query, setQuery] = useState("");
   const itemText = (item: InboxItem) => item.kind === "question" ? item.question || "" : item.title || "";
@@ -101,7 +100,7 @@ export function InboxDialog({ items, onClose, onResolve, onDismiss, initialTab =
             <div className="inbox-item" key={item.id}>
               <div className="inbox-item-head">
                 <span className={`inbox-kind ${item.kind}`}>{item.kind === "question" ? "提问" : "审批"}</span>
-                <span className="inbox-title">{itemText(item)}</span>
+                <span className={`inbox-title${item.kind === "question" ? " inbox-question-title" : ""}`}>{itemText(item)}</span>
               </div>
               <div className="inbox-item-meta">
                 <span>请求时间：{formatTime(item.createdAt)}</span>
@@ -113,30 +112,10 @@ export function InboxDialog({ items, onClose, onResolve, onDismiss, initialTab =
                   <MarkdownSnippet content={item.impact} />
                 </div>
               )}
-              {item.kind === 'question' && item.questionPresentation && <QuestionCard
+              {item.kind === 'question' && <QuestionCard
+                embedded
                 request={{ ...item.questionPresentation, id: item.id, question: item.question || '', options: item.options || [] }}
                 onResolve={answer => void resolve(item, { answer })} />}
-              {item.kind === "question" && !item.questionPresentation && item.options && item.options.length > 0 && (
-                <div className="question-options">
-                  {item.options.map((option) => (
-                    <button key={option} className="button-secondary" onClick={() => void resolve(item, { answer: option })}>{option}</button>
-                  ))}
-                </div>
-              )}
-              {item.kind === "question" && !item.questionPresentation && (
-                <div className="question-input-row">
-                  <input
-                    value={answers[item.id] || ""}
-                    onChange={(event) => setAnswers((current) => ({ ...current, [item.id]: event.target.value }))}
-                    placeholder="输入你的回答…"
-                  />
-                  <button
-                    className="button-primary"
-                    disabled={!(answers[item.id] || "").trim()}
-                    onClick={() => void resolve(item, { answer: answers[item.id] || "" })}
-                  >提交回答</button>
-                </div>
-              )}
               {item.kind === "approval" && (
                 <div className="approval-actions">
                   <button className="button-secondary" onClick={() => void resolve(item, { approved: false })}>拒绝</button>

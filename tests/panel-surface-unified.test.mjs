@@ -3,7 +3,7 @@ import { readStylesSource } from "./helpers/module-source.mjs";
 //
 // 两侧底色其实来自不同变量（侧栏 --sidebar、正文 --surface），所以必须钉住三件事：
 // 1) 默认值里 --sidebar 与 --surface 同色（浅色、深色两套都要）；
-// 2) 深色态正文区顶部那条提亮渐变，左侧栏也要吃到，否则顶部会露出两块色；
+// 2) 左侧栏、正文区及右侧工作区共用同一底色，避免深色渐变与消息滚动区出现色差；
 // 3) 自定义背景色/透明度/玻璃时，派生出来的 --sidebar 必须与 --surface 完全相同，
 //    否则一旦用户开了外观自定义，左右两块底又分家了。
 import test from "node:test";
@@ -40,16 +40,21 @@ test("默认色板：侧栏底色与正文底色同值（浅色 + 深色）", ()
   }
 });
 
-test("深色顶部提亮与透出模式：左侧栏跟正文区走同一套底", () => {
+test("工作面板与消息滚动区共用底色，深色与透出模式也保持一致", () => {
+  assert.match(layout, /html \.reference-layout :is\(\.sidebar, \.main-panel, \.tool-panel-scroll\) \{[^}]*background:\s*var\(--surface-strong, var\(--surface\)\)/);
+  assert.match(layout, /\.reference-layout \.conversation-viewport \{[^}]*background:\s*var\(--surface-strong, var\(--surface\)\)/);
   for (const theme of ['html[data-theme="dark"]', "html:not([data-theme])"]) {
-    const rule = new RegExp(`${theme.replace(/[[\]"()]/g, (c) => `\\${c}`)} \\.reference-layout \\.sidebar \\{[^}]*background:\\s*linear-gradient\\(180deg, #1b1c19 0%, var\\(--surface\\) 180px\\)`);
-    assert.match(styles, rule, `${theme} 下左侧栏要跟正文区一样带顶部提亮`);
+    const rule = new RegExp(`${theme.replace(/[[\]"()]/g, (c) => `\\${c}`)} \\.reference-layout \\.sidebar \\{[^}]*background:\\s*linear-gradient`);
+    assert.doesNotMatch(styles, rule, `${theme} 下左侧栏不能覆盖共用底色`);
   }
   assert.match(
     appearance,
-    /html\[data-translucent="true"\] \.reference-layout \.sidebar \{[^}]*background:\s*var\(--sidebar\)/,
+    /html\[data-translucent="true"\] \.reference-layout :is\(\.sidebar, \.main-panel\) \{[^}]*background:\s*var\(--surface-strong, var\(--surface\)\)/,
     "透出模式下左侧栏要用面板材质，不能被深色那条不透明渐变盖住",
   );
+  assert.match(styles, /--review-bg:\s*var\(--surface-strong, var\(--surface\)\)/);
+  assert.doesNotMatch(styles, /\.review-panel, \.review-panel-body \{[^}]*background:/);
+  assert.doesNotMatch(styles, /\.review-files-pane \{\s*flex:[^}]*background:/);
 });
 
 test("自定义背景色/透明度/玻璃：派生出的侧栏色与正文色完全一致", () => {

@@ -46,7 +46,7 @@
   --review-muted: light-dark(#818387, #acadba);
   --review-hover: color-mix(in srgb, var(--review-fg) 4%, transparent);
   --review-selected: color-mix(in srgb, var(--review-fg) 5.5%, transparent);
-  --review-bg: light-dark(#fff, #202124);
+  --review-bg: var(--surface-strong, var(--surface));
 }
 
 .review-stats {
@@ -93,7 +93,6 @@ html[data-theme="dark"] .file-type-icon { filter: brightness(1.5); }
   height: 100%;
   min-height: 0;
   color: var(--review-fg);
-  background: var(--review-bg);
 }
 
 .review-panel-body {
@@ -108,7 +107,7 @@ html[data-theme="dark"] .file-type-icon { filter: brightness(1.5); }
   flex: none;
   min-height: 49px;
   padding: 7px 8px;
-  border-block: 1px solid var(--review-line);
+  border-bottom: 1px solid var(--review-line);
 }
 
 .review-scope,
@@ -119,7 +118,7 @@ html[data-theme="dark"] .file-type-icon { filter: brightness(1.5); }
   min-height: 34px;
   border: 1px solid var(--review-line);
   border-radius: 999px;
-  background: var(--review-bg);
+  background: transparent;
   box-shadow: 0 3px 16px rgba(0, 0, 0, .055);
   padding: 1px;
 }
@@ -196,7 +195,7 @@ html[data-theme="dark"] .file-type-icon { filter: brightness(1.5); }
   max-height: min(400px, 65vh);
   border: 1px solid var(--review-line);
   border-radius: 12px;
-  background: var(--review-bg);
+  background: var(--card-solid, var(--review-bg));
   color: var(--review-fg);
   font-size: calc(13px * var(--font-ui-scale, 1));
   box-shadow: var(--shadow-lg);
@@ -238,7 +237,6 @@ html[data-theme="dark"] .file-type-icon { filter: brightness(1.5); }
 .review-files-pane {
   flex: 0 0 clamp(204px, 41.55%, 320px);
   border-left: 1px solid var(--review-line);
-  background: var(--review-bg);
 }
 
 .compact .review-files-pane {
@@ -247,6 +245,7 @@ html[data-theme="dark"] .file-type-icon { filter: brightness(1.5); }
   inset-block: 0;
   width: min(290px, 91%);
   z-index: 2;
+  background: var(--card-solid, var(--review-bg));
   box-shadow: -6px 0 16px rgb(0 0 0 / .06);
 }
 
@@ -258,7 +257,7 @@ html[data-theme="dark"] .file-type-icon { filter: brightness(1.5); }
   z-index: 1;
   display: flex;
   min-height: 39px;
-  background: var(--review-bg);
+  background: var(--card-solid, var(--review-bg));
   border-bottom: 1px solid var(--review-line);
 }
 

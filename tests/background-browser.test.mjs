@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { EventEmitter } from 'node:events';
 import { BackgroundBrowserSurface, createBackgroundBrowserAgent } from '../electron/desktop/background-browser.mts';
 import { TaskBrowserRouter } from '../electron/desktop/task-browser-router.mts';
@@ -840,4 +841,14 @@ test('SPA 重定向触发 ERR_ABORTED (-3) 时等待最终安全页落定，主�
 
   await surface.dispose();
   await failSurface.dispose();
+});
+
+test('人工接管提示框渲染在输入区容器内并启用点击交互', () => {
+  const composerDock = readFileSync(new URL('../src/features/conversation/ComposerDock.tsx', import.meta.url), 'utf8');
+  const conversationPane = readFileSync(new URL('../src/features/conversation/ConversationPane.tsx', import.meta.url), 'utf8');
+  const browserPanelCss = readFileSync(new URL('../src/styles/browser-panel.css', import.meta.url), 'utf8');
+
+  assert.match(composerDock, /<div className="composer-dock"[^>]*>\s*<BackgroundBrowserHandoff\b/);
+  assert.doesNotMatch(conversationPane, /<BackgroundBrowserHandoff\b/);
+  assert.match(browserPanelCss, /\.background-browser-handoff\s*\{[^}]*pointer-events:\s*auto;/);
 });

@@ -48,12 +48,6 @@ html[data-theme="dark"] .topbar {
   }
 
 
-  /* 深色态的顶部提亮要和正文区一致，左侧栏不能是另一块平色 */
-  html[data-theme="dark"] .reference-layout .sidebar {
-    background: linear-gradient(180deg, #1b1c19 0%, var(--surface) 180px);
-  }
-
-
   html[data-theme="dark"] .conversation-turn-marker::before {
     background: #4c514a;
   }

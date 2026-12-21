@@ -272,6 +272,24 @@ test('无法确认切换结果时保持暂停，避免继续操作可能已被�
   agent.dispose();
 });
 
+test('助手打开没有协议的本机地址时使用 HTTP', async () => {
+  const manager = new BrowserControlManager();
+  const contents = createMockWebContents();
+  const url = 'http://localhost:3000/';
+  contents.getURL = () => url;
+  let openedUrl = '';
+  const agent = new BrowserAgent({ controlManager: manager, openPanel: async target => {
+    openedUrl = target;
+    return { ok: true, contents, tabId: 'local' };
+  } });
+  agent.setContext({ ownerSessionId: 'one', runId: 'run' });
+  try {
+    const result = await agent.handle('browser__open', { url: 'localhost:3000' });
+    assert.equal(result.ok, true, result.result);
+    assert.equal(openedUrl, url);
+  } finally { agent.dispose(); }
+});
+
 test('暂停或用户停止后旧任务不能通过打开网页绕过控制，关闭后新任务仍可打开', async () => {
   for (const status of ['pause', 'stop']) {
     const manager = new BrowserControlManager();

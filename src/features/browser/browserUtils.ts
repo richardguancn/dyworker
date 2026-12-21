@@ -75,36 +75,4 @@ export const BROWSER_BRAND_COLORS: Record<string, string> = {
   qaxbrowser: "#7b5cd6",
 };
 
-// 地址栏协议补全：localhost/内网地址默认 http（本地开发服务多无 TLS），其余默认 https。
-// 单标签主机名（无点，如 nas:8080）公网不存在，按内网处理；裸 IPv6 补方括号。
-export function normalizeBrowserInput(raw: string): string {
-  if (/^https?:\/\//i.test(raw)) return raw;
-  const hostEnd = raw.search(/[/?#]/);
-  const head = hostEnd === -1 ? raw : raw.slice(0, hostEnd);
-  const tail = hostEnd === -1 ? "" : raw.slice(hostEnd);
-  const bracketed = head.startsWith("[");
-  // 裸 IPv6（含 2 个以上冒号且无方括号）：整段都是主机名，没有端口可剥
-  const bareIpv6 = !bracketed && (head.match(/:/g) || []).length > 1;
-  const host = bracketed
-    ? head.slice(1, head.indexOf("]")).toLowerCase()
-    : bareIpv6
-      ? head.toLowerCase()
-      : head.toLowerCase().replace(/:\d+$/, "");
-  // IPv6 环回/未指定/IPv4 映射以 ":" 开头；fe80::/10 链路本地与 fc00::/7 ULA 私网
-  const ipv6Local = host.includes(":")
-    && (host.startsWith(":") || /^(fe[89ab]|fc|fd)/.test(host));
-  const isLocal =
-    host === "localhost" || host.endsWith(".localhost")
-    || host.endsWith(".local")
-    || ipv6Local
-    || /^127\./.test(host)
-    || /^10\./.test(host)
-    || /^192\.168\./.test(host)
-    || /^172\.(1[6-9]|2\d|3[01])\./.test(host)
-    || /^169\.254\./.test(host)
-    || /^0\./.test(host)
-    || /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(host)
-    || (!host.includes(".") && !host.includes(":")); // 单标签主机名视为内网
-  const normalized = bareIpv6 ? `[${head}]${tail}` : raw;
-  return `${isLocal ? "http" : "https"}://${normalized}`;
-}
+export { normalizeBrowserInput } from "../../../electron/browser-url.ts";

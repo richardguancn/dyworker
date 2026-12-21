@@ -303,7 +303,7 @@ export const openBrowserUrl = async (rawOverride?: string) => {
   const activeBrowserUrl = activeToolPanelTab?.kind === "browser" ? activeToolPanelTab.url || "" : "";
   setBrowserSuggestionsOpen(false);
   const tab = activeToolPanelTab?.kind === "browser" ? activeToolPanelTab : undefined;
-  const draft = tab && browserUrlDraft?.tabId === tab.id ? browserUrlDraft.value : "";
+  const draft = tab && browserUrlDraft?.tabId === tab.id ? browserUrlDraft.value : undefined;
   const raw = (rawOverride ?? draft ?? activeBrowserUrl).trim();
   if (!tab) {
     openToolPanelTab("browser", true, rawOverride);

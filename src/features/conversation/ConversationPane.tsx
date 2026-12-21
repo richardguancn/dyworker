@@ -19,7 +19,6 @@ import { TraceConsole } from "../../TraceConsole";
 import { PluginSlotView } from "../../PluginSlotView";
 import type { ComposerHandle } from "../../pluginRuntime/dshDraftEditor.ts";
 import { ComposerDock } from "./ComposerDock";
-import { BackgroundBrowserHandoff } from "../browser/BackgroundBrowserHandoff";
 import { AnnotationMarkerBubble } from "../annotations/SelectionOverlays";
 import type { AnnotationMarker } from "../../annotations";
 import type { ApprovalAction, ApprovalMode, Attachment, ChatMessage, DebugLogEntry, InboxItem, MessageAnnotation, ModelProfile, PendingWakeRecord, ProviderSettings, QuestionRequest, SessionRecord, TraceEvent, WorkspaceContext } from "../../types";
@@ -705,7 +704,6 @@ export function ConversationPane(props: ConversationPaneProps) {
           />
         )}
 
-        <BackgroundBrowserHandoff sessionId={activeId} running={activeTaskRunning} />
         <ComposerDock {...props} />
         {conversationView === "chat" && (
           <>

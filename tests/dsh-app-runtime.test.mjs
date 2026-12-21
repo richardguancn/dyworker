@@ -365,6 +365,9 @@ test('DSH 官方提问保持问题标识、说明、单选、多选和自填回�
         ] }) } }] }) : reply({ role: 'assistant', content: '已收到完整回答' });
     } });
   assert.equal(result.status, 'done'); assert.equal(approvals, 0, '不为普通提问再增加一次审批');
+  const systemPrompt = requests[0].messages.filter(message => message.role === 'system').map(message => message.content).join('\n');
+  assert.match(systemPrompt, /确认题（包括是否允许、是否继续）.*options/);
+  assert.match(systemPrompt, /界面始终允许用户手工输入/);
   assert.equal(shown[0].header, '文件格式'); assert.equal(shown[0].optionDescriptions[0], '便于继续编辑');
   assert.equal(shown[1].multiSelect, true); assert.equal(new Set(shown.map(row => row.id)).size, 3);
   const toolMessage = requests[1].messages.find(message => message.role === 'tool');

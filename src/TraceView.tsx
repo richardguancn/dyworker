@@ -1,8 +1,6 @@
 // 原生轨迹视图（对齐 DSH 官方「轨迹」的观感与结构）。
 //
-// 为什么不用官方插件：官方那个组件要跑起来，得把 DSH 的客户端会话层、20+ 服务、会话事件总线
-// 整套搬过来（实测就是靠仿造这层壳才勉强渲染）；收益不值这个代价，所以轨迹原生实现，
-// 数据只来自我们自己的两处：TraceEvent 流（含落盘历史回放）与会话消息。
+// 普通会话使用本地轨迹事件和会话消息，DSH 会话由官方插件直接展示。
 //
 // 结构（照官方三段）：
 //   工具栏    时长（实际时长 / 等宽）· 轮次（展开 / 收起所有轮次）· 调用（展开 / 收起所有调用）+ 搜索
@@ -29,7 +27,7 @@ import {
   type TraceSpanLane,
   type TraceToolCall,
   type TraceTurn,
-} from "./traceModel";
+} from "./traceModel.ts";
 
 // 选中态用全局唯一键（runId#seq）：跨 run 时 seq 会重置，只用 seq 会同时点亮好几条记录
 type Selection = { kind: "input" | "request" | "tool" | "marker"; key: string; seq: number } | null;
@@ -712,6 +710,51 @@ function Inspector({ model, selection, onClose }: { model: any; selection: Selec
 }
 
 // —— 视图 ——
+
+/** 父组件按会话重新挂载。先订阅再读历史，按运行和序号合并读取期间到达的事件。 */
+export function NativeTrajectoryView({ sessionId, messages }: { sessionId: string; messages?: any[] }) {
+  const [traces, setTraces] = React.useState<TraceEvent[]>();
+  const [error, setError] = React.useState("");
+  React.useEffect(() => {
+    let cancelled = false;
+    let timer: number | undefined;
+    const records = new Map<string, TraceEvent>();
+    const add = (trace: TraceEvent) => records.set(`${trace.runId || ""}:${trace.seq}`, trace);
+    const publish = () => {
+      timer = undefined;
+      if (!cancelled) setTraces([...records.values()]);
+    };
+    const unsubscribe = window.dyworker?.onAgentEvent?.(item => {
+      if (item.sessionId !== sessionId || item.event.type !== "trace") return;
+      add(item.event.trace);
+      if (timer === undefined) timer = window.setTimeout(publish, 100);
+    });
+    const load = async () => {
+      let offset = 0;
+      while (!cancelled) {
+        const page = await window.dyworker?.readTraces?.({ sessionId, offset, limit: 2000 });
+        if (cancelled) return;
+        if (!page?.ok) throw new Error("无法读取本地轨迹记录，请稍后重新打开轨迹。");
+        page.records.forEach(add);
+        const next = page.nextOffset ?? offset + page.records.length;
+        if (next <= offset || next >= page.total) break;
+        offset = next;
+      }
+      if (timer === undefined) publish();
+    };
+    void load().catch(reason => {
+      if (!cancelled) setError(String(reason?.message || reason));
+    });
+    return () => {
+      cancelled = true;
+      unsubscribe?.();
+      window.clearTimeout(timer);
+    };
+  }, [sessionId]);
+  if (error) return h("p", { className: "plugin-slot-error" }, error);
+  if (!traces) return h("p", { className: "plugins-empty" }, "正在读取轨迹…");
+  return h(TraceView, { traces, messages, sessionId });
+}
 
 export function TraceView({
   traces,

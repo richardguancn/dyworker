@@ -377,6 +377,7 @@
   .composer-card { width: 82%; }
   /* 窄窗口下保持待发送列表与输入框等宽 */
   .composer-pending { width: 82%; }
+  .background-browser-handoff { width: 82%; }
 }
 
 @media (min-width: 1440px) {

@@ -372,15 +372,17 @@ export function createOfficialCuaHost(options: OfficialCuaHostOptions = {}): Off
             runId: meta?.runId || "",
             isolated: false,
             action,
-            x: Math.round(Number(pointer.x || 0)),
-            y: Math.round(Number(pointer.y || 0)),
+            x: pointer.x,
+            y: pointer.y,
             ...(pointer.gesture?.kind === "drag"
               ? {
-                  toX: Math.round(Number(pointer.gesture.toX || 0)),
-                  toY: Math.round(Number(pointer.gesture.toY || 0)),
+                  toX: pointer.gesture.toX,
+                  toY: pointer.gesture.toY,
                 }
               : {}),
-            hasScreenCoords: true,
+            // 原生助手给出窗口内的位置。Linux 桥接层已按观察到的窗口位置换算。
+            windowRelative: platform !== "linux",
+            hasScreenCoords: platform === "linux",
             ...(event.windowId !== undefined ? { windowId: event.windowId } : {}),
             timestamp: Date.now(),
           };

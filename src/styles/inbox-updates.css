@@ -13,7 +13,7 @@
   margin: 0 14px 10px;
   font-size: calc(13.5px * var(--font-ui-scale, 1));
   line-height: 1.6;
-  color: #3d4c68;
+  color: light-dark(#3d4c68, #d3ddeb);
 }
 
 .question-options {
@@ -21,6 +21,16 @@
   flex-wrap: wrap;
   gap: 8px;
   padding: 0 14px 10px;
+}
+
+.question-options .question-option {
+  align-items: flex-start;
+  flex-direction: column;
+  gap: 4px;
+  max-width: 100%;
+  padding: 8px 12px;
+  text-align: left;
+  overflow-wrap: anywhere;
 }
 
 .question-options button[aria-pressed="true"] {
@@ -32,8 +42,18 @@
 .question-option-description {
   display: block;
   max-width: 320px;
-  margin-top: 4px;
   color: var(--muted);
+  font-weight: 400;
+}
+
+.question-card-embedded .approval-card-header,
+.question-card-embedded .question-options,
+.question-card-embedded .question-input-row {
+  padding-inline: 12px;
+}
+
+.question-card-embedded .question-text {
+  margin-inline: 12px;
 }
 
 .question-input-row {
@@ -349,6 +369,11 @@
   white-space: nowrap;
   font-size: calc(13px * var(--font-ui-scale, 1));
   font-weight: 560;
+}
+
+.inbox-question-title {
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .inbox-resolution {

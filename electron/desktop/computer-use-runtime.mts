@@ -38,6 +38,7 @@ export interface DesktopCursorEvent {
   toX?: number;
   toY?: number;
   hasScreenCoords: boolean;
+  windowRelative?: boolean;
   label?: string;
   pid?: number;
   windowId?: number | string;
@@ -554,7 +555,7 @@ function mapActionKind(name: string, args: Record<string, any>): DesktopCursorAc
 }
 
 function parseWindowBounds(sc: any): { x: number; y: number; width: number; height: number } | undefined {
-  const b = sc?.window_bounds || sc?.windowBounds;
+  const b = sc?.window_bounds || sc?.windowBounds || sc?.bounds;
   if (!b || typeof b !== "object") return undefined;
   const x = Number(b.x);
   const y = Number(b.y);

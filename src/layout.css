@@ -174,10 +174,13 @@ html .reference-layout:is(.platform-win32, .platform-linux).sidebar-collapsed { 
 .reference-layout .rail-more-wrap { position: relative; }
 .reference-layout .rail-menu { top: 0; left: calc(100% + 8px); right: auto; width: max-content; min-width: 172px; }
 .reference-layout .rail-menu button { display: flex; align-items: center; gap: 9px; }
+/* 相邻工作面板使用同一层底色，与消息滚动区一致。 */
+html .reference-layout :is(.sidebar, .main-panel, .tool-panel-scroll) {
+  background: var(--surface-strong, var(--surface));
+}
 .reference-layout .sidebar {
   grid-column: 2;
   border-radius: 12px 0 0 12px;
-  background: var(--sidebar);
   border-right: 1px solid var(--border);
 }
 .reference-layout .sidebar-brand-row { height: 52px; padding: 0 14px 0 16px; border: 0; }
@@ -207,7 +210,6 @@ html .reference-layout:is(.platform-win32, .platform-linux).sidebar-collapsed { 
 .reference-layout .sidebar-plugin-actions { margin-top: auto; }
 .reference-layout .main-panel {
   grid-column: 3;
-  background: var(--surface-strong, var(--surface));
   border-radius: 0;
 }
 .reference-layout.right-panel-collapsed .main-panel { border-radius: 0 12px 12px 0; }
@@ -315,6 +317,7 @@ html .reference-layout:is(.platform-win32, .platform-linux).sidebar-collapsed { 
   transform: rotate(180deg);
 }
 .reference-layout .composer-pending { width: var(--chat-width); }
+.reference-layout .background-browser-handoff { width: var(--chat-width); }
 /* 跟随主题配色，保留原有叠放、尺寸和圆角。 */
 .reference-layout {
   --queue-stack-surface: color-mix(in srgb, var(--sidebar-active) 55%, var(--surface));
@@ -714,7 +717,6 @@ html .app-shell.reference-layout .tool-panel { grid-row: 1 / 3; border-left: 0; 
 .reference-layout .tool-panel-scroll {
   /* 内容工具的浮层在本栏内叠放，不遮挡标题栏伸下来的「+」菜单。 */
   isolation: isolate;
-  background: var(--surface);
   border-left: 1px solid var(--layout-divider);
   border-radius: 0 12px 12px 0;
 }
@@ -943,13 +945,13 @@ html .app-shell.reference-layout .tool-panel.tool-panel-expanded {
   position: relative;
   inset: auto;
   padding-right: 8px;
-  background: var(--surface-strong, var(--surface));
+  background: transparent;
   border-bottom: 1px solid var(--layout-divider);
   -webkit-app-region: initial;
 }
 .reference-layout .tool-panel-expanded::before { display: none; }
 .reference-layout .tool-panel-expanded .tool-panel-scroll {
+  background: transparent;
   border-left: 0;
   border-radius: 0 0 var(--right-panel-radius) var(--right-panel-radius);
 }
-.reference-layout .review-mode .tool-panel-scroll { background: var(--review-bg); }

@@ -16,6 +16,7 @@ import { ModsPanelView } from "../../ModsPluginsPage";
 import { ReasoningControl } from "../../ReasoningControl";
 import { ImageAttachmentThumb } from "../../ImageAttachment";
 import { PluginSlotView } from "../../PluginSlotView";
+import { BackgroundBrowserHandoff } from "../browser/BackgroundBrowserHandoff";
 import { formatWakeTime } from "../../wakeNote";
 import { clientHost } from "../../pluginRuntime/clientHostSingleton.ts";
 import { reasoningModelKey } from "../../../electron/model-reasoning.ts";
@@ -169,6 +170,7 @@ export function ComposerDock(props: ComposerDockProps) {
 
   return (
         <div className="composer-dock" ref={setComposerDockNode}>
+          <BackgroundBrowserHandoff sessionId={activeId} running={activeTaskRunning} />
           {/* 待发消息与挂起提示保持原有交互，与全局 Toast 无布局耦合。 */}
           {(activeSleeping || (activeTaskRunning && activeQueuedMessages.length > 0)) && (
             <div className="composer-pending" aria-label="待发送列表">

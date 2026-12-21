@@ -231,6 +231,7 @@ export function createLinuxCuaProvider(options: LinuxCuaProviderOptions) {
           observationId?: string;
           hasScreenshot: boolean;
           bounds: { x: number; y: number; width: number; height: number };
+          cursorOrigin?: { x: number; y: number; scale: number };
         }>();
 
         const stateKey = (appHandle: string, windowId: string) => `${appHandle}::${windowId}`;
@@ -326,6 +327,8 @@ export function createLinuxCuaProvider(options: LinuxCuaProviderOptions) {
           const dims = img?.data ? parsePngDimensions(img.data) : undefined;
           const sc = res.structuredContent;
           const bounds = normalizeBounds(sc, dims?.width ?? 1280, dims?.height ?? 800);
+          const origin = sc?.window_bounds ?? sc?.windowBounds ?? sc?.bounds ?? sc;
+          const scale = Number(sc?.screenshot_scale ?? sc?.screenshotScale);
 
           const key = stateKey(appHandle, windowId);
           const prev = windowStates.get(key);
@@ -337,6 +340,9 @@ export function createLinuxCuaProvider(options: LinuxCuaProviderOptions) {
             observationId: obsId,
             hasScreenshot: Boolean(img?.data || prev?.hasScreenshot),
             bounds,
+            cursorOrigin: !app.isolated && Number.isFinite(origin?.x) && Number.isFinite(origin?.y)
+              ? { x: origin.x, y: origin.y, scale: Number.isFinite(scale) && scale > 0 ? scale : 1 }
+              : undefined,
           };
           windowStates.set(key, next);
           return { res, state: next, img, dims };
@@ -502,14 +508,28 @@ export function createLinuxCuaProvider(options: LinuxCuaProviderOptions) {
             return { dispatched: false, foregroundChanged: false };
           }
 
+          // 仅换算给宿主显示的指针，底层操作仍使用原截图坐标。
+          const preparePointer = (origin: { x: number; y: number; scale: number } | undefined,
+            x: number, y: number, gesture: Record<string, any>) => {
+            if (!wantsPrepare || !origin) return;
+            const screenX = (v: number) => Math.round(origin.x + v / origin.scale);
+            const screenY = (v: number) => Math.round(origin.y + v / origin.scale);
+            emitFrame({
+              type: "prepare", requestId: id, wait: false,
+              pointer: {
+                x: screenX(x), y: screenY(y),
+                gesture: gesture.kind === "drag"
+                  ? { ...gesture, toX: screenX(gesture.toX), toY: screenY(gesture.toY) }
+                  : gesture,
+              },
+            });
+          };
           if (method === "mouseMove") {
-            if (wantsPrepare && typeof params.x === "number" && typeof params.y === "number") {
-              emitFrame({
-                type: "prepare",
-                requestId: id,
-                wait: false,
-                pointer: { x: params.x, y: params.y, gesture: { kind: "move" } },
-              });
+            const state = windowStates.get(stateKey(String(params.appHandle), String(params.windowId)));
+            if (state && typeof params.x === "number" && typeof params.y === "number") {
+              const x = params.relative ? params.x * state.bounds.width / 1000 : params.x;
+              const y = params.relative ? params.y * state.bounds.height / 1000 : params.y;
+              preparePointer(state.cursorOrigin, x, y, { kind: "move" });
             }
             return { dispatched: true, foregroundChanged: false, hoverRoute: "accessibility", systemPointerMoved: false };
           }
@@ -589,18 +609,9 @@ export function createLinuxCuaProvider(options: LinuxCuaProviderOptions) {
               const [px, py] = toPixels(Number(params.x || 0), Number(params.y || 0));
               actionArgs.x = px;
               actionArgs.y = py;
-              if (wantsPrepare) {
-                emitFrame({
-                  type: "prepare",
-                  requestId: id,
-                  wait: false,
-                  pointer: {
-                    x: px,
-                    y: py,
-                    gesture: { kind: "click", count: Number(params.clickCount || 1), holdMs: Number(params.holdMs || 0) },
-                  },
-                });
-              }
+              preparePointer(state.cursorOrigin, px, py, {
+                kind: "click", count: Number(params.clickCount || 1), holdMs: Number(params.holdMs || 0),
+              });
             }
             const res = await callTool(toolName, actionArgs, app.isolated);
             consumeObservation();
@@ -611,14 +622,7 @@ export function createLinuxCuaProvider(options: LinuxCuaProviderOptions) {
           if (method === "drag") {
             const [fromX, fromY] = toPixels(Number(params.fromX || 0), Number(params.fromY || 0));
             const [toX, toY] = toPixels(Number(params.toX || 0), Number(params.toY || 0));
-            if (wantsPrepare) {
-              emitFrame({
-                type: "prepare",
-                requestId: id,
-                wait: false,
-                pointer: { x: fromX, y: fromY, gesture: { kind: "drag", toX, toY, durationMs: 300 } },
-              });
-            }
+            preparePointer(state.cursorOrigin, fromX, fromY, { kind: "drag", toX, toY, durationMs: 300 });
             const res = await callTool("drag", {
               pid,
               window_id: Number(windowId),

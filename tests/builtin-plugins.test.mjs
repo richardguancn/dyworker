@@ -14,7 +14,16 @@ import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { createRequire } from "node:module";
+import { createRequire, registerHooks } from "node:module";
+import { readFileSync } from "node:fs";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { clientHost, resetClientHost } from "../src/pluginRuntime/clientHostSingleton.ts";
+import { createOfficialDshContext } from "../electron/host/dsh-runtime/official-context.mts";
+import { readSessionFamily } from "../electron/host/dsh-runtime/session-family.mts";
+import { createSessionHistory } from "../electron/host/dsh-runtime/session-history.mts";
+import { createTestDshSession } from "./helpers/dsh-session.mjs";
+import { createUserMessage } from "@deepseek-ai/dsh-llm";
 import { createClientRuntime } from "../src/pluginRuntime/index.ts";
 import { ClientPluginHost } from "../src/pluginRuntime/clientHost.ts";
 import { resolveClientEntries } from "../electron/host/plugin-client.mts";
@@ -150,6 +159,65 @@ test("内置插件：客户端 bundle 在插槽表里留下轨迹 / 上下文的
   const reloaded = await host.load((await loadRealBundle("ds-bot")).exports, "ds-bot");
   assert.equal(reloaded.ok, true, reloaded.error);
   assert.equal(host.contributionsFor("workspace.page")[0]?.meta.key, "bot-team");
+});
+
+test("官方轨迹插件在普通会话、尚未选中的 DSH 会话与已打开的 DSH 历史之间切换", async t => {
+  // 两个视图都使用 createElement，可直接用 Node 的 TypeScript 加载器执行。
+  const views = new Set(["PluginSlotView", "TraceView"].map(name => new URL(`../src/${name}.tsx`, import.meta.url).href));
+  const hooks = registerHooks({ load(url, context, next) {
+    return views.has(url) ? { format: "module-typescript", source: readFileSync(new URL(url)), shortCircuit: true } : next(url, context);
+  } });
+  const { PluginSlotView } = await import("../src/PluginSlotView.tsx").finally(() => hooks.deregister());
+  const previous = { window: globalThis.window, document: globalThis.document, dyworker: globalThis.dyworker };
+  installDomStub();
+  const styles = [];
+  document.head.appendChild = style => styles.push(style.textContent);
+
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "dyw-trajectory-"));
+  const ctx = await createOfficialDshContext({ dataDir: dir, workspacePath: dir });
+  const id = "trajectory-dsh";
+  const session = createTestDshSession(ctx, id, { meta: { cwd: dir } });
+  session.append("turn/start", { turn: 1 });
+  session.append("user/message", createUserMessage({ source: { kind: "user" }, content: [{ type: "text", text: "轨迹读取测试" }] }), { surfaceOp: "append" });
+  session.append("turn/end", { turn: 1, reason: { kind: "completed" } });
+  const history = createSessionHistory(ctx, id, dir);
+  globalThis.dyworker = { dshOperation: async input => ({
+    ok: true, value: input.action === "family"
+      ? await readSessionFamily(ctx, id, new AbortController().signal)
+      : await history.request(input.action, input.payload, new AbortController().signal),
+  }) };
+  const host = clientHost();
+  t.after(async () => {
+    await host.dispose();
+    resetClientHost();
+    await history.dispose();
+    await ctx.fiber.dispose();
+    Object.assign(globalThis, previous);
+    await fs.rm(dir, { recursive: true, force: true });
+  });
+  const native = { id: "ordinary", messages: [] };
+  const dsh = { id, runtime: "dsh", workspacePath: dir, messages: [] };
+  const rows = [native, dsh];
+  host.setSessionProvider(key => rows.find(item => item.id === key));
+  host.setCollections(() => ({ items: rows, current: dsh }), () => ({ items: [], current: null }));
+  const plugin = await loadRealBundle(OFFICIAL_TRAJECTORY);
+  const loaded = await host.load(plugin.exports, plugin.id);
+  assert.equal(loaded.ok, true, loaded.error);
+  assert.ok(styles.some(text => text.includes("--dsh-trajectory-toolbar-height")));
+  const render = row => renderToStaticMarkup(createElement(PluginSlotView, {
+    slot: "conversation.view", pluginKey: "trajectory", sessionId: row?.id, session: row,
+  }));
+  assert.match(render(undefined), /先选一个会话/);
+  assert.match(render(native), /正在读取轨迹/);
+  assert.equal(host.ctx.sessions.binding(native.id), undefined);
+  assert.match(render(dsh), /正在读取轨迹/);
+  await host.selectMainSession(id);
+  host.activateSessionView(id, "trajectory");
+  assert.match(render(dsh), /role="toolbar"/);
+  assert.match(JSON.stringify(host.uiSession.adapter.current.getSnapshot().hooks.trajectory.getSnapshot()), /轨迹读取测试/);
+  assert.match(render({ ...dsh, id: "deleted" }), /当前会话不可用/);
+  await host.selectMainSession("");
+  assert.match(render(native), /正在读取轨迹/);
 });
 
 test("官方轨迹插件：作为内置视图插件默认启用，并平滑迁移旧 dyworker-trajectory 配置", async (t) => {

@@ -369,7 +369,10 @@ export async function fetchPublicPage(fetchImpl, rawUrl, redirects = 5) {
   let current = String(rawUrl);
   for (let hop = 0; hop <= redirects; hop++) {
     const check = isSafePublicUrl(current);
-    if (!check.ok) throw new Error(check.error);
+    if (!check.ok) {
+      const hint = isSafeBrowserUrl(current).ok ? "，本机或内网站点可使用 browser__open 打开" : "";
+      throw new Error(`${check.error}${hint}`);
+    }
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 30_000);
     let response;

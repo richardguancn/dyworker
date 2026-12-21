@@ -1,5 +1,6 @@
 // 官方 0.2.1-alpha.1 模块系统的宿主适配：注册、惰性执行、分块和失效均由官方实现负责。
 import { ClientModuleSystem } from './vendor/dsh-client-modules/system.js';
+import type { ClientModuleMetaFactory } from '@deepseek-ai/dsh-package-manifest';
 
 export type ModuleRequire = ((spec: string) => unknown) & { async: (spec: string) => Promise<unknown> };
 export type ModuleFactory = (require: ModuleRequire) => unknown;
@@ -44,7 +45,7 @@ export class ClientModuleLoader {
     // 仅适配旧的同步入口；执行和递归依赖处理仍采用官方 makeRequire。
     return this.system.makeRequire('dyworker-module-runtime', new Set())(spec);
   };
-  load = (descriptor: { id?: string; chunk?: string; factory?: ModuleFactory } | null | undefined): LoadedBundle => {
+  load = (descriptor: { id?: string; chunk?: string; factory?: ModuleFactory; meta?: ClientModuleMetaFactory } | null | undefined): LoadedBundle => {
     const owner = strip(String(descriptor?.id || ''));
     const id = descriptor?.chunk ? `${owner}/${descriptor.chunk}` : owner;
     const record: LoadedBundle = { id, exports: undefined, requires: [], missing: [] };
@@ -69,7 +70,18 @@ export class ClientModuleLoader {
         record.requires.push(spec);
         try { return await require.async(spec); } catch (error) { this.noteMissing(record, spec, error); throw error; }
       } });
-      return descriptor.factory!(instrument);
+      const exports = descriptor.factory!(instrument);
+      // 新版 DSH 将样式单独放在 meta 中。随模块首次执行挂载，沿用宿主的卸载标记。
+      if (typeof document !== 'undefined' && typeof descriptor.meta === 'function') {
+        for (const [path, sheet] of Object.entries(descriptor.meta().stylesheets ?? {})) {
+          const style = document.createElement('style');
+          style.setAttribute('data-plugin', owner);
+          style.setAttribute('data-plugin-css', path);
+          style.textContent = sheet.text({ asset: reference => reference });
+          document.head.appendChild(style);
+        }
+      }
+      return exports;
     };
     try { this.registration.load({ ...descriptor, id: owner, ...(descriptor.chunk ? { chunk: descriptor.chunk } : {}), factory: wrapped }); }
     catch (error: any) { record.error = String(error?.message || error); }

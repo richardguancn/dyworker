@@ -30,6 +30,7 @@ import { TaskBrowserRouter } from "./desktop/task-browser-router.mts";
 import { createChannelRuntime } from "./desktop/channel-runtime.mts";
 import { createMcpRuntime } from "./desktop/mcp-runtime.mts";
 import { createAiCursorOverlayController } from "./desktop/ai-cursor-overlay.mts";
+import { getCursorWindowOrigin } from "./desktop/cursor-window.mts";
 import { desktopIpcPlugin } from "./host/plugins/desktop-ipc.mts";
 import { recoverInterruptedDesktopHistory } from "./desktop/interrupted-history.mts";
 import { createWindowRuntime } from "./desktop/window-runtime.mts";
@@ -1126,13 +1127,15 @@ async function readHistoryContext(sessionId, messageIndex, before = 4, after = 4
 }
 const aiCursorOverlay = createAiCursorOverlayController({
   platform: process.platform,
+  getWindowOrigin: getCursorWindowOrigin,
+  screenToDipPoint: (point) => screen.screenToDipPoint(point),
   createWindow: (opts) => {
     if (!app.isReady()) return null;
     const win = new BrowserWindow(opts);
     markBackgroundWindow(win);
     return win;
   },
-  getScreenWorkArea: (point) => (app.isReady() ? screen.getDisplayNearestPoint(point).workArea : undefined),
+  getScreenWorkArea: (point) => (app.isReady() ? screen.getDisplayNearestPoint(point).bounds : undefined),
 });
 const autoOpenedIsolatedSessions = new Set<string>();
 
