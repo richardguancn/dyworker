@@ -1141,6 +1141,7 @@ const autoOpenedIsolatedSessions = new Set<string>();
 
 const mcpRuntime = createMcpRuntime({
   enableOfficialCua: !process.mas,
+  protocolHandlers: app,
   resourcesPath: app.isPackaged ? process.resourcesPath : undefined,
   getMainWindow: () => mainWindow,
   isScreenLocked: () => screenLocked,

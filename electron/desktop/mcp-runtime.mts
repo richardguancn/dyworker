@@ -1,5 +1,6 @@
 // 从桌面入口拆出的工具服务器连接与调用。
 import { COMPUTER_USE_SERVER_ID,COMPUTER_USE_TOOL_PREFIX,computerUseAction,discoverComputerUseServer,isComputerUseTool } from "../computer-use.mts";
+import { defaultBrowserHint } from "./default-browser.mts";
 import { useVerifiedSteps, withVerifiedSteps } from "./verified-step.mts";
 import { preferSemanticObservation } from "../deepseek-flash.ts";
 import {
@@ -27,6 +28,7 @@ export function createMcpRuntime(deps: {
   computerUseRuntime?: ReturnType<typeof createComputerUseRuntime>;
   officialCuaHost?: OfficialCuaHost | null;
   enableOfficialCua?: boolean;
+  protocolHandlers?: Parameters<typeof defaultBrowserHint>[0];
   isolatedProvider?: IsolatedDesktopProvider;
   resourcesPath?: string;
   isScreenLocked?: () => boolean;
@@ -142,7 +144,13 @@ async function mcpExtraTools(settings) {
       preferSemanticObservation(settings),
     );
   }
-  const extra = [...desktopTools];
+  // 每次装配任务工具时重新查询。只给本机应用发现工具提供名称，不改变隔离桌面。
+  const hint = deps.protocolHandlers && desktopTools.length ? await defaultBrowserHint(deps.protocolHandlers) : "";
+  const extra = desktopTools.map(tool => {
+    const fn = tool.function;
+    if (!hint || ![OFFICIAL_CUA_TOOL_NAME, COMPUTER_USE_TOOL_PREFIX + "list_apps"].includes(fn?.name)) return tool;
+    return { ...tool, function: { ...fn, description: hint + "\n" + fn.description } };
+  });
   for (const server of mcpServersOf(settings)) {
     try {
       const client = await getMcpClient(server);

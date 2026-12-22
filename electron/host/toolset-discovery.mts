@@ -31,7 +31,7 @@ const FILE_AND_WAKE_TOOLS = new Set([
 
 const GROUP_META: Record<string, { summary: string; guidance?: string }> = {
   desktop: {
-    summary: '桌面应用操作（控件、截图、点击与输入）',
+    summary: '桌面应用操作（Computer Use 操作网页优先系统默认浏览器，指定浏览器时按指定）',
     guidance: desktopUseGuidance,
   },
   browser: {

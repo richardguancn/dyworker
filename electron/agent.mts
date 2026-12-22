@@ -1,5 +1,5 @@
 import { preferSemanticObservation } from "./deepseek-flash.ts";
-import { batchReadLimit, requestedSurface, semanticGuidance } from "./agent/semantic-routing.mts";
+import { batchReadLimit, requestedRoute, semanticGuidance } from "./agent/semantic-routing.mts";
 import { toolInventory } from "./agent/tool-inventory.mts";
 import { prepareMcpDiscovery, discoverMcpTools } from "./host/mcp-discovery.mts";
 import { prepareToolsetDiscovery, activateToolsets, resolveGroupSummary } from "./host/toolset-discovery.mts";
@@ -688,11 +688,13 @@ export async function runAgent({
   if (creationMode) {
     activateGroups(["plugin_authoring"]);
   }
-  if (semanticObservation) {
-    const surface = requestedSurface(conversation);
+  const route = requestedRoute(conversation);
+  const explicitSurface = route?.explicit ? route.surface : undefined;
+  if (semanticObservation || explicitSurface) {
+    const surface = route?.surface;
     const available = Boolean(surface && toolsetDiscovery.availableGroups.includes(surface));
     if (surface && available) activateGroups([surface]);
-    messages[0].content += "\n\n" + semanticGuidance(promptLocale, surface, available);
+    messages[0].content += "\n\n" + semanticGuidance(promptLocale, surface, available, semanticObservation);
   }
   // Resuming a UI task requires a new observation, so make the same toolset
   // available immediately. Historical tool results never authorize actions.
@@ -740,7 +742,8 @@ export async function runAgent({
       fetchImpl,
       signal: cancellationSignal,
     }).catch(() => []);
-    activateGroups(routedGroups);
+    activateGroups(routedGroups.filter(group =>
+      !explicitSurface || group === explicitSurface || !["browser", "desktop"].includes(group)));
   }
   let approvalChain = Promise.resolve();
   // action 可传工厂函数：审批卡出队时才生成，返回 null 表示排队期间情况已变（如先行授权

@@ -233,3 +233,31 @@ for (const platform of ["darwin", "win32", "linux"]) {
     assert.equal(calls.at(-1).include_screenshot, true);
   });
 }
+
+test("浏览器目标优先于网址，后台任务和登录数据来源不切换至桌面", () => {
+  for (const q of ["用系统默认浏览器打开 https://example.com", "用 Computer Use 打开 https://example.com",
+    "用电脑操作访问网站", "在 Safari 打开网页", "在 Safari 中查看网页的登录状态", "用 Edge 打开 https://example.com", "用 Firefox 打开网页",
+    "在后台用 Chrome 访问网站", "Open https://example.com in Brave", "Open this page in my default browser"]) {
+    assert.equal(requestedSurface([user(q)]), "desktop", q);
+    assert.equal(requestedSurface([user(q), user("继续")]), "desktop", q);
+  }
+  for (const q of ["在后台打开网站", "打开内置浏览器", "用 Computer Use 在后台独立打开网页",
+    "用 Chrome 的登录状态在后台打开网页", "打开 Chrome 官网", "打开 https://example.com/Chrome"]) {
+    assert.equal(requestedSurface([user(q)]), "browser", q);
+  }
+  assert.equal(requestedSurface([user("不要打开系统默认浏览器")]), undefined);
+  assert.equal(requestedSurface([user("只看本地 Safari 截图")]), undefined);
+});
+
+test("普通模型与 Flash 均提供实际桌面浏览器选择，独立后台网页不预载桌面", async t => {
+  const name = "mcp__computer-use__cua_run_code";
+  const desktop = { type: "function", function: { name, description: "系统默认浏览器为 Safari", parameters: {type:"object", properties:{}} } };
+  for (const settings of [old, gateway]) {
+    for (const [query, isDesktop] of [["用系统默认浏览器打开网页", true], ["用 Chrome 打开网站", true], ["在后台打开网页", false]]) {
+      const {requests:[body]} = await run(t, [], { settings, conversation:[user(query)], extraTools:[...browserToolDefinitions(), desktop] });
+      assert.equal(body.tools.some(tool => tool.name === name), isDesktop, query);
+      assert.equal(body.tools.some(tool => tool.name === "browser__open"), !isDesktop, query);
+      if (isDesktop) assert.match(body.input[0].content, /系统默认浏览器/);
+    }
+  }
+});

@@ -132,7 +132,7 @@ const DEFAULT_CUA_TOOL_DESCRIPTION = [
   "在宿主机后台安全执行 TypeScript 桌面自动化脚本（DYWorker Computer Use）。",
   "全局变量 `cua` 已就绪，并在同一会话内保持 `app` / `win` 对象与窗口上下文；默认拦截系统键鼠输入，不抢占用户鼠标键盘。",
   "常用流程：",
-  "1) 用 `await cua.listApps()` 列出运行中的应用，按 displayName 或 id 查找。将返回的 id 原样传给 cua.getApp，例如 `const app = await cua.getApp('com.apple.Safari')`。",
+  "1) 用 `await cua.listApps()` 列出运行中的应用，按 displayName 或 id 匹配目标。未运行时在支持的平台用 `await cua.findApps(name)` 查找；核对后将返回的 id 原样传给 cua.getApp，按需在后台启动。",
   "2) 用 `const wins = await app.getWindows()` 查看 windowId 和 title，再用 `const win = await app.getWindow(wins[i].windowId)` 选中目标窗口。用 `await win.getAccessibilityTree()` 读取控件文本，或按需 `await win.getScreenshot()`。",
   "macOS 窗口标题为空或操作受限时，用 `inspect((await cua.getCapabilities()).permissions)` 检查权限。缺少所需权限时请用户前往 DYWorker「设置 → 安全授权 → Computer Use」，等待授权后再继续，不要改用命令行绕过权限。",
   "3) 优先后台无侵入操作：`await win.invoke(id)`、`await win.setValue(id, text)`、`await win.click(id | [x, y])`、`await win.typeText(text)`、`await win.pressKey(key)`、`await win.scroll(...)`、`await win.drag(...)`；",
