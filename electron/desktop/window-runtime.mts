@@ -248,7 +248,7 @@ function createWindow() {
   const localHtmlPath = path.join(deps.here, "../client/index.html");
   if (process.env.VITE_DEV_SERVER_URL) {
     deps.mainWindow.loadURL(process.env.VITE_DEV_SERVER_URL);
-  } else if (deps.isDevelopment && !existsSync(localHtmlPath)) {
+  } else if (deps.isDevelopment) {
     deps.mainWindow.loadURL(deps.rendererEntryUrl);
   } else {
     deps.mainWindow.loadFile(localHtmlPath);
