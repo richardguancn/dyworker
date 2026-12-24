@@ -231,6 +231,13 @@ async function dispatchDesktopTask({
           });
         } else if (agentEvent.type === "ask-user") {
           setPendingQuestions((current) => ({ ...current, [taskSessionId]: agentEvent.request }));
+        } else if (agentEvent.type === "question-withdrawn") {
+          setPendingQuestions((current) => {
+            if (current[taskSessionId]?.id !== agentEvent.requestId) return current;
+            const next = { ...current };
+            delete next[taskSessionId];
+            return next;
+          });
         } else if (agentEvent.type === "loop-state") {
           setLoopStates((current) => {
             const next = { ...current };

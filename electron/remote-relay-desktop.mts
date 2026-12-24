@@ -267,6 +267,7 @@ export function createDesktopRemoteRelayHandlers(deps: {
       workspacePath: String(session?.workspacePath || ""),
       updatedAt: String(session?.updatedAt || session?.createdAt || new Date().toISOString()),
       running: isSessionBusy(id),
+      ...(agentState?.runId ? { activeRunId: String(agentState.runId) } : {}),
       messages,
       pendingApprovals,
       pendingQuestions,

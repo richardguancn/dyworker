@@ -82,6 +82,7 @@ export function useSessionStreamRuntime(deps: SessionStreamRuntimeDeps) {
           if (event.type === 'approval-request') setPendingApprovals(current => ({...current,[sessionId]:event.action}));
           if (event.type === 'approval-withdrawn') setPendingApprovals(current => { if (current[sessionId]?.id !== event.actionId) return current; const next={...current}; delete next[sessionId]; return next; });
           if (event.type === 'ask-user') setPendingQuestions(current => ({...current,[sessionId]:event.request}));
+          if (event.type === 'question-withdrawn') setPendingQuestions(current => { if (current[sessionId]?.id !== event.requestId) return current; const next={...current}; delete next[sessionId]; return next; });
           if (event.type === 'agent-finished') {
             runningRunIdsRef.current.delete(sessionId);
             setRunningSessionIds(current => {const next=new Set(current);next.delete(sessionId);return next;});

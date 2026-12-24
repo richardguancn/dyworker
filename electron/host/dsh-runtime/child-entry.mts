@@ -45,7 +45,7 @@ export function createChildEntry(deps: any) {
           }),
           requestUserInput:(request: any, signal?: AbortSignal) => new Promise(resolve => {
             const key = `q:${request.id}`;
-            const abort = () => {state.pending.delete(key);resolve({ok:false,reason:'任务已停止'});};
+            const abort = () => {state.pending.delete(key);emit({type:'question-withdrawn',requestId:request.id});resolve({ok:false,reason:'任务已停止'});};
             signal?.addEventListener('abort',abort,{once:true});
             state.pending.set(key,(answer: any)=>{signal?.removeEventListener('abort',abort);resolve(answer);});
             emit({type:'ask-user',request}); if (signal?.aborted) abort();
