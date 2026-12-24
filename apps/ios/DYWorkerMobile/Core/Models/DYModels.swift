@@ -1,0 +1,213 @@
+import Foundation
+
+struct PairedHost: Codable, Identifiable, Equatable, Hashable {
+    var id: String { hostId }
+    let hostId: String
+    var hostName: String
+    var platform: String
+    var relayUrl: String
+    var deviceId: String
+    var deviceToken: String
+    var hostPublicKey: String
+    var devicePrivateKeyRaw: String
+    var pairedAt: Date
+}
+
+struct WorkspaceInfo: Codable, Identifiable, Hashable {
+    var id: String { path }
+    let path: String
+    let name: String
+    let pinned: Bool
+    let sessionCount: Int?
+}
+
+struct HostInfo: Codable {
+    let hostId: String
+    let hostName: String
+    let platform: String
+    let appVersion: String
+    let model: String
+    let approvalMode: String
+    let workspaces: [WorkspaceInfo]
+    let activeSessionId: String?
+    let runningSessionIds: [String]?
+}
+
+struct SessionSummary: Codable, Identifiable, Equatable {
+    let id: String
+    var title: String
+    var workspacePath: String
+    var updatedAt: String
+    var messageCount: Int
+    var running: Bool
+    var pendingApprovalCount: Int
+    var preview: String
+
+    var workspaceName: String {
+        let trimmed = workspacePath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "未指定工作区" }
+        return URL(fileURLWithPath: trimmed).lastPathComponent
+    }
+}
+
+struct ActivityItem: Codable, Identifiable, Equatable {
+    let id: String
+    let kind: String
+    var title: String
+    var detail: String?
+    var status: String
+}
+
+struct ApprovalAction: Codable, Identifiable, Equatable {
+    let id: String
+    let kind: String?
+    let title: String
+    let details: String
+    let impact: String?
+}
+
+struct QuestionRequest: Codable, Identifiable, Equatable {
+    let id: String
+    let question: String
+    let options: [String]
+    let header: String?
+    let detail: String?
+}
+
+struct FileChangeSummary: Codable, Hashable {
+    let path: String
+    let added: Int
+    let removed: Int
+}
+
+struct ChatMessageItem: Codable, Identifiable, Equatable {
+    let id: String
+    let role: String
+    var text: String
+    var createdAt: String
+    var runId: String?
+    var reasoning: String?
+    var totalActivities: Int?
+    var activities: [ActivityItem]
+    var changes: [FileChangeSummary]?
+    var attachmentNames: [String]?
+
+    init(
+        id: String = UUID().uuidString,
+        role: String,
+        text: String,
+        createdAt: String = ISO8601DateFormatter().string(from: Date()),
+        runId: String? = nil,
+        reasoning: String? = nil,
+        totalActivities: Int? = nil,
+        activities: [ActivityItem] = [],
+        changes: [FileChangeSummary]? = nil,
+        attachmentNames: [String]? = nil
+    ) {
+        self.id = id
+        self.role = role
+        self.text = text
+        self.createdAt = createdAt
+        self.runId = runId
+        self.reasoning = reasoning
+        self.totalActivities = totalActivities
+        self.activities = activities
+        self.changes = changes
+        self.attachmentNames = attachmentNames
+    }
+
+    var effectiveActivityCount: Int {
+        max(totalActivities ?? 0, activities.count)
+    }
+}
+
+struct SessionDetail: Codable, Identifiable {
+    let id: String
+    var title: String
+    var workspacePath: String
+    var updatedAt: String
+    var running: Bool
+    var messages: [ChatMessageItem]
+    var pendingApprovals: [ApprovalAction]
+    var pendingQuestions: [QuestionRequest]
+}
+
+struct InboxEntry: Codable, Identifiable, Equatable {
+    let id: String
+    let kind: String // "approval" | "question"
+    let source: String? // "active-session" | "inbox"
+    let sessionId: String
+    let sessionTitle: String?
+    let tool: String?
+    let title: String?
+    let details: String?
+    let impact: String?
+    let question: String?
+    let options: [String]?
+    let createdAt: String
+    var status: String // "pending" | "resolved" | "expired"
+    var resolution: String?
+}
+
+struct WorkspaceFileEntry: Codable, Identifiable, Hashable {
+    var id: String { path }
+    let name: String
+    let path: String
+    let isDirectory: Bool
+    let size: Int64
+    let updatedAt: String?
+
+    var formattedSize: String {
+        guard !isDirectory else { return "文件夹" }
+        if size < 1024 { return "\(size) B" }
+        if size < 1024 * 1024 { return String(format: "%.1f KB", Double(size) / 1024) }
+        return String(format: "%.1f MB", Double(size) / 1024 / 1024)
+    }
+}
+
+struct RemoteFilePayload: Codable {
+    let path: String
+    let name: String
+    let mimeType: String
+    let isBinary: Bool
+    let contentText: String?
+    let dataBase64: String?
+    let size: Int64
+}
+
+enum ConnectionStatus: Equatable {
+    case disconnected
+    case connecting
+    case waitingForHost
+    case connected
+    case demo
+    case error(String)
+
+    var label: String {
+        switch self {
+        case .disconnected: return "未连接"
+        case .connecting: return "连接中…"
+        case .waitingForHost: return "等待电脑上线"
+        case .connected: return "已连接"
+        case .demo: return "本地演示"
+        case .error(let msg): return msg
+        }
+    }
+
+    var isOnline: Bool {
+        if case .connected = self { return true }
+        return false
+    }
+}
+
+struct QRPairPayload: Codable {
+    let relayUrl: String
+    let code: String
+    let hostName: String?
+}
+
+struct UploadAttachment {
+    let name: String
+    let mimeType: String
+    let dataBase64: String
+}

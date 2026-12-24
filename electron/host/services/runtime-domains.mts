@@ -12,6 +12,7 @@ import { Service } from "@deepseek-ai/cordis";
 import type { createBackgroundTasksManager } from "../../background-tasks.mts";
 import type { createChannelManager } from "../../channels/manager.mts";
 import type { createRemoteMessagesManager } from "../../remote-messages.mts";
+import type { createRemoteRelayManager } from "../../remote-relay.mts";
 import type { createTelemetryController } from "../../telemetry.mts";
 
 // 运行期域实例的 ctx 类型：实例由各域模块的工厂创建（域模块保持不 import cordis），
@@ -21,6 +22,7 @@ declare module "@deepseek-ai/cordis" {
     channelManager: ReturnType<typeof createChannelManager>;
     telemetryController: ReturnType<typeof createTelemetryController>;
     remoteMessages: ReturnType<typeof createRemoteMessagesManager>;
+    remoteRelay: ReturnType<typeof createRemoteRelayManager>;
     backgroundTasksManager: ReturnType<typeof createBackgroundTasksManager>;
   }
 }
@@ -104,5 +106,15 @@ export function backgroundTasksPlugin(createManager) {
     serviceName: "backgroundTasksManager",
     create: () => createManager(),
     stop: (manager) => manager?.cleanupAll?.(),
+  });
+}
+
+// 远程中继域（ctx.remoteRelay）：主动出站连接服务中继，供原生 iOS App 远程协同
+export function remoteRelayPlugin(createManager) {
+  return runtimeDomainPlugin({
+    name: "remote-relay",
+    serviceName: "remoteRelay",
+    create: () => createManager(),
+    stop: (manager) => manager?.stop?.(),
   });
 }

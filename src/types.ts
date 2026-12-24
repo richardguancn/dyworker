@@ -255,6 +255,32 @@ export interface UsageRecord {
 // allow-writes 仅作为旧版本数据的兼容值，新的界面和设置不再提供该模式。
 export type ApprovalMode = "interactive" | "reviewer" | "allow-writes" | "full-access" | "deny-changes";
 
+export interface RemoteRelayPublicState {
+  enabled: boolean;
+  relayUrl: string;
+  effectiveRelayUrl: string;
+  relayUrlSource?: "custom" | "telemetry" | "default" | "none";
+  hostId: string;
+  hostName: string;
+  connected: boolean;
+  connecting: boolean;
+  lastError: string;
+  pairCode: {
+    code: string;
+    expiresAt: number;
+    qrPayload: string;
+    qrRelayUrl?: string;
+    qrDataUrl?: string;
+  } | null;
+  devices: Array<{
+    deviceId: string;
+    deviceName: string;
+    pairedAt: string;
+    lastSeenAt?: string;
+    online: boolean;
+  }>;
+}
+
 // 设置面板页签。原定义在 features/settings/SettingsDialog，因设置状态迁入 state 层而
 // 上移到共享类型，SettingsDialog 继续 re-export 以保持既有引用路径不变。
 export type BuiltinSettingsTab = "model" | "voice" | "search" | "network" | "power" | "plugins" | "updates" | "telemetry" | "channels" | "identity" | "appearance" | "memories" | "knowledge" | "skills" | "skill-libraries" | "plans" | "usage" | "hooks" | "about";
@@ -269,6 +295,7 @@ export type AgentEvent =
   | { type: "assistant-reasoning"; text: string }
   | { type: "approval-request"; action: ApprovalAction }
   | { type: "approval-withdrawn"; actionId: string }
+  | { type: "question-withdrawn"; requestId: string }
   | { type: "ask-user"; request: QuestionRequest }
   | { type: "debug-log"; entry: DebugLogEntry }
   | { type: "context-usage"; used: number; completion: number; total?: number; estimated: boolean }
@@ -294,6 +321,8 @@ export interface SessionAgentEvent {
   // 渠道（QQ/微信）任务转发的事件带 true；桌面端 runTask 的事件没有此字段，
   // 渠道流式归约器凭它区分来源，避免同一运行被渲染成两个气泡
   channelRun?: boolean;
+  // 手机端（iOS App 中继）触发的任务标记为 true，桌面渲染端据此接管实时事件流与审批卡片
+  remoteRun?: boolean;
   childRun?: boolean;
   event: AgentEvent;
 }
@@ -785,6 +814,12 @@ export interface ProviderSettings {
     enabled: boolean;
     nickname: string;
     manualPeers?: string[];
+  };
+  // iOS 远程连接（服务中继 + E2EE）
+  remoteRelay?: {
+    enabled: boolean;
+    relayUrl: string;
+    hostName: string;
   };
   // 用户自定义的插件外观与展示信息（图标、颜色、重命名、作者），键为插件 packageName 或 entryId
   pluginCustomizations?: Record<string, PluginCustomization>;
@@ -1477,6 +1512,12 @@ export interface DyworkerBridge {
   resumeWakeNow?(sessionId: string): Promise<{ ok: boolean; error?: string }>;
   getChannelsStatus(): Promise<ChannelsStatusMap>;
   onChannelsStatus(callback: (statusMap: ChannelsStatusMap) => void): () => void;
+  getRemoteRelayState?(): Promise<RemoteRelayPublicState>;
+  updateRemoteRelayConfig?(payload: { enabled: boolean; relayUrl: string; hostName: string }): Promise<RemoteRelayPublicState>;
+  createRemoteRelayPairCode?(): Promise<{ ok: boolean; state?: RemoteRelayPublicState; error?: string }>;
+  revokeRemoteRelayDevice?(deviceId: string): Promise<{ ok: boolean; state?: RemoteRelayPublicState; error?: string }>;
+  onRemoteRelayStateChanged?(callback: (state: RemoteRelayPublicState) => void): () => void;
+  onRemoteSessionsUpdated?(callback: (payload: { sessionId?: string; userMessage?: ChatMessage; title?: string }) => void): () => void;
   transcribeAudio(payload: {
     settings: ProviderSettings;
     audio: number[];

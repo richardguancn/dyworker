@@ -76,10 +76,11 @@ import { telemetryIpcPlugin } from "./host/plugins/telemetry-ipc.mts";
 import { tracesIpcPlugin } from "./host/plugins/traces-ipc.mts";
 import { transferIpcPlugin } from "./host/plugins/transfer-ipc.mts";
 import { lanShareIpcPlugin } from "./host/plugins/lan-share-ipc.mts";
+import { remoteRelayIpcPlugin } from "./host/plugins/remote-relay-ipc.mts";
 import { usageHooksIpcPlugin } from "./host/plugins/usage-hooks-ipc.mts";
 import { windowIpcPlugin } from "./host/plugins/window-ipc.mts";
 import { workspaceIpcPlugin } from "./host/plugins/workspace-ipc.mts";
-import { backgroundTasksPlugin,channelsPlugin,remoteMessagesPlugin,telemetryPlugin } from "./host/services/runtime-domains.mts";
+import { backgroundTasksPlugin,channelsPlugin,remoteMessagesPlugin,remoteRelayPlugin,telemetryPlugin } from "./host/services/runtime-domains.mts";
 import { pluginToolResult } from "./host/services/tools.mts";
 import { importLegacyData } from "./legacy-data.mts";
 import { stopLocalAsrServer } from "./local-asr-server.mts";
@@ -93,6 +94,9 @@ import { enforceDirTotalSize,halveFileIfOversized } from "./log-rotation.mts";
 import { importMcpBundle } from "./mcp-bundle.mts";
 import { extractExplicitMemoryInstructions } from "./memory.mts";
 import { createRemoteMessagesManager } from "./remote-messages.mts";
+import { createRemoteRelayManager } from "./remote-relay.mts";
+import { createDesktopRemoteRelayHandlers } from "./remote-relay-desktop.mts";
+import qrcode from "qrcode";
 import { isTrustedAppRendererUrl } from "./renderer-origin.mts";
 import { restoredConversation } from "./session-archive.mts";
 import { SessionQueue } from "./session-queue.mts";
@@ -1354,10 +1358,25 @@ function createExtraToolRouter(settings, workspacePath, { signal, renderer, sess
   return route;
 }
 
-function emitToSession(sender, sessionId, runId, agentEvent) {
+function emitToSession(sender, sessionId, runId, agentEvent, extra?: Record<string, any>) {
+  try {
+    const relay = ctx.get("remoteRelay");
+    relay?.emitAgentEvent(sessionId, runId, agentEvent);
+    if (relay && agentEvent && ["approval-request", "approval-withdrawn", "ask-user", "question-withdrawn"].includes(agentEvent.type)) {
+      let liveCount = 0;
+      for (const state of activeAgents.values()) {
+        if (state?.pendingMeta instanceof Map) liveCount += state.pendingMeta.size;
+      }
+      void ctx.inbox.list().then((items) => {
+        const storedCount = Array.isArray(items) ? items.filter((item) => item?.status === "pending").length : 0;
+        relay.notifyInboxUpdated(liveCount + storedCount);
+      }).catch(() => relay.notifyInboxUpdated(liveCount));
+    }
+  } catch {}
   try {
     if (!sender || sender.isDestroyed()) return;
-    sender.send("agent:event", { sessionId, runId, event: agentEvent });
+    if (extra) sender.send("agent:event", { sessionId, runId, ...extra, event: agentEvent });
+    else sender.send("agent:event", { sessionId, runId, event: agentEvent });
   } catch {
     // 渲染进程被销毁时不向外抛错
   }
@@ -1438,7 +1457,10 @@ async function executeAgentRun({ payload: initialPayload, sender }) {
   const abortController = new AbortController();
   // workspacePath 让渠道任务能按「同一工作区」判忙（见 workspaceBlockers），
   // 不同工作区的任务不再互相阻塞。
-  const agentState = { cancelled: false, pending: new Map(), sessionId, runId, abortController, sender,
+  const isRemoteRun = Boolean(payload?.remoteRun);
+  const envelopeExtra = isRemoteRun ? { remoteRun: true } : undefined;
+  const agentState = { cancelled: false, pending: new Map(), pendingMeta: new Map(), sessionId, runId, abortController, sender,
+    remoteRun: isRemoteRun,
     workspacePath: String(payload?.workspacePath || "") };
   // 统一轨迹事件流（trace-console）：本 run 内所有 trace 记录先攒在内存，
   // 运行中分批追加到 userData/traces/<sessionId>.jsonl（append-only，可回放）
@@ -1464,7 +1486,7 @@ async function executeAgentRun({ payload: initialPayload, sender }) {
     if (!pendingStreamEvents) return;
     const buffered = [...pendingStreamEvents.values()];
     pendingStreamEvents = null;
-    for (const pending of buffered) emitToSession(sender, sessionId, runId, pending);
+    for (const pending of buffered) emitToSession(sender, sessionId, runId, pending, envelopeExtra);
   };
   const emit = (agentEvent) => {
     if (agentEvent?.type === "assistant-text" || agentEvent?.type === "assistant-reasoning") {
@@ -1495,7 +1517,7 @@ async function executeAgentRun({ payload: initialPayload, sender }) {
       lastTraceTurnStep = { turn: Number(traceWithRun.turn) || 0, step: Number(traceWithRun.step) || 0 };
       if (traceWithRun.kind === "plan-update") lastProjectedPlanContent = String(traceWithRun.content || "");
       traceWriter.push(traceWithRun);
-      emitToSession(sender, sessionId, runId, { ...agentEvent, trace: traceWithRun });
+      emitToSession(sender, sessionId, runId, { ...agentEvent, trace: traceWithRun }, envelopeExtra);
       return;
     }
     // 主进程收尾事件也投影进 trace：agent-finished 让「需求→实现」链路能出交付节点，
@@ -1515,7 +1537,7 @@ async function executeAgentRun({ payload: initialPayload, sender }) {
         content: JSON.stringify(agentEvent.result),
       };
       traceWriter.push(finishTrace);
-      emitToSession(sender, sessionId, runId, { type: "trace", trace: finishTrace });
+      emitToSession(sender, sessionId, runId, { type: "trace", trace: finishTrace }, envelopeExtra);
     }
     if (agentEvent?.type === "plan-update" && Array.isArray(agentEvent.steps)) {
       // 避免与 agent.mjs traceEmit 已投影的同内容 plan-update 重复；只补主进程收尾的最终计划
@@ -1535,11 +1557,11 @@ async function executeAgentRun({ payload: initialPayload, sender }) {
           content,
         };
         traceWriter.push(planTrace);
-        emitToSession(sender, sessionId, runId, { type: "trace", trace: planTrace });
+        emitToSession(sender, sessionId, runId, { type: "trace", trace: planTrace }, envelopeExtra);
         lastProjectedPlanContent = content;
       }
     }
-    emitToSession(sender, sessionId, runId, agentEvent);
+    emitToSession(sender, sessionId, runId, agentEvent, envelopeExtra);
   };
   const cancelledResponse = () => {
     const result = { status: "cancelled", finalText: "" };
@@ -1587,7 +1609,7 @@ async function executeAgentRun({ payload: initialPayload, sender }) {
     // 本地/内网端点通常单槽位推理：标题请求与主请求并发会排队并冲刷前缀缓存，
     // 因此本地端点改为主任务结束后再生成标题；云端端点仍并发生成。
     const requestTitle = () => void generateSessionTitle(latestUserText, settings).then((title) => {
-      if (title) emitToSession(sender, sessionId, runId, { type: "session-title", title });
+      if (title) emitToSession(sender, sessionId, runId, { type: "session-title", title }, envelopeExtra);
     });
     const deferTitle = isFirstUserMessage && latestUserText.trim() && isLocalModelEndpoint(settings?.endpoint);
     if (isFirstUserMessage && latestUserText.trim() && !deferTitle) requestTitle();
@@ -1659,10 +1681,13 @@ async function executeAgentRun({ payload: initialPayload, sender }) {
       requestApproval: (action, approvalSignal?: AbortSignal) => new Promise<any>((resolve) => {
         const abort = () => {
           agentState.pending.delete(action.id);
+          agentState.pendingMeta.delete(action.id);
           emit({ type: "approval-withdrawn", actionId: action.id });
           resolve(false);
         };
+        agentState.pendingMeta.set(action.id, { kind: "approval", payload: action, createdAt: new Date().toISOString() });
         agentState.pending.set(action.id, value => {
+          agentState.pendingMeta.delete(action.id);
           approvalSignal?.removeEventListener('abort', abort);
           resolve(value);
         });
@@ -1671,12 +1696,25 @@ async function executeAgentRun({ payload: initialPayload, sender }) {
         if (approvalSignal?.aborted) abort();
       }),
       requestUserInput: (request, questionSignal?: AbortSignal) => new Promise<any>((resolve) => {
-        agentState.pending.set(`q:${request.id}`, resolve);
+        agentState.pendingMeta.set(`q:${request.id}`, { kind: "question", payload: request, createdAt: new Date().toISOString() });
+        agentState.pending.set(`q:${request.id}`, (value) => {
+          agentState.pendingMeta.delete(`q:${request.id}`);
+          resolve(value);
+        });
         emit({ type: "ask-user", request });
         if (questionSignal) {
-          const abort = () => { agentState.pending.delete(`q:${request.id}`); resolve({ ok: false, reason: '任务已停止' }); };
+          const abort = () => {
+            agentState.pending.delete(`q:${request.id}`);
+            agentState.pendingMeta.delete(`q:${request.id}`);
+            emit({ type: "question-withdrawn", requestId: request.id });
+            resolve({ ok: false, reason: '任务已停止' });
+          };
           questionSignal.addEventListener('abort', abort, { once: true });
-          agentState.pending.set(`q:${request.id}`, value => { questionSignal.removeEventListener('abort', abort); resolve(value); });
+          agentState.pending.set(`q:${request.id}`, value => {
+            agentState.pendingMeta.delete(`q:${request.id}`);
+            questionSignal.removeEventListener('abort', abort);
+            resolve(value);
+          });
           if (questionSignal.aborted) abort();
         }
       }),
@@ -1962,7 +2000,17 @@ ctx.plugin(desktopIpcPlugin({
 }));
 ctx.plugin(browserControlIpcPlugin({ trustedHandle, ...shellDeps }));
 ctx.plugin(browserImportIpcPlugin({ trustedHandle, ...shellDeps }));
-ctx.plugin(agentIpcPlugin({ trustedHandle, ...shellDeps, drainSessionQueue }));
+ctx.plugin(agentIpcPlugin({
+  trustedHandle,
+  ...shellDeps,
+  drainSessionQueue,
+  onRemoteApprovalResolved: (sessionId, runId, actionId) => {
+    ctx.get("remoteRelay")?.emitAgentEvent(sessionId, runId, { type: "approval-withdrawn", actionId });
+  },
+  onRemoteQuestionResolved: (sessionId, runId, requestId) => {
+    ctx.get("remoteRelay")?.emitAgentEvent(sessionId, runId, { type: "question-withdrawn", requestId });
+  },
+}));
 ctx.plugin(chatIpcPlugin({ trustedHandle, ...shellDeps }));
 
 // tools/pre-execute 策略接缝的第一个真实消费者：敏感凭据文件强制确认。
@@ -1978,6 +2026,17 @@ ctx.plugin(sensitivePathGuardPlugin());
 // 收件箱有变化 → 通知渲染端刷新（作为 inboxBroadcast 注入）
 function broadcastInboxChanged() {
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("inbox:changed");
+  const relay = ctx.get("remoteRelay");
+  if (relay) {
+    let liveCount = 0;
+    for (const state of activeAgents.values()) {
+      if (state?.pendingMeta instanceof Map) liveCount += state.pendingMeta.size;
+    }
+    void ctx.inbox.list().then((items) => {
+      const pendingCount = Array.isArray(items) ? items.filter((item) => item?.status === "pending").length : 0;
+      relay.notifyInboxUpdated(liveCount + pendingCount);
+    }).catch(() => relay.notifyInboxUpdated(liveCount));
+  }
 }
 
 // 新条目 → 弹系统通知，点击聚焦窗口并定位到该条目（作为 inboxNotify 注入）。
@@ -2505,6 +2564,46 @@ app.whenReady().then(async () => {
   ctx.remoteMessages.start();
   // 两个服务都就绪后再挂 IPC 插件（inject 满足即注册通道，早于窗口创建）
   await ctx.plugin(telemetryIpcPlugin({ trustedHandle }));
+  // iOS 远程连接（服务中继 + E2EE）：主动出站连中继，早于窗口创建注册 IPC
+  const remoteRelayHandlers = createDesktopRemoteRelayHandlers({
+    ctx,
+    userDataDir: app.getPath("userData"),
+    appVersion: app.getVersion(),
+    readSettings,
+    readAllSessions,
+    readPinnedWorkspaces: async () => {
+      const raw = await readJson(dataFile("workspace-pins.json"), []);
+      return Array.isArray(raw) ? raw.map(String).filter(Boolean) : [];
+    },
+    activeAgents,
+    isSessionBusy,
+    executeAgentRun,
+    getMainWindow: () => mainWindow,
+    broadcastSessionsUpdated: (payloadOrSessionId?: string | { sessionId?: string; userMessage?: any; title?: string }) => {
+      const payload = typeof payloadOrSessionId === "string"
+        ? { sessionId: payloadOrSessionId }
+        : (payloadOrSessionId || {});
+      for (const win of BrowserWindow.getAllWindows()) {
+        if (!win.isDestroyed()) win.webContents.send("sessions:remote-updated", payload);
+      }
+    },
+    broadcastInboxChanged,
+  });
+  await ctx.plugin(remoteRelayPlugin(() => createRemoteRelayManager({
+    stateFile: dataFile("remote-relay.json"),
+    appVersion: app.getVersion(),
+    platform: process.platform,
+    qrToDataUrl: (text) => qrcode.toDataURL(text, { errorCorrectionLevel: "M", margin: 1, width: 260 }),
+    readSettings,
+    onStateChanged: (nextState) => {
+      for (const win of BrowserWindow.getAllWindows()) {
+        if (!win.isDestroyed()) win.webContents.send("remote-relay:state-changed", nextState);
+      }
+    },
+    ...remoteRelayHandlers,
+  })));
+  void ctx.remoteRelay.start().catch(() => {});
+  await ctx.plugin(remoteRelayIpcPlugin({ trustedHandle, readSettings, saveSettings }));
   await ctx.plugin(lanShareIpcPlugin({
     trustedHandle,
     ...shellDeps,

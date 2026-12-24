@@ -102,15 +102,17 @@ export function useSessionStreamRuntime(deps: SessionStreamRuntimeDeps) {
         return;
       }
       // 只处理带运行标记的转发事件：桌面会话由 runTask 内注册的专属监听器处理，
-      // 桌面端在渠道会话里发起的运行（信封无 channelRun 标记）也归它，这里必须跳过
+      // 桌面端在渠道会话里发起的运行（信封无 channelRun 标记）也归它，这里必须跳过；
+      // 手机端经中继发起的运行带 remoteRun 标记，同样由本监听器实时接管显示
       const scheduledRun = isScheduleRunEnvelope(sessionAgentEvent);
       const wakingRun = isWakeRunEnvelope(sessionAgentEvent);
-      if (!isChannelRunEnvelope(sessionAgentEvent) && !scheduledRun && !wakingRun) return;
+      const remoteRun = Boolean(sessionAgentEvent.remoteRun);
+      if (!isChannelRunEnvelope(sessionAgentEvent) && !scheduledRun && !wakingRun && !remoteRun) return;
       const target = sessionsRef.current.find((session) => session.id === sessionId);
       if (!target) return;
       // 渠道归约只认渠道会话（桌面端可能在同一个渠道会话里起运行，那是 runTask 的事）；
       // 计划运行只认本次运行已经建好占位气泡的会话（run-started 先到，标识在 channelStreamIds 里）
-      if (!scheduledRun && !wakingRun && !target.channel) return;
+      if (!scheduledRun && !wakingRun && !remoteRun && !target.channel) return;
       if (wakingRun && runningRunIdsRef.current.get(sessionId)!==runId) return;
       if (scheduledRun && !channelStreamIds.has(sessionId)) return;
       if (event.type === 'dsh-conversation') {
@@ -191,7 +193,37 @@ export function useSessionStreamRuntime(deps: SessionStreamRuntimeDeps) {
           }
           return next;
         });
+      } else if (event.type === "approval-request") {
+        setPendingApprovals((current) => ({ ...current, [sessionId]: event.action }));
+      } else if (event.type === "approval-withdrawn") {
+        setPendingApprovals((current) => {
+          if (current[sessionId]?.id !== event.actionId) return current;
+          const next = { ...current };
+          delete next[sessionId];
+          return next;
+        });
+      } else if (event.type === "ask-user") {
+        setPendingQuestions((current) => ({ ...current, [sessionId]: event.request }));
+      } else if (event.type === "question-withdrawn") {
+        setPendingQuestions((current) => {
+          if (current[sessionId]?.id !== event.requestId) return current;
+          const next = { ...current };
+          delete next[sessionId];
+          return next;
+        });
       } else if (event.type === "agent-finished") {
+        setPendingApprovals((current) => {
+          if (!(sessionId in current)) return current;
+          const next = { ...current };
+          delete next[sessionId];
+          return next;
+        });
+        setPendingQuestions((current) => {
+          if (!(sessionId in current)) return current;
+          const next = { ...current };
+          delete next[sessionId];
+          return next;
+        });
         // 收尾：用结果体把流式气泡收口为最终形态，并清掉运行标记。
         // 若收尾 append 已原位替换占位气泡，channelStreamIds 条目已被清掉，这里的补丁自然落空，
         // 不会用裸 finalText 覆盖落库消息。

@@ -187,6 +187,28 @@ export function useSessionIpcRuntime(deps: SessionIpcRuntimeDeps) {
     const offInbox = window.dyworker?.onInboxChanged?.(() => {
       void window.dyworker?.listInbox?.().then(setInboxItems);
     });
+    const offRemoteSessions = window.dyworker?.onRemoteSessionsUpdated?.((payload) => {
+      if (payload?.sessionId && payload?.userMessage) {
+        const msg = payload.userMessage;
+        let matched = false;
+        setSessions((current) => current.map((s) => {
+          if (s.id !== payload.sessionId) return s;
+          matched = true;
+          const exists = s.messages.some((m) => (msg.id && m.id === msg.id) || (msg.runId && m.role === "user" && m.runId === msg.runId));
+          if (exists) return s;
+          return {
+            ...s,
+            title: payload.title && !s.titleCustom ? payload.title : s.title,
+            updatedAt: msg.createdAt || new Date().toISOString(),
+            messages: [...s.messages, msg],
+          };
+        }));
+        if (matched) return;
+      }
+      void window.dyworker?.getInitialState?.().then((state) => {
+        if (Array.isArray(state?.sessions)) setSessions(state.sessions);
+      }).catch(() => {});
+    });
     const offWakeStatus = window.dyworker?.onWakeStatus?.((payload) => {
       if (payload.status === "running") {
         setRunningSessionIds((current) => new Set(current).add(payload.sessionId));
@@ -278,6 +300,7 @@ export function useSessionIpcRuntime(deps: SessionIpcRuntimeDeps) {
       offScheduleRunStarted?.();
       offAppend?.();
       offInbox?.();
+      offRemoteSessions?.();
       offWakeStatus?.();
       offInboxFocus?.();
       offSystemMessages?.();

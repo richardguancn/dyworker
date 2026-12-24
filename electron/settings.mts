@@ -112,6 +112,15 @@ export function normalizeLanShareSettings(value) {
   };
 }
 
+export function normalizeRemoteRelaySettings(value) {
+  const source = value && typeof value === "object" ? value : {};
+  return {
+    enabled: source.enabled === true,
+    relayUrl: String(source.relayUrl || "").trim().slice(0, 300),
+    hostName: String(source.hostName || "").trim().slice(0, 64),
+  };
+}
+
 export function normalizePluginCustomizations(value) {
   const source = value && typeof value === "object" && !Array.isArray(value) ? value : {};
   const result = {};
@@ -447,6 +456,7 @@ export function deserializeSettings(stored, secretStorage) {
     enableWebSearchBuiltin: source.enableWebSearchBuiltin === true,
     telemetry: normalizeTelemetrySettings(source.telemetry),
     lanShare: normalizeLanShareSettings(source.lanShare),
+    remoteRelay: normalizeRemoteRelaySettings(source.remoteRelay),
     pluginCustomizations: normalizePluginCustomizations(source.pluginCustomizations),
     fullCdpAccess: source.fullCdpAccess !== false,
     verifiedDesktopSteps: source.verifiedDesktopSteps !== false,
@@ -514,6 +524,7 @@ export function serializeSettings(settings, secretStorage) {
     enableWebSearchBuiltin: settings?.enableWebSearchBuiltin === true,
     telemetry: normalizeTelemetrySettings(settings?.telemetry),
     lanShare: normalizeLanShareSettings(settings?.lanShare),
+    remoteRelay: normalizeRemoteRelaySettings(settings?.remoteRelay),
     pluginCustomizations: normalizePluginCustomizations(settings?.pluginCustomizations),
     fullCdpAccess: settings?.fullCdpAccess !== false,
     verifiedDesktopSteps: settings?.verifiedDesktopSteps !== false,
@@ -582,6 +593,7 @@ export function serializeSettings(settings, secretStorage) {
     enableWebSearchBuiltin: normalized.enableWebSearchBuiltin,
     telemetry: normalized.telemetry,
     lanShare: normalized.lanShare,
+    remoteRelay: normalized.remoteRelay,
     pluginCustomizations: normalized.pluginCustomizations,
     fullCdpAccess: normalized.fullCdpAccess,
     verifiedDesktopSteps: normalized.verifiedDesktopSteps,

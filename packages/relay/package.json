@@ -1,0 +1,17 @@
+{
+  "name": "@dyworker/relay",
+  "version": "0.1.0",
+  "description": "DYWorker 极简无状态 WebSocket 服务中继（支持旁挂至安全监管平台 Nginx）",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "bin": {
+    "dyworker-relay": "./src/cli.mjs"
+  },
+  "scripts": {
+    "start": "node ./src/cli.mjs"
+  }
+}

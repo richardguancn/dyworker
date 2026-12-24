@@ -1,0 +1,24 @@
+[Unit]
+Description=DYWorker Stateless WebSocket Relay Service
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/data/app/dyworker/relay
+Environment=DYWORKER_RELAY_HOST=127.0.0.1
+Environment=DYWORKER_RELAY_PORT=4320
+Environment=DYWORKER_RELAY_TRUST_PROXY=1
+Environment=DYWORKER_RELAY_MAX_CONNS=5000
+Environment=DYWORKER_RELAY_MAX_CONNS_PER_IP=60
+# 如需启用准入令牌，取消注释并填写随机长密钥（客户端 URL 附带 ?token=...）：
+# Environment=DYWORKER_RELAY_ACCESS_TOKEN=REPLACE_WITH_RANDOM_TOKEN
+ExecStart=/usr/bin/env node /data/app/dyworker/relay/src/cli.mjs
+Restart=always
+RestartSec=3
+MemoryMax=512M
+LimitNOFILE=65536
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

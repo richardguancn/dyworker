@@ -21,6 +21,7 @@
   },
   "scripts": {
     "dev": "vite",
+    "dev:relay": "node packages/relay/src/cli.mjs",
     "dev:electron": "npm run build:plugins && node scripts/build-electron.mjs && concurrently -k \"tsc -p tsconfig.electron.json --watch --preserveWatchOutput\" \"vite --host 127.0.0.1 --port 5173 --strictPort\" \"wait-on tcp:5173 && electron .\"",
     "build:electron": "node scripts/build-electron.mjs",
     "build": "node scripts/build.mjs build",

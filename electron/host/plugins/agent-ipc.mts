@@ -66,21 +66,29 @@ trustedHandle("agent:run-queued-now", async (_event, payload) => {
 });
 
 trustedHandle("agent:resolve-approval", (_event, payload) => {
-  const agentState = activeAgents.get(String(payload?.sessionId || ""));
-  const resolve = agentState?.pending.get(String(payload?.actionId || ""));
+  const sessionId = String(payload?.sessionId || "");
+  const actionId = String(payload?.actionId || "");
+  const agentState = activeAgents.get(sessionId);
+  const resolve = agentState?.pending.get(actionId);
   if (!resolve) return { ok: false };
-  agentState.pending.delete(String(payload?.actionId || ""));
+  agentState.pending.delete(actionId);
+  agentState.pendingMeta?.delete?.(actionId);
   resolve(Boolean(payload?.approved));
+  deps.onRemoteApprovalResolved?.(sessionId, agentState.runId, actionId);
   return { ok: true };
 });
 
 trustedHandle("agent:resolve-question", (_event, payload) => {
-  const agentState = activeAgents.get(String(payload?.sessionId || ""));
-  const key = `q:${String(payload?.requestId || "")}`;
+  const sessionId = String(payload?.sessionId || "");
+  const requestId = String(payload?.requestId || "");
+  const agentState = activeAgents.get(sessionId);
+  const key = `q:${requestId}`;
   const resolve = agentState?.pending.get(key);
   if (!resolve) return { ok: false };
   agentState.pending.delete(key);
+  agentState.pendingMeta?.delete?.(key);
   resolve({ ok: true, answer: String(payload?.answer || "") });
+  deps.onRemoteQuestionResolved?.(sessionId, agentState.runId, requestId);
   return { ok: true };
 });
 

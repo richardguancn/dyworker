@@ -35,3 +35,6 @@ benchmarks/.env.glm
 benchmarks/harbor/jobs/
 benchmarks/local/report.md
 benchmarks/local/report.json
+# iOS 工程的用户个人状态不纳入源码
+apps/ios/DYWorkerMobile.xcodeproj/xcuserdata/
+*.xcuserstate

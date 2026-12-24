@@ -1,6 +1,7 @@
 import { AlertTriangle, Check, ChevronRight, Download, FolderOpen, Globe, Landmark, LoaderCircle, RefreshCw, ShieldAlert, Sparkles, SquareTerminal, Trash2, UserRound, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { MarkdownSnippet } from "../../InteractiveMessage";
+import { RemoteRelayCard } from "./RemoteRelayCard";
 import { defaultSettings } from "../../lib/settings";
 import { getLocale, t } from "../../i18n";
 import type { AppUpdateStatus, ChannelConnectionStatus, ChannelsConfig, ChannelsStatusMap, DyworkerBridge, HookRule, ProviderSettings, StandingRule, TelemetrySettings, TelemetryStatus, UserIdentity } from "../../types";
@@ -862,6 +863,7 @@ export function ChannelsPanel({ value, onSave }: {
 
   return (
     <>
+      <RemoteRelayCard />
       <div className="dialog-section-title">{t("channels.runtimeSection", "协作方式")}</div>
       <label>{t("channels.runtimeLabel", "执行模式")}
         <select aria-label={t("channels.runtimeLabel", "执行模式")} value={channels.runtime || ''} disabled={saving}

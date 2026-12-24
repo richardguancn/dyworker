@@ -1,0 +1,287 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 56;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		06E3CCF1133D46A0E56211F3 /* SessionsListView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 28434A65D327E488AF213C36 /* SessionsListView.swift */; };
+		0C6629C9742F5119A6A728C2 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 0DB9A602D8BAF57D9184BC93 /* Assets.xcassets */; };
+		26B4EC2B9E021C5B904925F7 /* RelayCrypto.swift in Sources */ = {isa = PBXBuildFile; fileRef = 06FD7200F7B200BE3122DBE7 /* RelayCrypto.swift */; };
+		288B1F101EFFC636B4068E32 /* QRScannerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = CED34B0F20800B7FF2F24020 /* QRScannerView.swift */; };
+		353F766137E32A6656623A26 /* RelayClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 638F60B5454A498F4069CCE2 /* RelayClient.swift */; };
+		8CD390F24C7F405D5465BF9F /* DYWorkerMobileApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0981A4D8CE457F383216FE41 /* DYWorkerMobileApp.swift */; };
+		90A04A2DEF38D8E0E59731F4 /* ChatDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D4F32E719DB260779B36B4EC /* ChatDetailView.swift */; };
+		9614449729499368920E7F56 /* RootTabView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E01ED65A7B409DEB582B5626 /* RootTabView.swift */; };
+		A78A77C96399E10F88450121 /* DYModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2C6B9DAFA0A7CBAF3ADC0FD /* DYModels.swift */; };
+		B9A58E5ED0B18F5D0171FF23 /* PairingSheetView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 70499422391AB62749D4C49F /* PairingSheetView.swift */; };
+		C8E26F0D8A97FBB11EB03CF1 /* InboxView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9237C3EEEF9AEB9B9A37BF7D /* InboxView.swift */; };
+		D4321C2F9F9E429DF0CBB047 /* KeychainStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8D763E7E109472414DCF390F /* KeychainStore.swift */; };
+		DA2CF3BF2A89BEEBA8BC4884 /* WorkspaceFilesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5DDE093C986A3ABC7506E4D /* WorkspaceFilesView.swift */; };
+		DD9A69CAF0D6BE47E42F47C6 /* FilePreviewSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB9640BE6B18EB08A66AE0AD /* FilePreviewSheet.swift */; };
+		DF79AEF86319470679C61C10 /* AppStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = FAC14CC81B05784599BBC003 /* AppStore.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		06FD7200F7B200BE3122DBE7 /* RelayCrypto.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = RelayCrypto.swift; path = DYWorkerMobile/Core/Crypto/RelayCrypto.swift; sourceTree = "<group>"; };
+		0981A4D8CE457F383216FE41 /* DYWorkerMobileApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = DYWorkerMobileApp.swift; path = DYWorkerMobile/App/DYWorkerMobileApp.swift; sourceTree = "<group>"; };
+		0DB9A602D8BAF57D9184BC93 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; name = Assets.xcassets; path = DYWorkerMobile/Resources/Assets.xcassets; sourceTree = "<group>"; };
+		28434A65D327E488AF213C36 /* SessionsListView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = SessionsListView.swift; path = DYWorkerMobile/Features/Sessions/SessionsListView.swift; sourceTree = "<group>"; };
+		638F60B5454A498F4069CCE2 /* RelayClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = RelayClient.swift; path = DYWorkerMobile/Core/Network/RelayClient.swift; sourceTree = "<group>"; };
+		70499422391AB62749D4C49F /* PairingSheetView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = PairingSheetView.swift; path = DYWorkerMobile/Features/Pairing/PairingSheetView.swift; sourceTree = "<group>"; };
+		8D763E7E109472414DCF390F /* KeychainStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = KeychainStore.swift; path = DYWorkerMobile/Core/Storage/KeychainStore.swift; sourceTree = "<group>"; };
+		9237C3EEEF9AEB9B9A37BF7D /* InboxView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = InboxView.swift; path = DYWorkerMobile/Features/Inbox/InboxView.swift; sourceTree = "<group>"; };
+		A2C6B9DAFA0A7CBAF3ADC0FD /* DYModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = DYModels.swift; path = DYWorkerMobile/Core/Models/DYModels.swift; sourceTree = "<group>"; };
+		BB9640BE6B18EB08A66AE0AD /* FilePreviewSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = FilePreviewSheet.swift; path = DYWorkerMobile/Features/Files/FilePreviewSheet.swift; sourceTree = "<group>"; };
+		CED34B0F20800B7FF2F24020 /* QRScannerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = QRScannerView.swift; path = DYWorkerMobile/Features/Pairing/QRScannerView.swift; sourceTree = "<group>"; };
+		D4F32E719DB260779B36B4EC /* ChatDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ChatDetailView.swift; path = DYWorkerMobile/Features/Sessions/ChatDetailView.swift; sourceTree = "<group>"; };
+		D95ED49A49B0962BBBC46889 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; name = Info.plist; path = DYWorkerMobile/App/Info.plist; sourceTree = "<group>"; };
+		E01ED65A7B409DEB582B5626 /* RootTabView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = RootTabView.swift; path = DYWorkerMobile/App/RootTabView.swift; sourceTree = "<group>"; };
+		E23921E2B14D819872957257 /* DYWorkerMobile.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = DYWorkerMobile.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		E5DDE093C986A3ABC7506E4D /* WorkspaceFilesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = WorkspaceFilesView.swift; path = DYWorkerMobile/Features/Files/WorkspaceFilesView.swift; sourceTree = "<group>"; };
+		FAC14CC81B05784599BBC003 /* AppStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AppStore.swift; path = DYWorkerMobile/Core/Store/AppStore.swift; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		63A452789875E7072AC0CC91 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		89EC22E1E7FDC4417283829B /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				E23921E2B14D819872957257 /* DYWorkerMobile.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		8E21AC699DE77764704AE69C = {
+			isa = PBXGroup;
+			children = (
+				F923104C2BB99CD2D752F48D /* Sources */,
+				89EC22E1E7FDC4417283829B /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		F923104C2BB99CD2D752F48D /* Sources */ = {
+			isa = PBXGroup;
+			children = (
+				D95ED49A49B0962BBBC46889 /* Info.plist */,
+				0DB9A602D8BAF57D9184BC93 /* Assets.xcassets */,
+				0981A4D8CE457F383216FE41 /* DYWorkerMobileApp.swift */,
+				E01ED65A7B409DEB582B5626 /* RootTabView.swift */,
+				06FD7200F7B200BE3122DBE7 /* RelayCrypto.swift */,
+				A2C6B9DAFA0A7CBAF3ADC0FD /* DYModels.swift */,
+				638F60B5454A498F4069CCE2 /* RelayClient.swift */,
+				8D763E7E109472414DCF390F /* KeychainStore.swift */,
+				FAC14CC81B05784599BBC003 /* AppStore.swift */,
+				BB9640BE6B18EB08A66AE0AD /* FilePreviewSheet.swift */,
+				E5DDE093C986A3ABC7506E4D /* WorkspaceFilesView.swift */,
+				9237C3EEEF9AEB9B9A37BF7D /* InboxView.swift */,
+				70499422391AB62749D4C49F /* PairingSheetView.swift */,
+				CED34B0F20800B7FF2F24020 /* QRScannerView.swift */,
+				D4F32E719DB260779B36B4EC /* ChatDetailView.swift */,
+				28434A65D327E488AF213C36 /* SessionsListView.swift */,
+			);
+			name = Sources;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		04E31B7FE6BAEF157A0E4C1D /* DYWorkerMobile */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = FE246C5738027E001A0D5E66 /* Build configuration list for PBXNativeTarget "DYWorkerMobile" */;
+			buildPhases = (
+				41A4E6094CD5A67885CC2D9E /* Sources */,
+				63A452789875E7072AC0CC91 /* Frameworks */,
+				967AA08555C951414C79D33D /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = DYWorkerMobile;
+			productName = DYWorkerMobile;
+			productReference = E23921E2B14D819872957257 /* DYWorkerMobile.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		BCB546799A8F5CD3619DB55A /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 1600;
+				LastUpgradeCheck = 1600;
+			};
+			buildConfigurationList = A9BB4651C553DB2A3303E7A4 /* Build configuration list for PBXProject "DYWorkerMobile" */;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = zh_CN;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				zh_CN,
+				en,
+				Base,
+			);
+			mainGroup = 8E21AC699DE77764704AE69C;
+			productRefGroup = 89EC22E1E7FDC4417283829B /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				04E31B7FE6BAEF157A0E4C1D /* DYWorkerMobile */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		967AA08555C951414C79D33D /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				0C6629C9742F5119A6A728C2 /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		41A4E6094CD5A67885CC2D9E /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				8CD390F24C7F405D5465BF9F /* DYWorkerMobileApp.swift in Sources */,
+				9614449729499368920E7F56 /* RootTabView.swift in Sources */,
+				26B4EC2B9E021C5B904925F7 /* RelayCrypto.swift in Sources */,
+				A78A77C96399E10F88450121 /* DYModels.swift in Sources */,
+				353F766137E32A6656623A26 /* RelayClient.swift in Sources */,
+				D4321C2F9F9E429DF0CBB047 /* KeychainStore.swift in Sources */,
+				DF79AEF86319470679C61C10 /* AppStore.swift in Sources */,
+				DD9A69CAF0D6BE47E42F47C6 /* FilePreviewSheet.swift in Sources */,
+				DA2CF3BF2A89BEEBA8BC4884 /* WorkspaceFilesView.swift in Sources */,
+				C8E26F0D8A97FBB11EB03CF1 /* InboxView.swift in Sources */,
+				B9A58E5ED0B18F5D0171FF23 /* PairingSheetView.swift in Sources */,
+				288B1F101EFFC636B4068E32 /* QRScannerView.swift in Sources */,
+				90A04A2DEF38D8E0E59731F4 /* ChatDetailView.swift in Sources */,
+				06E3CCF1133D46A0E56211F3 /* SessionsListView.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		36F976B3F29BAABC09526B4B /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
+		77A93C8768AEBF2E66B3BBC4 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = FB2LB8L36P;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = DYWorkerMobile/App/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.maquesoft.dyworker.ios;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		7EA237A6610435013E3DB9EA /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CODE_SIGNING_ALLOWED = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				ONLY_ACTIVE_ARCH = YES;
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		B69B09E9346F661E05143C86 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = FB2LB8L36P;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = DYWorkerMobile/App/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.maquesoft.dyworker.ios;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		A9BB4651C553DB2A3303E7A4 /* Build configuration list for PBXProject "DYWorkerMobile" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				7EA237A6610435013E3DB9EA /* Debug */,
+				36F976B3F29BAABC09526B4B /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		FE246C5738027E001A0D5E66 /* Build configuration list for PBXNativeTarget "DYWorkerMobile" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				77A93C8768AEBF2E66B3BBC4 /* Debug */,
+				B69B09E9346F661E05143C86 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = BCB546799A8F5CD3619DB55A /* Project object */;
+}
