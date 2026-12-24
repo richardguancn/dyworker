@@ -1,4 +1,4 @@
-import { Check, Copy, Eye, EyeOff, Laptop, LogIn, LogOut, QrCode, RefreshCw, ShieldCheck, Smartphone, Trash2 } from "lucide-react";
+import { Check, Copy, Eye, EyeOff, Laptop, QrCode, RefreshCw, ShieldCheck, Smartphone, Trash2 } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { RemoteRelayPublicState } from "../../types";
 
@@ -21,8 +21,6 @@ export function RemoteRelayCard() {
   const [enabled, setEnabled] = useState(false);
   const [relayUrl, setRelayUrl] = useState("");
   const [hostName, setHostName] = useState("");
-  const [iamIssuer, setIamIssuer] = useState("");
-  const [iamClientId, setIamClientId] = useState("");
   const [showToken, setShowToken] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -37,8 +35,6 @@ export function RemoteRelayCard() {
       setEnabled(initial.enabled);
       setRelayUrl(initial.relayUrl);
       setHostName(initial.hostName);
-      setIamIssuer(initial.iam?.issuer || "");
-      setIamClientId(initial.iam?.clientId || "");
     }).catch(() => {});
     const off = window.dyworker?.onRemoteRelayStateChanged?.((next) => {
       setState(next);
@@ -61,8 +57,6 @@ export function RemoteRelayCard() {
     nextEnabled: boolean,
     nextUrl = relayUrl,
     nextName = hostName,
-    nextIamIssuer = iamIssuer,
-    nextIamClientId = iamClientId,
   ) => {
     setBusy(true);
     setError("");
@@ -71,53 +65,14 @@ export function RemoteRelayCard() {
         enabled: nextEnabled,
         relayUrl: nextUrl.trim(),
         hostName: nextName.trim(),
-        iamIssuer: nextIamIssuer.trim(),
-        iamClientId: nextIamClientId.trim(),
       });
       if (updated) {
         setState(updated);
         setEnabled(updated.enabled);
         setRelayUrl(updated.relayUrl);
         setHostName(updated.hostName);
-        setIamIssuer(updated.iam?.issuer || "");
-        setIamClientId(updated.iam?.clientId || "");
         if (updated.lastError) setError(updated.lastError);
       }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleIamLogin = async () => {
-    setBusy(true);
-    setError("");
-    try {
-      const res = await window.dyworker?.loginRemoteRelayIam?.({
-        iamIssuer: iamIssuer.trim(),
-        iamClientId: iamClientId.trim(),
-      });
-      if (res?.ok && res.state) {
-        setState(res.state);
-        setIamIssuer(res.state.iam?.issuer || iamIssuer.trim());
-        setIamClientId(res.state.iam?.clientId || iamClientId.trim());
-      } else {
-        setError(res?.error || "IAM 登录失败");
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleIamLogout = async () => {
-    setBusy(true);
-    setError("");
-    try {
-      const res = await window.dyworker?.logoutRemoteRelayIam?.();
-      if (res?.ok && res.state) setState(res.state);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -185,11 +140,13 @@ export function RemoteRelayCard() {
         ? "连接中…"
         : "未连接";
 
-  const sourceLabel = state?.relayUrlSource === "telemetry"
-    ? "自动复用安全监管平台"
-    : state?.relayUrlSource === "default"
-      ? "使用预置默认中继"
-      : "自定义地址";
+  const sourceLabel = state?.relayUrlSource === "auth"
+    ? "自动复用统一认证服务地址"
+    : state?.relayUrlSource === "telemetry"
+      ? "自动复用安全监管平台"
+      : state?.relayUrlSource === "default"
+        ? "使用预置默认中继"
+        : "自定义地址";
 
   return (
     <section className="remote-relay-card" aria-label="iOS 原生 App 远程连接">
@@ -221,71 +178,23 @@ export function RemoteRelayCard() {
         </div>
       </div>
 
-      <div className="remote-relay-iam-box">
-        <div className="remote-relay-iam-head">
-          <span className="remote-relay-iam-title">
-            <ShieldCheck size={14} />
-            <span>统一账号认证（IAM OIDC，推荐）</span>
+      {state?.auth?.available && (
+        <div className={`remote-relay-auth-banner${state.auth.loggedIn ? " is-logged-in" : ""}`}>
+          <ShieldCheck size={14} />
+          <span>
+            {state.auth.loggedIn
+              ? `已复用统一身份认证：${state.auth.userName || state.auth.userSub}`
+              : "未登录统一身份认证（请在「设置 → 账户」登录后自动连接）"}
           </span>
-          {state?.iam?.loggedIn ? (
-            <span className="remote-relay-iam-user">已登录：{state.iam.userName || state.iam.userSub}</span>
-          ) : (
-            <span className="remote-relay-field-label">未登录（登录后无需在 URL 暴露令牌）</span>
-          )}
         </div>
-        <div className="remote-relay-iam-grid">
-          <input
-            className="remote-relay-input"
-            value={iamIssuer}
-            placeholder="IAM 服务地址（如 https://你的平台域名，留空复用运营地址）"
-            aria-label="IAM 服务地址"
-            onChange={(e) => setIamIssuer(e.target.value)}
-          />
-          <input
-            className="remote-relay-input"
-            value={iamClientId}
-            placeholder="桌面端 Client ID"
-            aria-label="桌面端 Client ID"
-            onChange={(e) => setIamClientId(e.target.value)}
-          />
-        </div>
-        <div className="remote-relay-iam-actions">
-          {state?.iam?.loggedIn ? (
-            <button
-              type="button"
-              className="button-secondary"
-              disabled={busy}
-              onClick={() => void handleIamLogout()}
-            >
-              <LogOut size={13} />
-              <span>退出登录</span>
-            </button>
-          ) : (
-            <button
-              type="button"
-              className="button-primary"
-              disabled={busy || !iamClientId.trim()}
-              onClick={() => void handleIamLogin()}
-            >
-              <LogIn size={13} />
-              <span>登录统一账号</span>
-            </button>
-          )}
-          <button
-            type="button"
-            className="button-secondary"
-            disabled={busy}
-            onClick={() => void applyConfig(enabled)}
-          >
-            保存配置
-          </button>
-        </div>
-      </div>
+      )}
 
       <div className="remote-relay-form">
         <div className="remote-relay-field">
           <label className="remote-relay-field-label" htmlFor="remote-relay-url">
-            中继地址（使用 IAM 登录时可留空自动推导）
+            {state?.auth?.available
+              ? "中继地址（留空自动复用认证服务地址）"
+              : "服务中继地址（留空自动复用运营地址）"}
           </label>
           <div className="remote-relay-url-wrap">
             <input

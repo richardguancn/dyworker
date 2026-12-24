@@ -391,66 +391,27 @@
   border-radius: 7px;
 }
 
-.remote-relay-iam-box {
-  margin-top: 14px;
-  padding: 12px;
-  border-radius: 10px;
+.remote-relay-auth-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+  padding: 8px 11px;
+  border-radius: 9px;
   border: 1px solid var(--border, var(--line));
-  background: var(--sidebar-hover, rgba(127, 127, 127, 0.04));
-}
-
-.remote-relay-iam-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin-bottom: 8px;
-}
-
-.remote-relay-iam-title {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
+  background: var(--sidebar-hover, rgba(127, 127, 127, 0.05));
+  color: var(--muted);
   font-size: 12px;
-  font-weight: 600;
-  color: var(--ink);
+  line-height: 1.4;
 }
 
-.remote-relay-iam-user {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 12px;
+.remote-relay-auth-banner.is-logged-in {
   color: #16a34a;
-  font-weight: 500;
-}
-
-.remote-relay-iam-grid {
-  display: grid;
-  grid-template-columns: 1fr 180px;
-  gap: 8px;
-}
-
-.remote-relay-iam-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-top: 8px;
-  flex-wrap: wrap;
-}
-
-.remote-relay-iam-actions .button-primary,
-.remote-relay-iam-actions .button-secondary {
-  min-height: 32px;
-  height: 32px;
-  padding: 0 12px;
-  font-size: 12px;
+  border-color: rgba(22, 163, 74, 0.25);
+  background: rgba(22, 163, 74, 0.08);
 }
 
 @media (max-width: 560px) {
-  .remote-relay-iam-grid {
-    grid-template-columns: 1fr;
-  }
   .remote-relay-header {
     flex-direction: column;
     align-items: stretch;

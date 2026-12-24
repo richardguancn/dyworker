@@ -53,14 +53,24 @@ test("resolveQrRelayUrl replaces loopback hosts with LAN IPv4 for mobile QR code
   );
 });
 
-test("resolveEffectiveRelayUrl respects priority: custom > telemetry > default > none", () => {
+test("resolveEffectiveRelayUrl respects priority: custom > auth > telemetry > default > none", () => {
   assert.deepEqual(
     resolveEffectiveRelayUrl({
       relayUrl: "wss://custom.example.com/relay?token=abc",
+      authIssuer: "https://auth.example.com",
       telemetryServiceUrl: "https://safety.example.com",
       defaultRelayUrl: "wss://default.example.com/api/v1/dyworker/relay",
     }),
     { url: "wss://custom.example.com/relay?token=abc", source: "custom" },
+  );
+  assert.deepEqual(
+    resolveEffectiveRelayUrl({
+      relayUrl: "",
+      authIssuer: "https://auth.example.com",
+      telemetryServiceUrl: "https://safety.example.com",
+      defaultRelayUrl: "wss://default.example.com/api/v1/dyworker/relay",
+    }),
+    { url: "wss://auth.example.com/api/v1/dyworker/relay", source: "auth" },
   );
   assert.deepEqual(
     resolveEffectiveRelayUrl({
@@ -247,20 +257,33 @@ test("IAM RS256 JWT mode: Bearer header only, JWKS rotation, auth.refresh, accou
     assert.equal(await openRejects(`${info.wsUrl}?token=${tokenA}`), true);
     assert.equal(await openRejects(info.wsUrl, { Authorization: `Bearer ${wrongAudToken}` }), true);
 
-    // 2. 模拟桌面主机用 user-a 的 Bearer JWT 连接中继
-    const iamAuthHost = {
-      ensureLoaded: async () => {},
-      getAccessToken: async () => tokenA,
-      getPublicStatus: () => ({ loggedIn: true, issuer, clientId: "dyw-desktop", userSub: "user-a", userName: "张三", expiresAt: Math.floor(Date.now() / 1000) + 300 }),
-      getRecordExp: () => Math.floor(Date.now() / 1000) + 300,
+    // 2. 模拟桌面主机通过插件 ctx.auth 契约动态挂载认证服务并连接中继（未填 relayUrl，自动按 auth.issuer 推导）
+    let authState = {
+      status: "logged-in",
+      issuer,
+      user: { sub: "user-a", name: "张三" },
+      expiresAt: Date.now() + 300_000,
     };
+    const authListeners = new Set();
+    const externalAuthService = {
+      provider: "oidc",
+      getState: () => authState,
+      getConfig: async () => ({ issuer, clientId: "dyw-desktop" }),
+      getValidAccessToken: async () => ({ ok: true, accessToken: tokenA, expiresAt: authState.expiresAt }),
+      onChange: (listener) => {
+        authListeners.add(listener);
+        return () => authListeners.delete(listener);
+      },
+    };
+    const relayPort = new URL(info.wsUrl).port;
+    const derivedIssuer = `http://127.0.0.1:${relayPort}`;
+    authState.issuer = derivedIssuer;
     hostManager = createRemoteRelayManager({
       stateFile: path.join(tmpDir, "remote-relay.json"),
       appVersion: "0.5.0",
       platform: "darwin",
-      iamAuth: iamAuthHost,
       readSettings: async () => ({
-        remoteRelay: { enabled: true, relayUrl: info.wsUrl, hostName: "张三的 Mac", iamIssuer: issuer, iamClientId: "dyw-desktop" },
+        remoteRelay: { enabled: true, relayUrl: "", hostName: "张三的 Mac" },
       }),
       getHostInfo: async () => ({ hostId: "h-a", hostName: "张三的 Mac", platform: "darwin", appVersion: "0.5.0", model: "deepseek-flash", approvalMode: "reviewer", workspaces: [] }),
       listSessions: async () => [],
@@ -276,10 +299,20 @@ test("IAM RS256 JWT mode: Bearer header only, JWKS rotation, auth.refresh, accou
       readWorkspaceFile: async () => ({ path: "", name: "", size: 0 }),
     });
     await hostManager.start();
+    assert.equal(hostManager.getState().auth, undefined);
+    // 模拟 Cordis ctx.inject(["auth"]) 回调挂接插件
+    hostManager.setAuthService(externalAuthService);
     for (let i = 0; i < 40 && !hostManager.getState().connected; i++) {
       await new Promise((r) => setTimeout(r, 50));
     }
     assert.equal(hostManager.getState().connected, true);
+    assert.equal(hostManager.getState().relayUrlSource, "auth");
+    assert.deepEqual(hostManager.getState().auth, {
+      available: true,
+      loggedIn: true,
+      userSub: "user-a",
+      userName: "张三",
+    });
     const hostId = hostManager.getState().hostId;
 
     // 3. 模拟 user-a 的手机连接，自动发现名下主机并免扫码建立 E2EE 通道
@@ -341,6 +374,21 @@ test("IAM RS256 JWT mode: Bearer header only, JWKS rotation, auth.refresh, accou
     }));
     const forbidden = await waitMsg(msgsB, (m) => m.type === "account.error");
     assert.equal(forbidden.code, "FORBIDDEN");
+
+    // 6. 模拟 auth 插件触发登出事件与卸载解绑
+    authState = { status: "logged-out", issuer: derivedIssuer, user: null, expiresAt: 0 };
+    for (const listener of authListeners) listener(authState);
+    await new Promise((r) => setTimeout(r, 50));
+    assert.deepEqual(hostManager.getState().auth, {
+      available: true,
+      loggedIn: false,
+      userSub: "",
+      userName: "",
+    });
+    hostManager.setAuthService(null);
+    await new Promise((r) => setTimeout(r, 50));
+    assert.equal(hostManager.getState().auth, undefined);
+    assert.equal(authListeners.size, 0);
   } finally {
     phoneA?.close();
     phoneB?.close();
@@ -427,6 +475,7 @@ test("Relay server + desktop manager + simulated iOS client full E2EE flow", asy
   });
 
   await manager.start();
+  assert.equal(manager.getState().auth, undefined);
   // 等待桌面端完成 host.register
   for (let i = 0; i < 30 && !manager.getState().connected; i++) {
     await new Promise((r) => setTimeout(r, 50));

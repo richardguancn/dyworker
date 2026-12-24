@@ -118,8 +118,6 @@ export function normalizeRemoteRelaySettings(value) {
     enabled: source.enabled === true,
     relayUrl: String(source.relayUrl || "").trim().slice(0, 300),
     hostName: String(source.hostName || "").trim().slice(0, 64),
-    iamIssuer: String(source.iamIssuer || "").trim().slice(0, 300),
-    iamClientId: String(source.iamClientId || "").trim().slice(0, 120),
   };
 }
 

@@ -39,16 +39,32 @@ export interface RemoteRelayPersistedState {
   devices: RemotePairedDevice[];
 }
 
-export type RelayUrlSource = "custom" | "telemetry" | "default" | "none";
+export type RelayUrlSource = "custom" | "auth" | "telemetry" | "default" | "none";
 
-export interface RemoteRelayIamState {
-  issuer: string;
-  clientId: string;
-  effectiveIssuer: string;
+export interface RemoteRelayAuthStatus {
+  available: boolean;
   loggedIn: boolean;
   userSub: string;
   userName: string;
-  expiresAt: number;
+}
+
+export interface ExternalAuthService {
+  provider?: string;
+  getState: () => {
+    status?: string;
+    user?: { sub?: string; name?: string } | null;
+    expiresAt?: number;
+    issuer?: string;
+  };
+  getConfig?: () => Promise<{ issuer?: string; clientId?: string } | null> | { issuer?: string; clientId?: string } | null;
+  getValidAccessToken: () => Promise<{
+    ok: boolean;
+    accessToken?: string;
+    expiresAt?: number;
+    requiresLogin?: boolean;
+    error?: string;
+  }>;
+  onChange?: (listener: (state: any) => void) => (() => void) | void;
 }
 
 export interface RemoteRelayPublicState {
@@ -61,7 +77,7 @@ export interface RemoteRelayPublicState {
   connected: boolean;
   connecting: boolean;
   lastError: string;
-  iam: RemoteRelayIamState;
+  auth?: RemoteRelayAuthStatus;
   pairCode: {
     code: string;
     expiresAt: number;
@@ -148,15 +164,19 @@ export function normalizeRemoteRelayUrl(raw: unknown, fallbackTelemetryUrl = "")
 
 export function resolveEffectiveRelayUrl({
   relayUrl = "",
+  authIssuer = "",
   telemetryServiceUrl = "",
   defaultRelayUrl = "",
 }: {
   relayUrl?: string;
+  authIssuer?: string;
   telemetryServiceUrl?: string;
   defaultRelayUrl?: string;
 }): { url: string; source: RelayUrlSource } {
   const custom = normalizeRemoteRelayUrl(relayUrl);
   if (custom) return { url: custom, source: "custom" };
+  const fromAuth = normalizeRemoteRelayUrl("", authIssuer);
+  if (fromAuth) return { url: fromAuth, source: "auth" };
   const fromTelemetry = normalizeRemoteRelayUrl("", telemetryServiceUrl);
   if (fromTelemetry) return { url: fromTelemetry, source: "telemetry" };
   const fallbackDefault = normalizeRemoteRelayUrl(defaultRelayUrl);
@@ -220,12 +240,7 @@ export interface RemoteRelayDeps {
   defaultRelayUrl?: string;
   qrToDataUrl?: (text: string) => Promise<string>;
   WebSocketImpl?: typeof WebSocket;
-  iamAuth?: {
-    ensureLoaded?: () => Promise<void>;
-    getAccessToken: (opts?: { issuer?: string; clientId?: string; forceRefresh?: boolean }) => Promise<string>;
-    getPublicStatus: () => { loggedIn: boolean; issuer: string; clientId: string; userSub: string; userName: string; expiresAt: number };
-    getRecordExp?: () => number;
-  };
+  authService?: ExternalAuthService | null;
   readSettings: () => Promise<any>;
   onStateChanged?: (state: RemoteRelayPublicState) => void;
   // 领域能力注入（12 个 RPC 的真实执行端）
@@ -264,9 +279,10 @@ export function createRemoteRelayManager(deps: RemoteRelayDeps) {
   let relayUrl = "";
   let effectiveRelayUrl = "";
   let relayUrlSource: RelayUrlSource = "none";
-  let iamIssuer = "";
-  let effectiveIamIssuer = "";
-  let iamClientId = "";
+  let authService: ExternalAuthService | null = deps.authService ?? null;
+  let offAuthChange: (() => void) | null = null;
+  let authIssuer = "";
+  let lastAuthKey = "";
   const defaultRelayUrl = String(deps.defaultRelayUrl ?? process.env.DYWORKER_DEFAULT_RELAY_URL ?? "").trim();
   let hostName = os.hostname() || "DYWorker 桌面端";
   let connected = false;
@@ -337,19 +353,37 @@ export function createRemoteRelayManager(deps: RemoteRelayDeps) {
     }
   }
 
+  function readAuthSnapshot() {
+    if (!authService) return null;
+    const raw = authService.getState?.() || {};
+    const loggedIn = raw.status === "logged-in" || raw.status === "renewing";
+    const userSub = String(raw.user?.sub || "");
+    const userName = String(raw.user?.name || "");
+    const issuer = String(raw.issuer || "").trim().replace(/\/+$/, "");
+    const rawExp = Number(raw.expiresAt || 0);
+    const expiresAtMs = rawExp > 0 ? (rawExp > 1e12 ? rawExp : rawExp * 1000) : 0;
+    return { loggedIn, userSub, userName, issuer, expiresAtMs };
+  }
+
+  function bindAuthChangeListener() {
+    offAuthChange?.();
+    offAuthChange = null;
+    if (!authService?.onChange) return;
+    const unsubscribe = authService.onChange(() => {
+      if (stopped) return;
+      void syncSettings().catch(() => {});
+    });
+    if (typeof unsubscribe === "function") {
+      offAuthChange = unsubscribe;
+    }
+  }
+
   function getPublicState(): RemoteRelayPublicState {
     const now = Date.now();
     if (pairCode && pairCode.expiresAt <= now) {
       pairCode = null;
     }
-    const iamStatus = deps.iamAuth?.getPublicStatus?.() || {
-      loggedIn: false,
-      issuer: "",
-      clientId: "",
-      userSub: "",
-      userName: "",
-      expiresAt: 0,
-    };
+    const authSnap = readAuthSnapshot();
     return {
       enabled,
       relayUrl,
@@ -360,15 +394,16 @@ export function createRemoteRelayManager(deps: RemoteRelayDeps) {
       connected,
       connecting,
       lastError,
-      iam: {
-        issuer: iamIssuer,
-        clientId: iamClientId,
-        effectiveIssuer: effectiveIamIssuer,
-        loggedIn: iamStatus.loggedIn,
-        userSub: iamStatus.userSub,
-        userName: iamStatus.userName,
-        expiresAt: iamStatus.expiresAt,
-      },
+      ...(authSnap
+        ? {
+            auth: {
+              available: true,
+              loggedIn: authSnap.loggedIn,
+              userSub: authSnap.userSub,
+              userName: authSnap.userName,
+            },
+          }
+        : {}),
       pairCode,
       devices: (state?.devices || []).map((d) => ({
         deviceId: d.deviceId,
@@ -607,24 +642,27 @@ export function createRemoteRelayManager(deps: RemoteRelayDeps) {
       clearTimeout(authRefreshTimer);
       authRefreshTimer = null;
     }
-    if (!deps.iamAuth || !effectiveIamIssuer || !iamClientId) return;
-    const status = deps.iamAuth.getPublicStatus();
-    if (!status.loggedIn) return;
-    const expSec = deps.iamAuth.getRecordExp?.() || status.expiresAt || 0;
-    const nowSec = Math.floor(Date.now() / 1000);
-    const delayMs = expSec > 0 ? Math.max(15_000, (expSec - nowSec - 60) * 1000) : 120_000;
+    const snap = readAuthSnapshot();
+    if (!authService || !snap?.loggedIn) return;
+    const delayMs = snap.expiresAtMs > 0
+      ? Math.max(15_000, snap.expiresAtMs - Date.now() - 60_000)
+      : 120_000;
+    const currentAuth = authService;
     authRefreshTimer = setTimeout(() => {
       authRefreshTimer = null;
-      if (!connected || !deps.iamAuth) return;
-      void deps.iamAuth.getAccessToken({
-        issuer: effectiveIamIssuer,
-        clientId: iamClientId,
-        forceRefresh: true,
-      }).then((nextToken) => {
-        sendRaw({ type: "auth.refresh", accessToken: nextToken });
-        scheduleAuthRefresh();
+      if (!connected || authService !== currentAuth) return;
+      void currentAuth.getValidAccessToken().then((res) => {
+        if (authService !== currentAuth || !connected) return;
+        if (res?.ok && res.accessToken) {
+          sendRaw({ type: "auth.refresh", accessToken: res.accessToken });
+          scheduleAuthRefresh();
+        } else {
+          lastError = res?.error || "统一身份续期失败，请重新登录";
+          emitState();
+        }
       }).catch((err: any) => {
-        lastError = err instanceof Error ? err.message : "IAM 登录续期失败，请重新登录";
+        if (authService !== currentAuth) return;
+        lastError = err instanceof Error ? err.message : "统一身份续期失败，请重新登录";
         emitState();
       });
     }, delayMs);
@@ -781,22 +819,22 @@ export function createRemoteRelayManager(deps: RemoteRelayDeps) {
     emitState();
 
     let headers: Record<string, string> | undefined;
-    if (deps.iamAuth && effectiveIamIssuer && iamClientId) {
-      await deps.iamAuth.ensureLoaded?.();
-      const iamStatus = deps.iamAuth.getPublicStatus();
-      if (iamStatus.loggedIn) {
-        try {
-          const accessToken = await deps.iamAuth.getAccessToken({
-            issuer: effectiveIamIssuer,
-            clientId: iamClientId,
-          });
-          headers = { Authorization: `Bearer ${accessToken}` };
-        } catch (err: any) {
+    const authSnap = readAuthSnapshot();
+    if (authService && authSnap?.loggedIn) {
+      try {
+        const res = await authService.getValidAccessToken();
+        if (!res?.ok || !res.accessToken) {
           connecting = false;
-          lastError = err instanceof Error ? err.message : "IAM 登录已失效，请重新登录";
+          lastError = res?.error || "统一身份登录已失效，请重新登录";
           emitState();
           return;
         }
+        headers = { Authorization: `Bearer ${res.accessToken}` };
+      } catch (err: any) {
+        connecting = false;
+        lastError = err instanceof Error ? err.message : "统一身份登录已失效，请重新登录";
+        emitState();
+        return;
       }
     }
 
@@ -861,24 +899,33 @@ export function createRemoteRelayManager(deps: RemoteRelayDeps) {
 
   async function syncSettings(settings?: any) {
     await ensureLoaded();
-    await deps.iamAuth?.ensureLoaded?.();
     const resolved = settings || (await deps.readSettings().catch(() => ({})));
     const cfg = resolved?.remoteRelay || {};
     const prevEffective = effectiveRelayUrl;
     const prevEnabled = enabled;
-    const prevIamIssuer = effectiveIamIssuer;
-    const prevIamClientId = iamClientId;
+    const prevAuthKey = lastAuthKey;
 
     enabled = cfg.enabled === true;
     relayUrl = String(cfg.relayUrl || "").trim();
-    iamIssuer = String(cfg.iamIssuer || "").trim();
-    iamClientId = String(cfg.iamClientId || "").trim();
-    const rawIssuer = iamIssuer || String(resolved?.telemetry?.serviceUrl || "").trim();
-    effectiveIamIssuer = rawIssuer ? rawIssuer.replace(/\/+$/, "") : "";
+
+    const authSnap = readAuthSnapshot();
+    if (authService && authSnap) {
+      let resolvedIssuer = authSnap.issuer;
+      if (!resolvedIssuer) {
+        const authCfg = await Promise.resolve(authService.getConfig?.()).catch(() => null);
+        resolvedIssuer = String(authCfg?.issuer || "").trim().replace(/\/+$/, "");
+      }
+      authIssuer = resolvedIssuer;
+      lastAuthKey = `${authSnap.loggedIn ? 1 : 0}:${authSnap.userSub}:${authIssuer}`;
+    } else {
+      authIssuer = "";
+      lastAuthKey = "";
+    }
 
     const resolvedUrl = resolveEffectiveRelayUrl({
       relayUrl,
-      telemetryServiceUrl: effectiveIamIssuer || resolved?.telemetry?.serviceUrl || "",
+      authIssuer,
+      telemetryServiceUrl: resolved?.telemetry?.serviceUrl || "",
       defaultRelayUrl,
     });
     effectiveRelayUrl = resolvedUrl.url;
@@ -888,7 +935,7 @@ export function createRemoteRelayManager(deps: RemoteRelayDeps) {
     if (!enabled || !effectiveRelayUrl) {
       closeSocket();
       if (enabled && !effectiveRelayUrl) {
-        lastError = "请先填写 IAM 服务地址或服务中继地址";
+        lastError = "请先填写服务中继地址";
       } else {
         lastError = "";
       }
@@ -899,8 +946,7 @@ export function createRemoteRelayManager(deps: RemoteRelayDeps) {
     if (
       prevEnabled !== enabled
       || prevEffective !== effectiveRelayUrl
-      || prevIamIssuer !== effectiveIamIssuer
-      || prevIamClientId !== iamClientId
+      || prevAuthKey !== lastAuthKey
     ) {
       closeSocket();
       reconnectAttempt = 0;
@@ -985,6 +1031,16 @@ export function createRemoteRelayManager(deps: RemoteRelayDeps) {
     return getPublicState();
   }
 
+  function setAuthService(next: ExternalAuthService | null) {
+    authService = next ?? null;
+    bindAuthChangeListener();
+    if (!stopped) {
+      void syncSettings().catch(() => {});
+    }
+  }
+
+  bindAuthChangeListener();
+
   async function start() {
     stopped = false;
     await ensureLoaded();
@@ -993,6 +1049,8 @@ export function createRemoteRelayManager(deps: RemoteRelayDeps) {
 
   async function stop() {
     stopped = true;
+    offAuthChange?.();
+    offAuthChange = null;
     for (const [k, waiter] of pendingPairRequests) {
       clearTimeout(waiter.timer);
       waiter.reject(new Error("应用正在退出"));
@@ -1005,6 +1063,7 @@ export function createRemoteRelayManager(deps: RemoteRelayDeps) {
     start,
     stop,
     syncSettings,
+    setAuthService,
     getState: getPublicState,
     createPairCode,
     revokeDevice,

@@ -255,27 +255,24 @@ export interface UsageRecord {
 // allow-writes 仅作为旧版本数据的兼容值，新的界面和设置不再提供该模式。
 export type ApprovalMode = "interactive" | "reviewer" | "allow-writes" | "full-access" | "deny-changes";
 
-export interface RemoteRelayIamState {
-  issuer: string;
-  clientId: string;
-  effectiveIssuer: string;
+export interface RemoteRelayAuthStatus {
+  available: boolean;
   loggedIn: boolean;
   userSub: string;
   userName: string;
-  expiresAt: number;
 }
 
 export interface RemoteRelayPublicState {
   enabled: boolean;
   relayUrl: string;
   effectiveRelayUrl: string;
-  relayUrlSource?: "custom" | "telemetry" | "default" | "none";
+  relayUrlSource?: "custom" | "auth" | "telemetry" | "default" | "none";
   hostId: string;
   hostName: string;
   connected: boolean;
   connecting: boolean;
   lastError: string;
-  iam?: RemoteRelayIamState;
+  auth?: RemoteRelayAuthStatus;
   pairCode: {
     code: string;
     expiresAt: number;
@@ -826,13 +823,11 @@ export interface ProviderSettings {
     nickname: string;
     manualPeers?: string[];
   };
-  // iOS 远程连接（服务中继 + IAM 登录 + E2EE）
+  // iOS 远程连接（服务中继 + E2EE）
   remoteRelay?: {
     enabled: boolean;
     relayUrl: string;
     hostName: string;
-    iamIssuer?: string;
-    iamClientId?: string;
   };
   // 用户自定义的插件外观与展示信息（图标、颜色、重命名、作者），键为插件 packageName 或 entryId
   pluginCustomizations?: Record<string, PluginCustomization>;
@@ -1526,9 +1521,7 @@ export interface DyworkerBridge {
   getChannelsStatus(): Promise<ChannelsStatusMap>;
   onChannelsStatus(callback: (statusMap: ChannelsStatusMap) => void): () => void;
   getRemoteRelayState?(): Promise<RemoteRelayPublicState>;
-  updateRemoteRelayConfig?(payload: { enabled: boolean; relayUrl: string; hostName: string; iamIssuer?: string; iamClientId?: string }): Promise<RemoteRelayPublicState>;
-  loginRemoteRelayIam?(payload: { iamIssuer: string; iamClientId: string }): Promise<{ ok: boolean; state?: RemoteRelayPublicState; error?: string }>;
-  logoutRemoteRelayIam?(): Promise<{ ok: boolean; state?: RemoteRelayPublicState; error?: string }>;
+  updateRemoteRelayConfig?(payload: { enabled: boolean; relayUrl: string; hostName: string }): Promise<RemoteRelayPublicState>;
   createRemoteRelayPairCode?(): Promise<{ ok: boolean; state?: RemoteRelayPublicState; error?: string }>;
   revokeRemoteRelayDevice?(deviceId: string): Promise<{ ok: boolean; state?: RemoteRelayPublicState; error?: string }>;
   onRemoteRelayStateChanged?(callback: (state: RemoteRelayPublicState) => void): () => void;

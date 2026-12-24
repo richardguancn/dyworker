@@ -109,12 +109,21 @@ export function backgroundTasksPlugin(createManager) {
   });
 }
 
-// 远程中继域（ctx.remoteRelay）：主动出站连接服务中继，供原生 iOS App 远程协同
+// 远程中继域（ctx.remoteRelay）：主动出站连接服务中继，供原生 iOS App 远程协同。
+// 按 Cordis 可选依赖注入消费 ctx.auth（若宿主安装了统一身份认证插件则自动复用，否则走纯中继配对模式）。
 export function remoteRelayPlugin(createManager) {
-  return runtimeDomainPlugin({
+  return {
     name: "remote-relay",
-    serviceName: "remoteRelay",
-    create: () => createManager(),
-    stop: (manager) => manager?.stop?.(),
-  });
+    apply(ctx: any) {
+      const instance = createManager();
+      new ManagedLifecycleService(ctx, "remote-relay", () => instance?.stop?.());
+      ctx.provide("remoteRelay", instance);
+      ctx.inject(["auth"], (authCtx: any) => {
+        instance?.setAuthService?.(authCtx.auth);
+        authCtx.effect(() => () => {
+          instance?.setAuthService?.(null);
+        });
+      });
+    },
+  };
 }
