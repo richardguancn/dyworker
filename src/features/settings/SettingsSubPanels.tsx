@@ -864,13 +864,6 @@ export function ChannelsPanel({ value, onSave }: {
   return (
     <>
       <RemoteRelayCard />
-      <div className="dialog-section-title">{t("channels.runtimeSection", "协作方式")}</div>
-      <label>{t("channels.runtimeLabel", "执行模式")}
-        <select aria-label={t("channels.runtimeLabel", "执行模式")} value={channels.runtime || ''} disabled={saving}
-          onChange={event=>void saveChannels({...channels,runtime:event.target.value==='dsh' ? 'dsh' : event.target.value==='dyworker' ? 'dyworker' : undefined},t("channels.runtimeSaved", "协作方式已更新"))}>
-          <option value="">{t("channels.runtimeDefault", "沿用会话设置")}</option><option value="dyworker">{t("channels.runtimeWorker", "办公助手")}</option><option value="dsh">{t("channels.runtimeDsh", "插件会话")}</option>
-        </select>
-      </label>
       <div className="dialog-section-title">{t("channels.modelSection", "协作模型")}</div>
       <div className="mcp-server-row">
         <span className="mcp-server-name">
