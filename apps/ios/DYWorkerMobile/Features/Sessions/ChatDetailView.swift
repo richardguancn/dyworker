@@ -1,15 +1,14 @@
 import PhotosUI
 import SwiftUI
+import UIKit
 
 struct ChatDetailView: View {
     @Environment(AppStore.self) private var store
     let sessionId: String
 
-    @State private var inputText = ""
-    @State private var selectedPhotoItem: PhotosPickerItem?
-    @State private var pendingImageData: Data?
     @State private var isLoading = false
     @State private var didInitialScroll = false
+    @State private var inspectedProcessMessage: ChatMessageItem?
 
     private var detail: SessionDetail? {
         store.sessionDetails[sessionId]
@@ -37,8 +36,13 @@ struct ChatDetailView: View {
 
                             ForEach(detail.messages) { msg in
                                 let isStreaming = detail.running && msg.id == detail.messages.last?.id && msg.role == "assistant"
-                                MessageRowView(message: msg, isStreaming: isStreaming)
-                                    .id(msg.id)
+                                MessageRowView(
+                                    message: msg,
+                                    isStreaming: isStreaming,
+                                    onInspectProcess: { inspectedProcessMessage = $0 }
+                                )
+                                .equatable()
+                                .id(msg.id)
                             }
 
                             ForEach(detail.pendingApprovals) { action in
@@ -93,9 +97,8 @@ struct ChatDetailView: View {
                     }
                 }
                 .onChange(of: detail?.messages.last?.text) { _, _ in
-                    withAnimation(.easeOut(duration: 0.15)) {
-                        proxy.scrollTo("bottom-anchor", anchor: .bottom)
-                    }
+                    guard detail?.running == true else { return }
+                    proxy.scrollTo("bottom-anchor", anchor: .bottom)
                 }
                 .onAppear {
                     if let d = detail, !d.messages.isEmpty {
@@ -108,7 +111,19 @@ struct ChatDetailView: View {
             }
 
             Divider()
-            composerBar
+            ComposerBarView(
+                isRunning: detail?.running == true,
+                onSend: { prompt, attachments in
+                    Task {
+                        await store.sendPrompt(sessionId: sessionId, prompt: prompt, attachments: attachments)
+                    }
+                },
+                onCancel: {
+                    Task {
+                        await store.cancelAgent(sessionId: sessionId)
+                    }
+                }
+            )
         }
         .toolbar(.hidden, for: .tabBar)
         .navigationTitle(detail?.title ?? "任务详情")
@@ -139,16 +154,15 @@ struct ChatDetailView: View {
                 .accessibilityLabel("连接状态")
             }
         }
+        .sheet(item: $inspectedProcessMessage) { msg in
+            ProcessStepsSheet(message: msg)
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+        }
         .task(id: sessionId) {
             isLoading = true
             _ = await store.fetchSessionDetail(sessionId)
             isLoading = false
-        }
-        .onChange(of: selectedPhotoItem) { _, newItem in
-            guard let newItem else { return }
-            Task {
-                pendingImageData = try? await newItem.loadTransferable(type: Data.self)
-            }
         }
     }
 
@@ -160,8 +174,24 @@ struct ChatDetailView: View {
         case .disconnected, .error: return .red
         }
     }
+}
 
-    private var composerBar: some View {
+/// 独立输入栏组件：隔离 inputText / selectedPhotoItem / pendingImageData 状态，
+/// 避免打字和选图触发上方 ScrollView / LazyVStack 重绘。
+private struct ComposerBarView: View {
+    let isRunning: Bool
+    let onSend: (String, [UploadAttachment]) -> Void
+    let onCancel: () -> Void
+
+    @State private var inputText = ""
+    @State private var selectedPhotoItem: PhotosPickerItem?
+    @State private var pendingImageData: Data?
+
+    private var canSend: Bool {
+        !inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || pendingImageData != nil
+    }
+
+    var body: some View {
         VStack(spacing: 8) {
             if let data = pendingImageData, let uiImage = UIImage(data: data) {
                 HStack {
@@ -200,18 +230,14 @@ struct ChatDetailView: View {
                     .padding(.vertical, 9)
                     .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
 
-                if detail?.running == true {
-                    Button {
-                        Task { await store.cancelAgent(sessionId: sessionId) }
-                    } label: {
+                if isRunning {
+                    Button(action: onCancel) {
                         Image(systemName: "stop.circle.fill")
                             .font(.system(size: 32))
                             .foregroundStyle(.red)
                     }
                 } else {
-                    Button {
-                        send()
-                    } label: {
+                    Button(action: send) {
                         Image(systemName: "arrow.up.circle.fill")
                             .font(.system(size: 32))
                             .foregroundStyle(canSend ? Color.accentColor : Color(.systemGray4))
@@ -223,10 +249,12 @@ struct ChatDetailView: View {
             .padding(.vertical, 10)
         }
         .background(.bar)
-    }
-
-    private var canSend: Bool {
-        !inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || pendingImageData != nil
+        .onChange(of: selectedPhotoItem) { _, newItem in
+            guard let newItem else { return }
+            Task {
+                pendingImageData = try? await newItem.loadTransferable(type: Data.self)
+            }
+        }
     }
 
     private func send() {
@@ -242,32 +270,205 @@ struct ChatDetailView: View {
         inputText = ""
         pendingImageData = nil
         selectedPhotoItem = nil
-        Task {
-            await store.sendPrompt(sessionId: sessionId, prompt: prompt, attachments: attachments)
+        onSend(prompt, attachments)
+    }
+}
+
+/// 静态复用日期格式化器，消除重复创建 ICU 对象造成的开销。
+@MainActor
+private enum MessageTimeFormatter {
+    private static let isoFractional: ISO8601DateFormatter = {
+        let fmt = ISO8601DateFormatter()
+        fmt.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return fmt
+    }()
+
+    private static let isoStandard: ISO8601DateFormatter = {
+        let fmt = ISO8601DateFormatter()
+        fmt.formatOptions = [.withInternetDateTime]
+        return fmt
+    }()
+
+    private static let todayFormatter: DateFormatter = {
+        let fmt = DateFormatter()
+        fmt.dateFormat = "HH:mm"
+        return fmt
+    }()
+
+    private static let otherDayFormatter: DateFormatter = {
+        let fmt = DateFormatter()
+        fmt.dateFormat = "MM/dd HH:mm"
+        return fmt
+    }()
+
+    static func format(_ isoString: String) -> String {
+        guard let date = isoFractional.date(from: isoString) ?? isoStandard.date(from: isoString) else {
+            return ""
+        }
+        return Calendar.current.isDateInToday(date)
+            ? todayFormatter.string(from: date)
+            : otherDayFormatter.string(from: date)
+    }
+}
+
+private struct ProcessTriggerPill: View {
+    let activityCount: Int
+    let onTap: () -> Void
+
+    var body: some View {
+        Button(action: onTap) {
+            HStack(spacing: 6) {
+                Image(systemName: "list.bullet.indent")
+                    .font(.caption)
+                Text(activityCount > 0 ? "处理过程 · \(activityCount) 步" : "思考过程")
+                    .font(.subheadline.weight(.medium))
+                Image(systemName: "chevron.right")
+                    .font(.caption2.weight(.semibold))
+            }
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 11)
+            .padding(.vertical, 6)
+            .background(Color(.secondarySystemBackground), in: Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+/// 原生虚拟化处理过程弹窗：基于 List (UICollectionView 复用)，40+ 步也可保持 120fps 流畅滚动。
+private struct ProcessStepsSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let message: ChatMessageItem
+    @State private var expandReasoning = false
+
+    private static let reasoningPreviewLimit = 300
+
+    private var reasoningText: String {
+        (message.reasoning ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var isReasoningLong: Bool {
+        reasoningText.count > Self.reasoningPreviewLimit
+    }
+
+    private var visibleReasoning: String {
+        if expandReasoning || !isReasoningLong {
+            return reasoningText
+        }
+        return String(reasoningText.prefix(Self.reasoningPreviewLimit)) + "…"
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if !reasoningText.isEmpty {
+                    Section("思考过程") {
+                        Text(visibleReasoning)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .lineSpacing(3)
+                            .textSelection(.enabled)
+                        if isReasoningLong {
+                            Button(expandReasoning ? "收起思考过程" : "展开全部（共 \(reasoningText.count) 字）") {
+                                expandReasoning.toggle()
+                            }
+                            .font(.caption.weight(.medium))
+                        }
+                    }
+                }
+
+                if !message.activities.isEmpty {
+                    Section {
+                        ForEach(Array(message.activities.enumerated()), id: \.element.id) { index, act in
+                            HStack(alignment: .top, spacing: 10) {
+                                Image(systemName: statusIcon(for: act.status))
+                                    .font(.subheadline)
+                                    .foregroundStyle(statusColor(for: act.status))
+                                    .padding(.top, 2)
+                                VStack(alignment: .leading, spacing: 3) {
+                                    HStack(spacing: 6) {
+                                        Text("\(index + 1).")
+                                            .font(.caption.monospacedDigit())
+                                            .foregroundStyle(.tertiary)
+                                        Text(act.title)
+                                            .font(.subheadline.weight(.medium))
+                                            .foregroundStyle(.primary)
+                                    }
+                                    if let detail = act.detail, !detail.isEmpty {
+                                        Text(detail)
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                            .textSelection(.enabled)
+                                    }
+                                }
+                            }
+                            .padding(.vertical, 2)
+                            .contextMenu {
+                                Button {
+                                    let text = [act.title, act.detail].compactMap { $0 }.joined(separator: "\n")
+                                    UIPasteboard.general.string = text
+                                } label: {
+                                    Label("复制此步骤", systemImage: "doc.on.doc")
+                                }
+                            }
+                        }
+                    } header: {
+                        Text("执行步骤（\(message.activities.count)）")
+                    } footer: {
+                        if let total = message.totalActivities, total > message.activities.count {
+                            Text("仅展示最近 \(message.activities.count) / \(total) 步")
+                        }
+                    }
+                }
+            }
+            .listStyle(.insetGrouped)
+            .navigationTitle(message.effectiveActivityCount > 0 ? "处理过程 · \(message.effectiveActivityCount) 步" : "思考过程")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { dismiss() }
+                }
+            }
+        }
+    }
+
+    private func statusIcon(for status: String) -> String {
+        switch status {
+        case "error": return "xmark.circle.fill"
+        case "running": return "circle.dotted"
+        default: return "checkmark.circle.fill"
+        }
+    }
+
+    private func statusColor(for status: String) -> Color {
+        switch status {
+        case "error": return .red
+        case "running": return .blue
+        default: return .green
         }
     }
 }
 
-private func formatMessageTime(_ isoString: String) -> String {
-    let iso = ISO8601DateFormatter()
-    iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-    var date = iso.date(from: isoString)
-    if date == nil {
-        iso.formatOptions = [.withInternetDateTime]
-        date = iso.date(from: isoString)
-    }
-    guard let date else { return "" }
-    let fmt = DateFormatter()
-    fmt.dateFormat = Calendar.current.isDateInToday(date) ? "HH:mm" : "MM/dd HH:mm"
-    return fmt.string(from: date)
-}
-
-private struct MessageRowView: View {
+private struct MessageRowView: View, Equatable {
     let message: ChatMessageItem
     var isStreaming: Bool = false
-    @State private var showSteps = false
+    let onInspectProcess: (ChatMessageItem) -> Void
+
+    static func == (lhs: MessageRowView, rhs: MessageRowView) -> Bool {
+        lhs.message == rhs.message && lhs.isStreaming == rhs.isStreaming
+    }
 
     private var isUser: Bool { message.role == "user" }
+
+    private var streamingHintText: String {
+        if let reasoning = message.reasoning, !reasoning.isEmpty {
+            return "正在深度思考…"
+        }
+        if let latest = message.activities.last {
+            if latest.kind == "thinking" { return "正在深度思考…" }
+            if !latest.title.isEmpty { return "正在处理：\(latest.title)" }
+        }
+        return "思考中…"
+    }
 
     var body: some View {
         if isUser {
@@ -301,7 +502,7 @@ private struct MessageRowView: View {
                         Color(red: 0.16, green: 0.45, blue: 0.25),
                         in: RoundedRectangle(cornerRadius: 18, style: .continuous)
                     )
-                let t = formatMessageTime(message.createdAt)
+                let t = MessageTimeFormatter.format(message.createdAt)
                 if !t.isEmpty {
                     Text(t)
                         .font(.caption2.monospacedDigit())
@@ -314,15 +515,20 @@ private struct MessageRowView: View {
     private var assistantView: some View {
         VStack(alignment: .leading, spacing: 10) {
             if message.effectiveActivityCount > 0 || (message.reasoning?.isEmpty == false) {
-                processDisclosure
+                ProcessTriggerPill(activityCount: message.effectiveActivityCount) {
+                    onInspectProcess(message)
+                }
             }
 
             if !message.text.isEmpty {
-                MarkdownBlockView(content: message.text)
+                MarkdownBlockView(content: message.text, cacheEnabled: !isStreaming)
+                    .equatable()
                     .frame(maxWidth: .infinity, alignment: .leading)
             } else if isStreaming {
-                if let latest = message.activities.last?.title, !latest.isEmpty {
-                    Text("正在处理：\(latest)")
+                HStack(spacing: 8) {
+                    ProgressView()
+                        .scaleEffect(0.8)
+                    Text(streamingHintText)
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                 }
@@ -361,7 +567,7 @@ private struct MessageRowView: View {
                 }
             }
 
-            let t = formatMessageTime(message.createdAt)
+            let t = MessageTimeFormatter.format(message.createdAt)
             if !t.isEmpty {
                 HStack(spacing: 8) {
                     Text(t)
@@ -375,98 +581,64 @@ private struct MessageRowView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
+}
 
-    private var processDisclosure: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Button {
-                withAnimation(.easeInOut(duration: 0.18)) {
-                    showSteps.toggle()
-                }
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "list.bullet.indent")
-                        .font(.caption)
-                    let count = message.effectiveActivityCount
-                    Text(count > 0 ? "处理过程 · \(count) 步" : "思考过程")
-                        .font(.subheadline.weight(.medium))
-                    Image(systemName: showSteps ? "chevron.down" : "chevron.right")
-                        .font(.caption2.weight(.semibold))
-                }
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .background(Color(.secondarySystemBackground), in: Capsule())
-            }
-            .buttonStyle(.plain)
+private enum RenderedMarkdownBlock: Identifiable {
+    case code(id: Int, language: String, text: String)
+    case heading(id: Int, level: Int, attributed: AttributedString)
+    case quote(id: Int, attributed: AttributedString)
+    case listItem(id: Int, marker: String, attributed: AttributedString)
+    case paragraph(id: Int, attributed: AttributedString)
 
-            if showSteps {
-                VStack(alignment: .leading, spacing: 8) {
-                    if let reasoning = message.reasoning, !reasoning.isEmpty {
-                        Text(reasoning)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .padding(10)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(Color(.tertiarySystemBackground), in: RoundedRectangle(cornerRadius: 10))
-                    }
-                    if let total = message.totalActivities, total > message.activities.count {
-                        Text("展示最近 \(message.activities.count) / \(total) 步")
-                            .font(.caption2)
-                            .foregroundStyle(.tertiary)
-                    }
-                    ForEach(message.activities) { act in
-                        HStack(alignment: .top, spacing: 8) {
-                            Image(systemName: act.status == "error" ? "xmark.circle.fill" : (act.status == "running" ? "circle.dotted" : "checkmark.circle.fill"))
-                                .font(.caption)
-                                .foregroundStyle(act.status == "error" ? .red : (act.status == "running" ? .blue : .green))
-                                .padding(.top, 2)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(act.title)
-                                    .font(.caption.weight(.medium))
-                                    .foregroundStyle(.primary)
-                                if let detail = act.detail, !detail.isEmpty {
-                                    Text(detail)
-                                        .font(.caption2)
-                                        .foregroundStyle(.secondary)
-                                        .lineLimit(3)
-                                }
-                            }
-                            Spacer(minLength: 0)
-                        }
-                    }
-                }
-                .padding(12)
-                .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            }
+    var id: Int {
+        switch self {
+        case .code(let id, _, _),
+             .heading(let id, _, _),
+             .quote(let id, _),
+             .listItem(let id, _, _),
+             .paragraph(let id, _):
+            return id
         }
     }
 }
 
-/// 轻量分块 Markdown 渲染器：支持围栏代码块、标题、引用、无序/有序列表、粗体与行内代码。
-private struct MarkdownBlockView: View {
-    let content: String
+private final class CachedMarkdownBlocks {
+    let blocks: [RenderedMarkdownBlock]
+    init(_ blocks: [RenderedMarkdownBlock]) {
+        self.blocks = blocks
+    }
+}
 
-    private enum Block: Identifiable {
-        case code(id: Int, language: String, text: String)
-        case heading(id: Int, level: Int, text: String)
-        case quote(id: Int, text: String)
-        case listItem(id: Int, marker: String, text: String)
-        case paragraph(id: Int, text: String)
+/// 缓存已完成消息的 Markdown 解析与 AttributedString 结果，避免滚动/交互时重复跑正则与解析。
+@MainActor
+private enum ParsedMarkdownCache {
+    private static let orderedListRegex = try! NSRegularExpression(pattern: #"^\d+\.\s+"#)
+    private static let cache: NSCache<NSString, CachedMarkdownBlocks> = {
+        let c = NSCache<NSString, CachedMarkdownBlocks>()
+        c.countLimit = 200
+        return c
+    }()
 
-        var id: Int {
-            switch self {
-            case .code(let id, _, _),
-                 .heading(let id, _, _),
-                 .quote(let id, _),
-                 .listItem(let id, _, _),
-                 .paragraph(let id, _):
-                return id
-            }
+    static func blocks(for raw: String, cacheEnabled: Bool) -> [RenderedMarkdownBlock] {
+        if cacheEnabled, let hit = cache.object(forKey: raw as NSString) {
+            return hit.blocks
         }
+        let parsed = parseBlocks(raw)
+        if cacheEnabled {
+            cache.setObject(CachedMarkdownBlocks(parsed), forKey: raw as NSString)
+        }
+        return parsed
     }
 
-    private func parseBlocks(_ raw: String) -> [Block] {
-        var blocks: [Block] = []
+    private static func makeAttributed(_ text: String) -> AttributedString {
+        if let attr = try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)) {
+            return attr
+        }
+        return AttributedString(text)
+    }
+
+    private static func parseBlocks(_ raw: String) -> [RenderedMarkdownBlock] {
+        var blocks: [RenderedMarkdownBlock] = []
         var id = 0
         let lines = raw.components(separatedBy: "\n")
         var i = 0
@@ -476,10 +648,10 @@ private struct MarkdownBlockView: View {
             guard !paraBuf.isEmpty else { return }
             let joined = paraBuf.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
             if !joined.isEmpty {
-                blocks.append(.paragraph(id: id, text: joined))
+                blocks.append(.paragraph(id: id, attributed: makeAttributed(joined)))
                 id += 1
             }
-            paraBuf.removeAll()
+            paraBuf.removeAll(keepingCapacity: true)
         }
 
         while i < lines.count {
@@ -509,29 +681,30 @@ private struct MarkdownBlockView: View {
 
             if trimmed.hasPrefix("### ") {
                 flushPara()
-                blocks.append(.heading(id: id, level: 3, text: String(trimmed.dropFirst(4))))
+                blocks.append(.heading(id: id, level: 3, attributed: makeAttributed(String(trimmed.dropFirst(4)))))
                 id += 1
             } else if trimmed.hasPrefix("## ") {
                 flushPara()
-                blocks.append(.heading(id: id, level: 2, text: String(trimmed.dropFirst(3))))
+                blocks.append(.heading(id: id, level: 2, attributed: makeAttributed(String(trimmed.dropFirst(3)))))
                 id += 1
             } else if trimmed.hasPrefix("# ") {
                 flushPara()
-                blocks.append(.heading(id: id, level: 1, text: String(trimmed.dropFirst(2))))
+                blocks.append(.heading(id: id, level: 1, attributed: makeAttributed(String(trimmed.dropFirst(2)))))
                 id += 1
             } else if trimmed.hasPrefix("> ") {
                 flushPara()
-                blocks.append(.quote(id: id, text: String(trimmed.dropFirst(2))))
+                blocks.append(.quote(id: id, attributed: makeAttributed(String(trimmed.dropFirst(2)))))
                 id += 1
             } else if trimmed.hasPrefix("- ") || trimmed.hasPrefix("* ") {
                 flushPara()
-                blocks.append(.listItem(id: id, marker: "•", text: String(trimmed.dropFirst(2))))
+                blocks.append(.listItem(id: id, marker: "•", attributed: makeAttributed(String(trimmed.dropFirst(2)))))
                 id += 1
-            } else if let dotRange = trimmed.range(of: #"^\d+\.\s+"#, options: .regularExpression) {
+            } else if let match = orderedListRegex.firstMatch(in: trimmed, range: NSRange(trimmed.startIndex..., in: trimmed)),
+                      let range = Range(match.range, in: trimmed) {
                 flushPara()
-                let marker = String(trimmed[dotRange]).trimmingCharacters(in: .whitespaces)
-                let body = String(trimmed[dotRange.upperBound...])
-                blocks.append(.listItem(id: id, marker: marker, text: body))
+                let marker = String(trimmed[range]).trimmingCharacters(in: .whitespaces)
+                let body = String(trimmed[range.upperBound...])
+                blocks.append(.listItem(id: id, marker: marker, attributed: makeAttributed(body)))
                 id += 1
             } else {
                 paraBuf.append(line)
@@ -541,10 +714,20 @@ private struct MarkdownBlockView: View {
         flushPara()
         return blocks
     }
+}
+
+private struct MarkdownBlockView: View, Equatable {
+    let content: String
+    var cacheEnabled: Bool = true
+
+    static func == (lhs: MarkdownBlockView, rhs: MarkdownBlockView) -> Bool {
+        lhs.content == rhs.content && lhs.cacheEnabled == rhs.cacheEnabled
+    }
 
     var body: some View {
+        let blocks = ParsedMarkdownCache.blocks(for: content, cacheEnabled: cacheEnabled)
         VStack(alignment: .leading, spacing: 8) {
-            ForEach(parseBlocks(content)) { block in
+            ForEach(blocks) { block in
                 switch block {
                 case .code(_, let lang, let code):
                     VStack(alignment: .leading, spacing: 0) {
@@ -566,52 +749,45 @@ private struct MarkdownBlockView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
 
-                case .heading(_, let level, let text):
-                    inlineMarkdown(text)
+                case .heading(_, let level, let attr):
+                    Text(attr)
+                        .lineSpacing(4)
                         .font(level == 1 ? .title3.bold() : (level == 2 ? .headline : .subheadline.bold()))
                         .foregroundStyle(.primary)
                         .padding(.top, 4)
 
-                case .quote(_, let text):
+                case .quote(_, let attr):
                     HStack(alignment: .top, spacing: 10) {
                         RoundedRectangle(cornerRadius: 2)
                             .fill(Color.secondary.opacity(0.45))
                             .frame(width: 3)
-                        inlineMarkdown(text)
+                        Text(attr)
+                            .lineSpacing(4)
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                     }
                     .padding(.vertical, 2)
 
-                case .listItem(_, let marker, let text):
+                case .listItem(_, let marker, let attr):
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Text(marker)
                             .font(.subheadline.monospacedDigit())
                             .foregroundStyle(.secondary)
-                        inlineMarkdown(text)
+                        Text(attr)
+                            .lineSpacing(4)
                             .font(.body)
                             .foregroundStyle(.primary)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
 
-                case .paragraph(_, let text):
-                    inlineMarkdown(text)
+                case .paragraph(_, let attr):
+                    Text(attr)
+                        .lineSpacing(4)
                         .font(.body)
                         .foregroundStyle(.primary)
                         .textSelection(.enabled)
                 }
             }
-        }
-    }
-
-    @ViewBuilder
-    private func inlineMarkdown(_ text: String) -> some View {
-        if let attr = try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)) {
-            Text(attr)
-                .lineSpacing(4)
-        } else {
-            Text(text)
-                .lineSpacing(4)
         }
     }
 }
