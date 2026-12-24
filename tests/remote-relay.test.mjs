@@ -170,6 +170,188 @@ test("Relay enforces pair brute-force lockout, access token, per-IP limits, and 
   }
 });
 
+test("IAM RS256 JWT mode: Bearer header only, JWKS rotation, auth.refresh, account auto-discovery and cross-account isolation", async () => {
+  const crypto = await import("node:crypto");
+  const http = await import("node:http");
+
+  const b64u = (buf) => Buffer.from(buf).toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  const makeRsaKey = (kid) => {
+    const { publicKey, privateKey } = crypto.generateKeyPairSync("rsa", { modulusLength: 2048 });
+    const jwk = { ...publicKey.export({ format: "jwk" }), kid, alg: "RS256", use: "sig" };
+    return { kid, jwk, privateKey };
+  };
+
+  let activeKey = makeRsaKey("kid-1");
+  let publishedKeys = [activeKey.jwk];
+  const jwksServer = http.createServer((req, res) => {
+    if (req.url === "/oauth2/jwks") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ keys: publishedKeys }));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  await new Promise((r) => jwksServer.listen(0, "127.0.0.1", r));
+  const jwksPort = jwksServer.address().port;
+  const issuer = `http://127.0.0.1:${jwksPort}`;
+  const jwksUrl = `${issuer}/oauth2/jwks`;
+
+  const signJwt = (key, claims) => {
+    const header = b64u(JSON.stringify({ alg: "RS256", typ: "JWT", kid: key.kid }));
+    const payload = b64u(JSON.stringify({ iss: issuer, token_use: "access", iat: Math.floor(Date.now() / 1000), exp: Math.floor(Date.now() / 1000) + 300, ...claims }));
+    const input = `${header}.${payload}`;
+    const sig = crypto.sign("RSA-SHA256", Buffer.from(input), key.privateKey);
+    return `${input}.${b64u(sig)}`;
+  };
+
+  const relay = createRelayServer({
+    host: "127.0.0.1",
+    port: 0,
+    jwksUrl,
+    jwtIssuer: issuer,
+    jwtAllowedAuds: ["dyw-desktop"],
+    logger: { info() {} },
+  });
+  const info = await relay.listen();
+
+  const waitMsg = async (arr, pred, timeoutMs = 3000) => {
+    const start = Date.now();
+    while (Date.now() - start < timeoutMs) {
+      const idx = arr.findIndex(pred);
+      if (idx >= 0) return arr.splice(idx, 1)[0];
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    throw new Error("timeout waiting for IAM relay message");
+  };
+
+  const openRejects = async (url, headers) =>
+    new Promise((resolve) => {
+      const ws = headers ? new WebSocket(url, { headers }) : new WebSocket(url);
+      ws.addEventListener("error", () => resolve(true));
+      ws.addEventListener("open", () => { ws.close(); resolve(false); });
+    });
+
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "dyworker-iam-relay-"));
+  let hostManager;
+  let phoneA;
+  let phoneB;
+
+  try {
+    const tokenA = signJwt(activeKey, { sub: "user-a", aud: "dyw-desktop" });
+    const tokenB = signJwt(activeKey, { sub: "user-b", aud: "dyw-desktop" });
+    const wrongAudToken = signJwt(activeKey, { sub: "user-a", aud: "other-app" });
+
+    // 1. 无凭证 / ?token= 放在 URL / 错误 aud 都必须被 401 拒绝
+    assert.equal(await openRejects(info.wsUrl), true);
+    assert.equal(await openRejects(`${info.wsUrl}?token=${tokenA}`), true);
+    assert.equal(await openRejects(info.wsUrl, { Authorization: `Bearer ${wrongAudToken}` }), true);
+
+    // 2. 模拟桌面主机用 user-a 的 Bearer JWT 连接中继
+    const iamAuthHost = {
+      ensureLoaded: async () => {},
+      getAccessToken: async () => tokenA,
+      getPublicStatus: () => ({ loggedIn: true, issuer, clientId: "dyw-desktop", userSub: "user-a", userName: "张三", expiresAt: Math.floor(Date.now() / 1000) + 300 }),
+      getRecordExp: () => Math.floor(Date.now() / 1000) + 300,
+    };
+    hostManager = createRemoteRelayManager({
+      stateFile: path.join(tmpDir, "remote-relay.json"),
+      appVersion: "0.5.0",
+      platform: "darwin",
+      iamAuth: iamAuthHost,
+      readSettings: async () => ({
+        remoteRelay: { enabled: true, relayUrl: info.wsUrl, hostName: "张三的 Mac", iamIssuer: issuer, iamClientId: "dyw-desktop" },
+      }),
+      getHostInfo: async () => ({ hostId: "h-a", hostName: "张三的 Mac", platform: "darwin", appVersion: "0.5.0", model: "deepseek-flash", approvalMode: "reviewer", workspaces: [] }),
+      listSessions: async () => [],
+      getSession: async () => null,
+      createSession: async () => ({}),
+      sendAgentPrompt: async () => ({ ok: true }),
+      cancelAgent: async () => ({ ok: true }),
+      resolveApproval: async () => ({ ok: true }),
+      resolveQuestion: async () => ({ ok: true }),
+      listInbox: async () => [],
+      resolveInbox: async () => ({ ok: true }),
+      listWorkspaceFiles: async () => [],
+      readWorkspaceFile: async () => ({ path: "", name: "", size: 0 }),
+    });
+    await hostManager.start();
+    for (let i = 0; i < 40 && !hostManager.getState().connected; i++) {
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    assert.equal(hostManager.getState().connected, true);
+    const hostId = hostManager.getState().hostId;
+
+    // 3. 模拟 user-a 的手机连接，自动发现名下主机并免扫码建立 E2EE 通道
+    phoneA = new WebSocket(info.wsUrl, { headers: { Authorization: `Bearer ${tokenA}` } });
+    const msgsA = [];
+    await new Promise((r) => phoneA.addEventListener("open", r));
+    phoneA.addEventListener("message", (ev) => msgsA.push(JSON.parse(String(ev.data))));
+    phoneA.send(JSON.stringify({ type: "account.listHosts" }));
+    const listA = await waitMsg(msgsA, (m) => m.type === "account.hosts");
+    assert.equal(listA.hosts.length, 1);
+    assert.equal(listA.hosts[0].hostId, hostId);
+
+    const phoneKeys = generateX25519KeyPair();
+    phoneA.send(JSON.stringify({
+      type: "account.connect",
+      hostId,
+      deviceId: "ios-a-1",
+      deviceName: "张三的 iPhone",
+      devicePublicKey: phoneKeys.publicKeyBase64,
+    }));
+    const connectedA = await waitMsg(msgsA, (m) => m.type === "account.connected");
+    assert.equal(connectedA.hostId, hostId);
+    const sharedKey = deriveSharedKey(phoneKeys.privateKeyPem, connectedA.hostPublicKey);
+    phoneA.send(JSON.stringify({
+      type: "envelope",
+      id: "iam-rpc-1",
+      hostId,
+      deviceId: "ios-a-1",
+      payload: encryptJson(sharedKey, { kind: "req", id: "iam-rpc-1", method: "host.info", params: {} }),
+    }));
+    const rpcEnv = await waitMsg(msgsA, (m) => m.type === "envelope" && m.id === "iam-rpc-1");
+    const rpcRes = decryptJson(sharedKey, rpcEnv.payload);
+    assert.equal(rpcRes.ok, true);
+    assert.equal(rpcRes.result.hostName, "张三的 Mac");
+
+    // 4. 密钥轮换（新 kid-2，按 safety 惯例旧 kid-1 在过渡窗口内仍保留在 JWKS）后，auth.refresh 自动拉新 JWKS 验签成功
+    const prevKey = activeKey;
+    activeKey = makeRsaKey("kid-2");
+    publishedKeys = [prevKey.jwk, activeKey.jwk];
+    const refreshedTokenA = signJwt(activeKey, { sub: "user-a", aud: "dyw-desktop" });
+    phoneA.send(JSON.stringify({ type: "auth.refresh", accessToken: refreshedTokenA }));
+    const refreshedMsg = await waitMsg(msgsA, (m) => m.type === "auth.refreshed");
+    assert.ok(refreshedMsg.exp > 0);
+
+    // 5. 跨账号隔离：user-b 看不到 user-a 的主机，强行连接返回 FORBIDDEN
+    phoneB = new WebSocket(info.wsUrl, { headers: { Authorization: `Bearer ${tokenB}` } });
+    const msgsB = [];
+    await new Promise((r) => phoneB.addEventListener("open", r));
+    phoneB.addEventListener("message", (ev) => msgsB.push(JSON.parse(String(ev.data))));
+    phoneB.send(JSON.stringify({ type: "account.listHosts" }));
+    const listB = await waitMsg(msgsB, (m) => m.type === "account.hosts");
+    assert.equal(listB.hosts.length, 0);
+    phoneB.send(JSON.stringify({
+      type: "account.connect",
+      hostId,
+      deviceId: "ios-b-1",
+      deviceName: "陌生人手机",
+      devicePublicKey: phoneKeys.publicKeyBase64,
+    }));
+    const forbidden = await waitMsg(msgsB, (m) => m.type === "account.error");
+    assert.equal(forbidden.code, "FORBIDDEN");
+  } finally {
+    phoneA?.close();
+    phoneB?.close();
+    await hostManager?.stop();
+    await relay.close();
+    jwksServer.closeAllConnections?.();
+    await new Promise((r) => jwksServer.close(r));
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
 test("E2EE X25519 + HKDF-SHA256 + AES-256-GCM round-trip", () => {
   const host = generateX25519KeyPair();
   const phone = generateX25519KeyPair();
@@ -501,5 +683,106 @@ test("Desktop remote relay adapter extracts content, awaits activeSessionId, fil
   assert.ok(errEvent);
   assert.equal(errEvent.event.result.reason, "模型配额不足");
 
+  // 验证 sessions.get 透出当前 activeRunId
+  const liveDetail = await handlers.getSession("s-live");
+  assert.equal(liveDetail.activeRunId, "r-live");
+
+  // 验证 sessionsIpcPlugin 在 PC 端保存编辑后的会话时会防抖通知 remoteRelay
+  const { sessionsIpcPlugin } = await import("../electron/host/plugins/sessions-ipc.mts");
+  const handlersMap = new Map();
+  const notifiedIds = [];
+  const fakeCtx = {
+    sessions: { applyDelta: async () => {}, requestSave: () => {} },
+    get: (name) => (name === "remoteRelay" ? { notifySessionsUpdated: (id) => notifiedIds.push(id ?? "*") } : null),
+  };
+  sessionsIpcPlugin({
+    trustedHandle: (ch, fn) => handlersMap.set(ch, fn),
+    syncChannelSessionWorkspaces: async () => {},
+    channelMetaOf: () => [],
+    backgroundBrowserHandoffs: null,
+  }).apply(fakeCtx);
+  await handlersMap.get("sessions:save")(null, { changed: [{ id: "s-edited" }], removed: [], order: ["s-edited"], activeId: "s-edited" });
+  await new Promise((r) => setTimeout(r, 320));
+  assert.deepEqual(notifiedIds, ["s-edited"]);
+
   await fs.rm(tmpDir, { recursive: true, force: true });
+});
+
+test("resolveQuestion and live:question inbox emit question-withdrawn to desktop and mobile", async () => {
+  const windowEvents = [];
+  const emittedEvents = [];
+  const answers = [];
+  const activeAgents = new Map([
+    [
+      "s-q",
+      {
+        runId: "r-q",
+        pending: new Map([
+          ["q:req-1", (res) => answers.push({ id: "req-1", res })],
+          ["q:req-2", (res) => answers.push({ id: "req-2", res })],
+        ]),
+        pendingMeta: new Map([
+          ["q:req-1", { kind: "question", createdAt: "2026-12-24T03:00:00.000Z", payload: { id: "req-1", question: "选项 A 还是 B？" } }],
+          ["q:req-2", { kind: "question", createdAt: "2026-12-24T03:01:00.000Z", payload: { id: "req-2", question: "从待处理回答" } }],
+        ]),
+      },
+    ],
+  ]);
+
+  const handlers = createDesktopRemoteRelayHandlers({
+    ctx: {
+      sessions: { getActiveId: async () => "s-q", upsert: async () => {} },
+      inbox: { list: async () => [], resolve: async () => null },
+      scheduler: { cancelForSession: async () => {} },
+      remoteRelay: {
+        getState: () => ({ hostId: "h-1" }),
+        notifySessionsUpdated() {},
+        emitAgentEvent(sessionId, runId, event) { emittedEvents.push({ sessionId, runId, event }); },
+        notifyInboxUpdated() {},
+      },
+    },
+    userDataDir: os.tmpdir(),
+    appVersion: "0.5.0",
+    readSettings: async () => ({}),
+    readAllSessions: async () => [{ id: "s-q", title: "提问测试", messages: [] }],
+    readPinnedWorkspaces: async () => [],
+    activeAgents,
+    isSessionBusy: () => false,
+    executeAgentRun: async () => ({ ok: true }),
+    getMainWindow: () => ({
+      isDestroyed: () => false,
+      webContents: { send: (channel, payload) => windowEvents.push({ channel, payload }) },
+    }),
+    broadcastSessionsUpdated: () => {},
+    broadcastInboxChanged: () => {},
+  });
+
+  // 1. 直接调用 resolveQuestion
+  const r1 = await handlers.resolveQuestion({ sessionId: "s-q", requestId: "req-1", answer: "方案 A" });
+  assert.equal(r1.ok, true);
+  assert.deepEqual(answers[0], { id: "req-1", res: { ok: true, answer: "方案 A" } });
+  assert.deepEqual(windowEvents[0], {
+    channel: "agent:event",
+    payload: { sessionId: "s-q", runId: "r-q", event: { type: "question-withdrawn", requestId: "req-1" } },
+  });
+  assert.deepEqual(emittedEvents[0], {
+    sessionId: "s-q",
+    runId: "r-q",
+    event: { type: "question-withdrawn", requestId: "req-1" },
+  });
+
+  // 2. 通过 Inbox live:question: 路径回答
+  const r2 = await handlers.resolveInbox({ id: "live:question:s-q:req-2", answer: "方案 B" });
+  assert.equal(r2.ok, true);
+  assert.deepEqual(answers[1], { id: "req-2", res: { ok: true, answer: "方案 B" } });
+  assert.equal(windowEvents[1].payload.event.type, "question-withdrawn");
+  assert.equal(windowEvents[1].payload.event.requestId, "req-2");
+  assert.equal(emittedEvents[1].event.type, "question-withdrawn");
+  assert.equal(emittedEvents[1].event.requestId, "req-2");
+
+  // 3. 确认桌面渲染端监听路径均包含 question-withdrawn 分支
+  const sendActionsSrc = await fs.readFile(path.resolve("src/state/sendMessageActions.ts"), "utf8");
+  const streamRuntimeSrc = await fs.readFile(path.resolve("src/state/sessionStreamRuntime.ts"), "utf8");
+  assert.ok(sendActionsSrc.includes('agentEvent.type === "question-withdrawn"'));
+  assert.ok(streamRuntimeSrc.includes("event.type === 'question-withdrawn'"));
 });

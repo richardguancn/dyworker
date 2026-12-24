@@ -5,6 +5,7 @@
 import crypto from "node:crypto";
 import http from "node:http";
 import { acceptWebSocketUpgrade } from "./ws-server.mjs";
+import { createJwksVerifier } from "./jwks-verifier.mjs";
 
 export const DEFAULT_RELAY_PATH = "/api/v1/dyworker/relay";
 export const PAIR_CODE_TTL_MS = 5 * 60 * 1000;
@@ -47,9 +48,15 @@ function extractClientIp(req, trustProxy) {
   return normalizeIp(req.socket?.remoteAddress);
 }
 
-function extractAccessToken(req, reqUrl) {
+function extractBearerHeader(req) {
   const auth = String(req.headers.authorization || "").trim();
   if (/^Bearer\s+/i.test(auth)) return auth.replace(/^Bearer\s+/i, "").trim();
+  return "";
+}
+
+function extractAccessToken(req, reqUrl) {
+  const bearer = extractBearerHeader(req);
+  if (bearer) return bearer;
   return String(reqUrl.searchParams.get("token") || "").trim();
 }
 
@@ -89,6 +96,10 @@ export function createRelayServer({
   pairTtlMs = PAIR_CODE_TTL_MS,
   trustProxy = false,
   accessToken = "",
+  jwksUrl = "",
+  jwtIssuer = "",
+  jwtAllowedAuds = [],
+  jwtAllowedAppIds = [],
   maxTotalConnections = 5000,
   maxConnectionsPerIp = 60,
   maxPairFailuresPerIp = 5,
@@ -96,29 +107,42 @@ export function createRelayServer({
   maxPairCreatesPerMinute = 10,
   maxMessagesPerSecond = 60,
   idleTimeoutMs = 90_000,
+  fetchImpl = globalThis.fetch,
   logger = console,
 } = {}) {
   const wsPath = normalizePath(relayPath);
   const healthPaths = new Set(["/health", `${wsPath}/health`]);
   const acceptedWsPaths = new Set([wsPath, "/"]);
   const normalizedAccessToken = String(accessToken || "").trim();
+  const jwksVerifier = jwksUrl
+    ? createJwksVerifier({
+        jwksUrl,
+        issuer: jwtIssuer,
+        allowedAudiences: jwtAllowedAuds,
+        allowedAppIds: jwtAllowedAppIds,
+        fetchImpl,
+      })
+    : null;
+  const iamAuthEnabled = Boolean(jwksVerifier?.enabled);
   const startedAt = Date.now();
 
   let totalConnections = 0;
   let rejectedConnections = 0;
   let pairRateLimitedCount = 0;
 
-  // hostId -> { hostId, hostSecretHash, name, platform, appVersion, conn, devices: Map<deviceId, tokenHash>, updatedAt }
+  // hostId -> { hostId, hostSecretHash, ownerSub?, hostPublicKey?, name, platform, appVersion, conn, devices: Map<deviceId, tokenHash>, updatedAt }
   const hosts = new Map();
   // hostId -> Map<deviceId, WebSocketConnection>
   const clients = new Map();
+  // sub -> Set<WebSocketConnection>（IAM 同账号自动发现订阅连接）
+  const accountClients = new Map();
   // code -> { code, hostId, hostPublicKey, hostName, platform, expiresAt }
   const pairCodes = new Map();
   // pairId -> { pairId, code, hostId, deviceId, clientConn, expiresAt }
   const pendingPairs = new Map();
-  // conn -> { role: "host" | "client" | "pairing", hostId?, deviceId?, tokenHash? }
+  // conn -> { role: "host" | "client" | "pairing" | "account", hostId?, deviceId?, tokenHash?, authSub? }
   const connMeta = new Map();
-  // conn -> { ip, lastSeenAt, msgWindowStart, msgCount, rateViolations }
+  // conn -> { ip, lastSeenAt, msgWindowStart, msgCount, rateViolations, authSub?, authExp?, authAud? }
   const connState = new Map();
   // ip -> active connection count
   const ipConnections = new Map();
@@ -221,10 +245,45 @@ export function createRelayServer({
       totalConnections,
       activePairCodes: pairCodes.size,
       uptimeSec: Math.floor((Date.now() - startedAt) / 1000),
-      authEnabled: Boolean(normalizedAccessToken),
+      authEnabled: iamAuthEnabled || Boolean(normalizedAccessToken),
+      iamAuthEnabled,
       rejectedConnections,
       pairRateLimitedCount,
     };
+  }
+
+  function listHostsForSub(sub) {
+    if (!sub) return [];
+    const list = [];
+    for (const h of hosts.values()) {
+      if (h.ownerSub !== sub) continue;
+      const online = Boolean(h.conn && !h.conn.closed);
+      if (!online) continue;
+      list.push({
+        hostId: h.hostId,
+        hostName: h.name,
+        platform: h.platform,
+        appVersion: h.appVersion,
+        hostPublicKey: h.hostPublicKey || "",
+        online: true,
+      });
+    }
+    return list;
+  }
+
+  function notifyAccountHosts(sub) {
+    if (!sub) return;
+    const set = accountClients.get(sub);
+    if (!set || set.size === 0) return;
+    const list = listHostsForSub(sub);
+    for (const clientConn of [...set]) {
+      if (clientConn.closed) {
+        set.delete(clientConn);
+        continue;
+      }
+      clientConn.sendJson({ type: "account.hosts", hosts: list });
+    }
+    if (set.size === 0) accountClients.delete(sub);
   }
 
   function getClientMap(hostId) {
@@ -258,6 +317,13 @@ export function createRelayServer({
       const count = ipConnections.get(st.ip) || 0;
       if (count <= 1) ipConnections.delete(st.ip);
       else ipConnections.set(st.ip, count - 1);
+      if (st.authSub) {
+        const set = accountClients.get(st.authSub);
+        if (set) {
+          set.delete(conn);
+          if (set.size === 0) accountClients.delete(st.authSub);
+        }
+      }
     }
 
     const meta = connMeta.get(conn);
@@ -274,6 +340,7 @@ export function createRelayServer({
           if (entry.hostId === meta.hostId) pairCodes.delete(code);
         }
         notifyHostClientsStatus(meta.hostId, false, record.name);
+        if (record.ownerSub) notifyAccountHosts(record.ownerSub);
       }
     } else if (meta.role === "client" && meta.hostId && meta.deviceId) {
       const map = clients.get(meta.hostId);
@@ -310,6 +377,141 @@ export function createRelayServer({
       return;
     }
 
+    if (msg.type === "auth.refresh") {
+      if (!iamAuthEnabled || !jwksVerifier) {
+        conn.sendJson({ type: "auth.refreshed", exp: 0 });
+        return;
+      }
+      const st = connState.get(conn);
+      const nextToken = String(msg.accessToken || "").trim();
+      void jwksVerifier.verify(nextToken).then((claims) => {
+        if (!st || conn.closed) return;
+        if (st.authSub && claims.sub !== st.authSub) {
+          conn.sendJson({ type: "error", code: "AUTH_SUBJECT_MISMATCH", message: "续期账号与原连接不一致" });
+          conn.close(4003, "subject mismatch");
+          return;
+        }
+        st.authSub = claims.sub;
+        st.authExp = claims.exp;
+        st.authAud = claims.aud;
+        conn.sendJson({ type: "auth.refreshed", exp: claims.exp });
+      }).catch((err) => {
+        if (conn.closed) return;
+        conn.sendJson({ type: "error", code: "AUTH_REFRESH_FAILED", message: err instanceof Error ? err.message : "凭证续期失败" });
+      });
+      return;
+    }
+
+    if (msg.type === "account.listHosts") {
+      const st = connState.get(conn);
+      if (!iamAuthEnabled || !st?.authSub) {
+        conn.sendJson({ type: "error", code: "IAM_NOT_ENABLED", message: "当前中继未启用 IAM 账号模式" });
+        return;
+      }
+      let set = accountClients.get(st.authSub);
+      if (!set) {
+        set = new Set();
+        accountClients.set(st.authSub, set);
+      }
+      set.add(conn);
+      if (!connMeta.has(conn)) {
+        connMeta.set(conn, { role: "account", authSub: st.authSub });
+      }
+      conn.sendJson({ type: "account.hosts", hosts: listHostsForSub(st.authSub) });
+      return;
+    }
+
+    if (msg.type === "account.connect") {
+      const st = connState.get(conn);
+      if (!iamAuthEnabled || !st?.authSub) {
+        conn.sendJson({ type: "account.error", code: "IAM_NOT_ENABLED", message: "当前中继未启用 IAM 账号模式" });
+        return;
+      }
+      const targetHostId = String(msg.hostId || "").trim();
+      const deviceId = String(msg.deviceId || "").trim();
+      const deviceName = String(msg.deviceName || "iOS 设备").trim().slice(0, 64);
+      const devicePublicKey = String(msg.devicePublicKey || "").trim();
+      if (!targetHostId || !deviceId || !devicePublicKey) {
+        conn.sendJson({ type: "account.error", code: "INVALID_CONNECT_REQUEST", message: "连接参数不完整" });
+        return;
+      }
+      const hostRecord = hosts.get(targetHostId);
+      if (!hostRecord || !hostRecord.conn || hostRecord.conn.closed) {
+        conn.sendJson({ type: "account.error", code: "HOST_OFFLINE", message: "目标电脑当前不在线" });
+        return;
+      }
+      if (hostRecord.ownerSub !== st.authSub) {
+        conn.sendJson({ type: "account.error", code: "FORBIDDEN", message: "无权访问其他账号的主机" });
+        return;
+      }
+      const reqId = crypto.randomUUID();
+      pendingPairs.set(reqId, {
+        pairId: reqId,
+        mode: "account",
+        hostId: targetHostId,
+        deviceId,
+        clientConn: conn,
+        expiresAt: Date.now() + 60_000,
+      });
+      hostRecord.conn.sendJson({
+        type: "account.connectRequest",
+        reqId,
+        deviceId,
+        deviceName,
+        devicePublicKey,
+        userSub: st.authSub,
+      });
+      return;
+    }
+
+    if (msg.type === "account.connectAccept") {
+      const meta = connMeta.get(conn);
+      if (meta?.role !== "host") {
+        conn.sendJson({ type: "error", code: "UNAUTHORIZED", message: "仅主机可批准连接" });
+        return;
+      }
+      const reqId = String(msg.reqId || "").trim();
+      const pending = pendingPairs.get(reqId);
+      if (!pending || pending.hostId !== meta.hostId || pending.mode !== "account") {
+        conn.sendJson({ type: "error", code: "CONNECT_NOT_FOUND", message: "连接请求已过期" });
+        return;
+      }
+      pendingPairs.delete(reqId);
+      const hostRecord = hosts.get(meta.hostId);
+      const deviceToken = String(msg.deviceToken || "").trim();
+      const deviceTokenHash = String(msg.deviceTokenHash || "").trim().toLowerCase() || sha256Hex(deviceToken);
+      if (!hostRecord || !deviceToken || !/^[0-9a-f]{64}$/.test(deviceTokenHash)) {
+        pending.clientConn.sendJson({ type: "account.error", code: "CONNECT_FAILED", message: "主机响应无效" });
+        return;
+      }
+      hostRecord.devices.set(pending.deviceId, deviceTokenHash);
+      if (!pending.clientConn.closed) {
+        const clientMap = getClientMap(meta.hostId);
+        const prev = clientMap.get(pending.deviceId);
+        if (prev && prev !== pending.clientConn && !prev.closed) {
+          prev.close(4000, "replaced by new connection");
+        }
+        clientMap.set(pending.deviceId, pending.clientConn);
+        connMeta.set(pending.clientConn, {
+          role: "client",
+          hostId: meta.hostId,
+          deviceId: pending.deviceId,
+          tokenHash: deviceTokenHash,
+          authSub: connState.get(pending.clientConn)?.authSub,
+        });
+        pending.clientConn.sendJson({
+          type: "account.connected",
+          hostId: meta.hostId,
+          hostName: String(msg.hostName || hostRecord.name).slice(0, 64),
+          platform: String(msg.platform || hostRecord.platform).slice(0, 32),
+          hostPublicKey: String(msg.hostPublicKey || hostRecord.hostPublicKey || "").trim(),
+          deviceToken,
+        });
+        notifyHostDeviceStatus(meta.hostId, pending.deviceId, true);
+      }
+      return;
+    }
+
     if (msg.type === "host.register") {
       const hostId = String(msg.hostId || "").trim();
       const hostSecret = String(msg.hostSecret || "").trim();
@@ -319,9 +521,15 @@ export function createRelayServer({
       }
       const secretHash = sha256Hex(hostSecret);
       const existing = hosts.get(hostId);
+      const authSub = connState.get(conn)?.authSub || "";
       if (existing && !safeEqualHex(existing.hostSecretHash, secretHash)) {
         conn.sendJson({ type: "error", code: "HOST_AUTH_FAILED", message: "主机密钥校验失败" });
         conn.close(4003, "host auth failed");
+        return;
+      }
+      if (iamAuthEnabled && existing?.ownerSub && existing.ownerSub !== authSub) {
+        conn.sendJson({ type: "error", code: "HOST_OWNER_MISMATCH", message: "该主机已绑定其他账号" });
+        conn.close(4003, "host owner mismatch");
         return;
       }
       if (existing?.conn && existing.conn !== conn && !existing.conn.closed) {
@@ -342,6 +550,8 @@ export function createRelayServer({
       const record = {
         hostId,
         hostSecretHash: secretHash,
+        ownerSub: iamAuthEnabled ? authSub : "",
+        hostPublicKey: String(msg.hostPublicKey || existing?.hostPublicKey || "").trim(),
         name: String(msg.name || "DYWorker 桌面端").trim().slice(0, 64),
         platform: String(msg.platform || "").trim().slice(0, 32),
         appVersion: String(msg.appVersion || "").trim().slice(0, 32),
@@ -350,7 +560,7 @@ export function createRelayServer({
         updatedAt: Date.now(),
       };
       hosts.set(hostId, record);
-      connMeta.set(conn, { role: "host", hostId });
+      connMeta.set(conn, { role: "host", hostId, ...(iamAuthEnabled ? { authSub } : {}) });
 
       // 若此前已有客户端等待该主机且其令牌已被主机吊销，立即断开
       const onlineDevices = [];
@@ -370,6 +580,7 @@ export function createRelayServer({
 
       conn.sendJson({ type: "host.registered", hostId, onlineDevices });
       notifyHostClientsStatus(hostId, true, record.name);
+      if (record.ownerSub) notifyAccountHosts(record.ownerSub);
       return;
     }
 
@@ -652,66 +863,92 @@ export function createRelayServer({
   });
 
   server.on("upgrade", (req, socket, head) => {
-    let reqUrl;
-    let pathname = "/";
-    try {
-      reqUrl = new URL(req.url || "/", `http://${req.headers.host || "127.0.0.1"}`);
-      pathname = reqUrl.pathname.replace(/\/+$/, "") || "/";
-    } catch {
-      socket.destroy();
-      return;
-    }
-    if (!acceptedWsPaths.has(pathname)) {
-      socket.write("HTTP/1.1 404 Not Found\r\n\r\n");
-      socket.destroy();
-      return;
-    }
-
-    if (normalizedAccessToken) {
-      const provided = extractAccessToken(req, reqUrl);
-      if (!provided || !safeEqualText(provided, normalizedAccessToken)) {
-        rejectedConnections += 1;
-        rejectUpgrade(socket, 401, "Unauthorized", "中继接入令牌无效");
+    void (async () => {
+      let reqUrl;
+      let pathname = "/";
+      try {
+        reqUrl = new URL(req.url || "/", `http://${req.headers.host || "127.0.0.1"}`);
+        pathname = reqUrl.pathname.replace(/\/+$/, "") || "/";
+      } catch {
+        socket.destroy();
         return;
       }
-    }
+      if (!acceptedWsPaths.has(pathname)) {
+        socket.write("HTTP/1.1 404 Not Found\r\n\r\n");
+        socket.destroy();
+        return;
+      }
 
-    const ip = extractClientIp(req, trustProxy);
-    const currentIpCount = ipConnections.get(ip) || 0;
-    if (totalConnections >= maxTotalConnections || currentIpCount >= maxConnectionsPerIp) {
-      rejectedConnections += 1;
-      rejectUpgrade(socket, 429, "Too Many Requests", "连接数超过上限，请稍后重试");
-      return;
-    }
+      let authClaims = null;
+      if (iamAuthEnabled && jwksVerifier) {
+        // IAM JWT 模式：仅接受 Authorization: Bearer Header，禁止 ?token= 出现在 URL 中
+        const bearer = extractBearerHeader(req);
+        if (!bearer) {
+          rejectedConnections += 1;
+          rejectUpgrade(socket, 401, "Unauthorized", "请通过 Authorization: Bearer 提供有效的 IAM 访问凭证");
+          return;
+        }
+        try {
+          authClaims = await jwksVerifier.verify(bearer);
+        } catch (err) {
+          rejectedConnections += 1;
+          rejectUpgrade(socket, 401, "Unauthorized", err instanceof Error ? err.message : "IAM 凭证校验失败");
+          return;
+        }
+      } else if (normalizedAccessToken) {
+        const provided = extractAccessToken(req, reqUrl);
+        if (!provided || !safeEqualText(provided, normalizedAccessToken)) {
+          rejectedConnections += 1;
+          rejectUpgrade(socket, 401, "Unauthorized", "中继接入令牌无效");
+          return;
+        }
+      }
 
-    const conn = acceptWebSocketUpgrade(req, socket, head);
-    if (!conn) return;
+      const ip = extractClientIp(req, trustProxy);
+      const currentIpCount = ipConnections.get(ip) || 0;
+      if (totalConnections >= maxTotalConnections || currentIpCount >= maxConnectionsPerIp) {
+        rejectedConnections += 1;
+        rejectUpgrade(socket, 429, "Too Many Requests", "连接数超过上限，请稍后重试");
+        return;
+      }
 
-    totalConnections += 1;
-    ipConnections.set(ip, currentIpCount + 1);
-    connState.set(conn, {
-      ip,
-      lastSeenAt: Date.now(),
-      msgWindowStart: Date.now(),
-      msgCount: 0,
-      rateViolations: 0,
-    });
+      const conn = acceptWebSocketUpgrade(req, socket, head);
+      if (!conn) return;
 
-    conn.on("pong", () => {
-      const st = connState.get(conn);
-      if (st) st.lastSeenAt = Date.now();
-    });
-    conn.on("message", (text) => handleMessage(conn, text));
-    conn.on("close", () => detachConnection(conn));
-    conn.on("error", () => detachConnection(conn));
+      totalConnections += 1;
+      ipConnections.set(ip, currentIpCount + 1);
+      connState.set(conn, {
+        ip,
+        lastSeenAt: Date.now(),
+        msgWindowStart: Date.now(),
+        msgCount: 0,
+        rateViolations: 0,
+        ...(authClaims
+          ? { authSub: authClaims.sub, authExp: authClaims.exp, authAud: authClaims.aud }
+          : {}),
+      });
+
+      conn.on("pong", () => {
+        const st = connState.get(conn);
+        if (st) st.lastSeenAt = Date.now();
+      });
+      conn.on("message", (text) => handleMessage(conn, text));
+      conn.on("close", () => detachConnection(conn));
+      conn.on("error", () => detachConnection(conn));
+    })();
   });
 
   const heartbeat = setInterval(() => {
     cleanupExpired();
     const now = Date.now();
+    const nowSec = Math.floor(now / 1000);
     for (const [conn, st] of [...connState.entries()]) {
       if (conn.closed) {
         detachConnection(conn);
+        continue;
+      }
+      if (iamAuthEnabled && st.authExp && nowSec > st.authExp + 30) {
+        conn.close(4001, "token expired");
         continue;
       }
       if (now - st.lastSeenAt > idleTimeoutMs) {

@@ -1,0 +1,471 @@
+/* iOS 原生 App 远程连接（E2EE 服务中继）设置卡片 */
+.remote-relay-card {
+  margin-bottom: 20px;
+  padding: 16px;
+  border-radius: 12px;
+  border: 1px solid var(--border, var(--line));
+  background: var(--card, rgba(127, 127, 127, 0.04));
+  box-shadow: var(--shadow-xs, none);
+}
+
+.remote-relay-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+}
+
+.remote-relay-title-group {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+}
+
+.remote-relay-icon {
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  border: 1px solid var(--border, var(--line));
+  background: var(--sidebar-hover, rgba(127, 127, 127, 0.08));
+  color: var(--ink);
+}
+
+.remote-relay-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink);
+  line-height: 1.35;
+}
+
+.remote-relay-subtitle {
+  margin-top: 2px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--muted);
+}
+
+.remote-relay-header-right {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.remote-relay-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  border: 1px solid var(--border, var(--line));
+  background: var(--sidebar-hover, rgba(127, 127, 127, 0.08));
+  color: var(--muted);
+}
+
+.remote-relay-status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: currentColor;
+}
+
+.remote-relay-status-pill.is-online {
+  color: #16a34a;
+  border-color: rgba(22, 163, 74, 0.28);
+  background: rgba(22, 163, 74, 0.1);
+}
+
+.remote-relay-status-pill.is-connecting {
+  color: #d97706;
+  border-color: rgba(217, 119, 6, 0.3);
+  background: rgba(217, 119, 6, 0.1);
+}
+
+.remote-relay-status-pill.is-offline {
+  color: #dc2626;
+  border-color: rgba(220, 38, 38, 0.28);
+  background: rgba(220, 38, 38, 0.08);
+}
+
+.remote-relay-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+.remote-relay-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.remote-relay-field-label {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--muted);
+}
+
+.remote-relay-url-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.remote-relay-input {
+  width: 100%;
+  min-width: 0;
+  height: 36px;
+  padding: 0 11px;
+  border-radius: 9px;
+  border: 1px solid var(--border, var(--line));
+  background: var(--input-bg, var(--card, #fff));
+  color: var(--ink);
+  font-size: 13px;
+  outline: none;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.remote-relay-input:focus {
+  border-color: var(--ink);
+  box-shadow: 0 0 0 2px rgba(107, 144, 119, 0.18);
+}
+
+.remote-relay-url-wrap .remote-relay-input {
+  padding-right: 36px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+}
+
+.remote-relay-eye-btn {
+  position: absolute;
+  right: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.remote-relay-eye-btn:hover {
+  background: var(--sidebar-hover, rgba(127, 127, 127, 0.12));
+  color: var(--ink);
+}
+
+.remote-relay-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.remote-relay-row .remote-relay-input {
+  flex: 1 1 auto;
+}
+
+.remote-relay-row .button-secondary,
+.remote-relay-actions .button-primary,
+.remote-relay-actions .button-secondary,
+.remote-relay-device-row .button-secondary {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  white-space: nowrap;
+  font-size: 13px;
+}
+
+.remote-relay-row .button-secondary {
+  min-height: 36px;
+  height: 36px;
+  padding: 0 13px;
+}
+
+.remote-relay-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+  font-size: 11px;
+  color: var(--muted);
+  line-height: 1.4;
+  word-break: break-all;
+}
+
+.remote-relay-meta code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 11px;
+  color: var(--ink);
+  opacity: 0.85;
+}
+
+.remote-relay-error {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(220, 38, 38, 0.25);
+  background: rgba(220, 38, 38, 0.08);
+  color: #dc2626;
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.remote-relay-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 12px;
+  flex-wrap: wrap;
+}
+
+.remote-relay-actions .button-primary {
+  min-height: 36px;
+  height: 36px;
+  padding: 0 14px;
+}
+
+.remote-relay-pair-box {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin-top: 12px;
+  padding: 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border, var(--line));
+  background: var(--sidebar-hover, rgba(127, 127, 127, 0.05));
+}
+
+.remote-relay-qr {
+  flex: 0 0 auto;
+  width: 112px;
+  height: 112px;
+  padding: 6px;
+  border-radius: 8px;
+  background: #fff;
+  border: 1px solid rgba(0, 0, 0, 0.08);
+}
+
+.remote-relay-pair-info {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.remote-relay-pair-label {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.remote-relay-code-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.remote-relay-code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 26px;
+  font-weight: 700;
+  letter-spacing: 4px;
+  color: var(--ink);
+  line-height: 1.2;
+}
+
+.remote-relay-copy-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 9px;
+  border-radius: 7px;
+  border: 1px solid var(--border, var(--line));
+  background: var(--card, #fff);
+  color: var(--ink);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.remote-relay-copy-btn:hover {
+  background: var(--sidebar-hover, rgba(127, 127, 127, 0.12));
+}
+
+.remote-relay-pair-tip {
+  font-size: 11px;
+  color: var(--muted);
+  word-break: break-all;
+}
+
+.remote-relay-devices {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border, var(--line));
+}
+
+.remote-relay-devices-title {
+  margin-bottom: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.remote-relay-device-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.remote-relay-device-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--border, var(--line));
+  background: var(--sidebar-hover, rgba(127, 127, 127, 0.04));
+}
+
+.remote-relay-device-main {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.remote-relay-device-icon {
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  background: var(--card, #fff);
+  border: 1px solid var(--border, var(--line));
+  color: var(--ink);
+}
+
+.remote-relay-device-text {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.remote-relay-device-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.remote-relay-device-sub {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.remote-relay-device-sub.is-online {
+  color: #16a34a;
+}
+
+.remote-relay-device-row .button-secondary {
+  min-height: 28px;
+  height: 28px;
+  padding: 0 10px;
+  font-size: 12px;
+  border-radius: 7px;
+}
+
+.remote-relay-iam-box {
+  margin-top: 14px;
+  padding: 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border, var(--line));
+  background: var(--sidebar-hover, rgba(127, 127, 127, 0.04));
+}
+
+.remote-relay-iam-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.remote-relay-iam-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.remote-relay-iam-user {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: #16a34a;
+  font-weight: 500;
+}
+
+.remote-relay-iam-grid {
+  display: grid;
+  grid-template-columns: 1fr 180px;
+  gap: 8px;
+}
+
+.remote-relay-iam-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  flex-wrap: wrap;
+}
+
+.remote-relay-iam-actions .button-primary,
+.remote-relay-iam-actions .button-secondary {
+  min-height: 32px;
+  height: 32px;
+  padding: 0 12px;
+  font-size: 12px;
+}
+
+@media (max-width: 560px) {
+  .remote-relay-iam-grid {
+    grid-template-columns: 1fr;
+  }
+  .remote-relay-header {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .remote-relay-header-right {
+    justify-content: space-between;
+  }
+
+  .remote-relay-row {
+    flex-wrap: wrap;
+  }
+
+  .remote-relay-pair-box {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+}

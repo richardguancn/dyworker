@@ -41,6 +41,16 @@ export interface RemoteRelayPersistedState {
 
 export type RelayUrlSource = "custom" | "telemetry" | "default" | "none";
 
+export interface RemoteRelayIamState {
+  issuer: string;
+  clientId: string;
+  effectiveIssuer: string;
+  loggedIn: boolean;
+  userSub: string;
+  userName: string;
+  expiresAt: number;
+}
+
 export interface RemoteRelayPublicState {
   enabled: boolean;
   relayUrl: string;
@@ -51,6 +61,7 @@ export interface RemoteRelayPublicState {
   connected: boolean;
   connecting: boolean;
   lastError: string;
+  iam: RemoteRelayIamState;
   pairCode: {
     code: string;
     expiresAt: number;
@@ -209,6 +220,12 @@ export interface RemoteRelayDeps {
   defaultRelayUrl?: string;
   qrToDataUrl?: (text: string) => Promise<string>;
   WebSocketImpl?: typeof WebSocket;
+  iamAuth?: {
+    ensureLoaded?: () => Promise<void>;
+    getAccessToken: (opts?: { issuer?: string; clientId?: string; forceRefresh?: boolean }) => Promise<string>;
+    getPublicStatus: () => { loggedIn: boolean; issuer: string; clientId: string; userSub: string; userName: string; expiresAt: number };
+    getRecordExp?: () => number;
+  };
   readSettings: () => Promise<any>;
   onStateChanged?: (state: RemoteRelayPublicState) => void;
   // 领域能力注入（12 个 RPC 的真实执行端）
@@ -247,6 +264,9 @@ export function createRemoteRelayManager(deps: RemoteRelayDeps) {
   let relayUrl = "";
   let effectiveRelayUrl = "";
   let relayUrlSource: RelayUrlSource = "none";
+  let iamIssuer = "";
+  let effectiveIamIssuer = "";
+  let iamClientId = "";
   const defaultRelayUrl = String(deps.defaultRelayUrl ?? process.env.DYWORKER_DEFAULT_RELAY_URL ?? "").trim();
   let hostName = os.hostname() || "DYWorker 桌面端";
   let connected = false;
@@ -256,6 +276,7 @@ export function createRemoteRelayManager(deps: RemoteRelayDeps) {
   let reconnectAttempt = 0;
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+  let authRefreshTimer: ReturnType<typeof setTimeout> | null = null;
   let pairCode: RemoteRelayPublicState["pairCode"] = null;
   const onlineDevices = new Set<string>();
   const sharedKeys = new Map<string, Buffer>();
@@ -321,6 +342,14 @@ export function createRemoteRelayManager(deps: RemoteRelayDeps) {
     if (pairCode && pairCode.expiresAt <= now) {
       pairCode = null;
     }
+    const iamStatus = deps.iamAuth?.getPublicStatus?.() || {
+      loggedIn: false,
+      issuer: "",
+      clientId: "",
+      userSub: "",
+      userName: "",
+      expiresAt: 0,
+    };
     return {
       enabled,
       relayUrl,
@@ -331,6 +360,15 @@ export function createRemoteRelayManager(deps: RemoteRelayDeps) {
       connected,
       connecting,
       lastError,
+      iam: {
+        issuer: iamIssuer,
+        clientId: iamClientId,
+        effectiveIssuer: effectiveIamIssuer,
+        loggedIn: iamStatus.loggedIn,
+        userSub: iamStatus.userSub,
+        userName: iamStatus.userName,
+        expiresAt: iamStatus.expiresAt,
+      },
       pairCode,
       devices: (state?.devices || []).map((d) => ({
         deviceId: d.deviceId,
@@ -342,12 +380,6 @@ export function createRemoteRelayManager(deps: RemoteRelayDeps) {
     };
   }
 
-  function emitState() {
-    try {
-      deps.onStateChanged?.(getPublicState());
-    } catch {}
-  }
-
   function clearTimers() {
     if (reconnectTimer) {
       clearTimeout(reconnectTimer);
@@ -356,6 +388,10 @@ export function createRemoteRelayManager(deps: RemoteRelayDeps) {
     if (heartbeatTimer) {
       clearInterval(heartbeatTimer);
       heartbeatTimer = null;
+    }
+    if (authRefreshTimer) {
+      clearTimeout(authRefreshTimer);
+      authRefreshTimer = null;
     }
   }
 
@@ -560,6 +596,84 @@ export function createRemoteRelayManager(deps: RemoteRelayDeps) {
     emitState();
   }
 
+  function emitState() {
+    try {
+      deps.onStateChanged?.(getPublicState());
+    } catch {}
+  }
+
+  function scheduleAuthRefresh() {
+    if (authRefreshTimer) {
+      clearTimeout(authRefreshTimer);
+      authRefreshTimer = null;
+    }
+    if (!deps.iamAuth || !effectiveIamIssuer || !iamClientId) return;
+    const status = deps.iamAuth.getPublicStatus();
+    if (!status.loggedIn) return;
+    const expSec = deps.iamAuth.getRecordExp?.() || status.expiresAt || 0;
+    const nowSec = Math.floor(Date.now() / 1000);
+    const delayMs = expSec > 0 ? Math.max(15_000, (expSec - nowSec - 60) * 1000) : 120_000;
+    authRefreshTimer = setTimeout(() => {
+      authRefreshTimer = null;
+      if (!connected || !deps.iamAuth) return;
+      void deps.iamAuth.getAccessToken({
+        issuer: effectiveIamIssuer,
+        clientId: iamClientId,
+        forceRefresh: true,
+      }).then((nextToken) => {
+        sendRaw({ type: "auth.refresh", accessToken: nextToken });
+        scheduleAuthRefresh();
+      }).catch((err: any) => {
+        lastError = err instanceof Error ? err.message : "IAM 登录续期失败，请重新登录";
+        emitState();
+      });
+    }, delayMs);
+    if (typeof authRefreshTimer.unref === "function") authRefreshTimer.unref();
+  }
+
+  async function handleAccountConnectRequest(msg: any) {
+    if (!state) return;
+    const reqId = String(msg?.reqId || "").trim();
+    const deviceId = String(msg?.deviceId || "").trim();
+    const deviceName = String(msg?.deviceName || "iOS 设备").trim().slice(0, 64);
+    const devicePublicKey = String(msg?.devicePublicKey || "").trim();
+    if (!reqId || !deviceId || !devicePublicKey) return;
+
+    try {
+      const key = deriveSharedKey(state.privateKeyPem, devicePublicKey);
+      sharedKeys.set(deviceId, key);
+    } catch {
+      return;
+    }
+
+    const deviceToken = crypto.randomBytes(32).toString("hex");
+    const tokenHash = sha256Hex(deviceToken);
+    const nextDevice: RemotePairedDevice = {
+      deviceId,
+      deviceName,
+      publicKey: devicePublicKey,
+      tokenHash,
+      pairedAt: new Date().toISOString(),
+      lastSeenAt: new Date().toISOString(),
+    };
+    state.devices = [...state.devices.filter((d) => d.deviceId !== deviceId), nextDevice];
+    await persist();
+
+    onlineDevices.add(deviceId);
+    sendRaw({
+      type: "account.connectAccept",
+      reqId,
+      hostId: state.hostId,
+      hostName,
+      platform: deps.platform || process.platform,
+      hostPublicKey: state.publicKeyBase64,
+      deviceId,
+      deviceToken,
+      deviceTokenHash: tokenHash,
+    });
+    emitState();
+  }
+
   function handleRelayMessage(raw: string) {
     let msg: any;
     try {
@@ -578,7 +692,16 @@ export function createRemoteRelayManager(deps: RemoteRelayDeps) {
       if (Array.isArray(msg.onlineDevices)) {
         for (const id of msg.onlineDevices) onlineDevices.add(String(id));
       }
+      scheduleAuthRefresh();
       emitState();
+      return;
+    }
+    if (msg.type === "auth.refreshed") {
+      scheduleAuthRefresh();
+      return;
+    }
+    if (msg.type === "account.connectRequest") {
+      void handleAccountConnectRequest(msg);
       return;
     }
     if (msg.type === "pair.created") {
@@ -657,8 +780,30 @@ export function createRemoteRelayManager(deps: RemoteRelayDeps) {
     connecting = true;
     emitState();
 
+    let headers: Record<string, string> | undefined;
+    if (deps.iamAuth && effectiveIamIssuer && iamClientId) {
+      await deps.iamAuth.ensureLoaded?.();
+      const iamStatus = deps.iamAuth.getPublicStatus();
+      if (iamStatus.loggedIn) {
+        try {
+          const accessToken = await deps.iamAuth.getAccessToken({
+            issuer: effectiveIamIssuer,
+            clientId: iamClientId,
+          });
+          headers = { Authorization: `Bearer ${accessToken}` };
+        } catch (err: any) {
+          connecting = false;
+          lastError = err instanceof Error ? err.message : "IAM 登录已失效，请重新登录";
+          emitState();
+          return;
+        }
+      }
+    }
+
     try {
-      const socket = new WS(effectiveRelayUrl);
+      const socket = headers
+        ? new (WS as any)(effectiveRelayUrl, { headers })
+        : new WS(effectiveRelayUrl);
       ws = socket;
 
       socket.addEventListener("open", () => {
@@ -667,6 +812,7 @@ export function createRemoteRelayManager(deps: RemoteRelayDeps) {
           type: "host.register",
           hostId: state.hostId,
           hostSecret: state.hostSecret,
+          hostPublicKey: state.publicKeyBase64,
           name: hostName,
           platform: deps.platform || process.platform,
           appVersion: deps.appVersion,
@@ -715,16 +861,24 @@ export function createRemoteRelayManager(deps: RemoteRelayDeps) {
 
   async function syncSettings(settings?: any) {
     await ensureLoaded();
+    await deps.iamAuth?.ensureLoaded?.();
     const resolved = settings || (await deps.readSettings().catch(() => ({})));
     const cfg = resolved?.remoteRelay || {};
     const prevEffective = effectiveRelayUrl;
     const prevEnabled = enabled;
+    const prevIamIssuer = effectiveIamIssuer;
+    const prevIamClientId = iamClientId;
 
     enabled = cfg.enabled === true;
     relayUrl = String(cfg.relayUrl || "").trim();
+    iamIssuer = String(cfg.iamIssuer || "").trim();
+    iamClientId = String(cfg.iamClientId || "").trim();
+    const rawIssuer = iamIssuer || String(resolved?.telemetry?.serviceUrl || "").trim();
+    effectiveIamIssuer = rawIssuer ? rawIssuer.replace(/\/+$/, "") : "";
+
     const resolvedUrl = resolveEffectiveRelayUrl({
       relayUrl,
-      telemetryServiceUrl: resolved?.telemetry?.serviceUrl || "",
+      telemetryServiceUrl: effectiveIamIssuer || resolved?.telemetry?.serviceUrl || "",
       defaultRelayUrl,
     });
     effectiveRelayUrl = resolvedUrl.url;
@@ -734,7 +888,7 @@ export function createRemoteRelayManager(deps: RemoteRelayDeps) {
     if (!enabled || !effectiveRelayUrl) {
       closeSocket();
       if (enabled && !effectiveRelayUrl) {
-        lastError = "请先填写服务中继地址（或在统计与消息中配置安全监管平台地址）";
+        lastError = "请先填写 IAM 服务地址或服务中继地址";
       } else {
         lastError = "";
       }
@@ -742,7 +896,12 @@ export function createRemoteRelayManager(deps: RemoteRelayDeps) {
       return getPublicState();
     }
 
-    if (prevEnabled !== enabled || prevEffective !== effectiveRelayUrl) {
+    if (
+      prevEnabled !== enabled
+      || prevEffective !== effectiveRelayUrl
+      || prevIamIssuer !== effectiveIamIssuer
+      || prevIamClientId !== iamClientId
+    ) {
       closeSocket();
       reconnectAttempt = 0;
     }

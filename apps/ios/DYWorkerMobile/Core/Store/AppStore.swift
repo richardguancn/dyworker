@@ -9,6 +9,7 @@ final class AppStore {
     private static let activeHostKey = "dyworker.activeHostId.v1"
 
     var pairedHosts: [PairedHost] = []
+    var accountHosts: [AccountHostSummary] = []
     var activeHostId: String?
     var status: ConnectionStatus = .disconnected
     var hostInfo: HostInfo?
@@ -19,6 +20,7 @@ final class AppStore {
     var showPairingSheet = false
     var bannerMessage: String?
 
+    let iamAuth = IAMAuthManager()
     private let client = RelayClient()
 
     var activeHost: PairedHost? {
@@ -53,6 +55,15 @@ final class AppStore {
     }
 
     init() {
+        client.bearerTokenProvider = { [weak self] forceRefresh in
+            guard let self, self.iamAuth.loggedIn else {
+                throw RelayClientError.serverError("未登录统一账号")
+            }
+            return try await self.iamAuth.getValidAccessToken(forceRefresh: forceRefresh)
+        }
+        client.onAccountHosts = { [weak self] list in
+            self?.accountHosts = list
+        }
         client.onStatusChange = { [weak self] newStatus in
             guard let self, !self.isDemoMode else { return }
             self.status = newStatus
@@ -67,10 +78,64 @@ final class AppStore {
         loadHosts()
         if let active = activeHost {
             client.connect(to: active)
+        } else if iamAuth.loggedIn, !iamAuth.effectiveRelayUrl.isEmpty {
+            Task { try? await self.refreshAccountHosts() }
         } else {
             // 首次打开直接提供可交互的本地演示模式，方便未连电脑时也能立即体验原生效果
             enterDemoMode()
         }
+    }
+
+    // MARK: - IAM 账号登录与同账号自动发现
+
+    func loginIam(issuer: String, clientId: String, relayUrl: String) async throws {
+        try await iamAuth.login(issuer: issuer, clientId: clientId, relayUrl: relayUrl)
+        let targetRelay = iamAuth.effectiveRelayUrl
+        guard !targetRelay.isEmpty else {
+            throw IAMAuthError.invalidConfig("无法推导中继地址，请手动填写")
+        }
+        isDemoMode = false
+        try await client.connectAccountChannel(relayUrl: targetRelay)
+    }
+
+    func refreshAccountHosts() async throws {
+        guard iamAuth.loggedIn else { return }
+        let targetRelay = iamAuth.effectiveRelayUrl
+        guard !targetRelay.isEmpty else { return }
+        try await client.connectAccountChannel(relayUrl: targetRelay)
+    }
+
+    func connectAccountHost(_ summary: AccountHostSummary) async throws {
+        let targetRelay = iamAuth.effectiveRelayUrl
+        guard !targetRelay.isEmpty else {
+            throw IAMAuthError.invalidConfig("缺少中继地址")
+        }
+        let deviceName = UIDevice.current.name
+        let paired = try await client.connectAccountHost(
+            relayUrl: targetRelay,
+            hostId: summary.hostId,
+            deviceName: deviceName
+        )
+        isDemoMode = false
+        pairedHosts.removeAll { $0.hostId == paired.hostId }
+        pairedHosts.insert(paired, at: 0)
+        activeHostId = paired.hostId
+        saveHosts()
+        status = .connected
+        haptic(.success)
+        await refreshAll()
+    }
+
+    func logoutIam() async {
+        await iamAuth.logout()
+        accountHosts = []
+        if !pairedHosts.isEmpty {
+            pairedHosts = []
+            activeHostId = nil
+            saveHosts()
+        }
+        client.disconnect()
+        enterDemoMode()
     }
 
     // MARK: - 持久化与主机管理
@@ -188,9 +253,36 @@ final class AppStore {
         do {
             let result = try await client.call("sessions.get", params: ["sessionId": sessionId])
             if let raw = result["session"],
-               let detail: SessionDetail = decodeObject(raw) {
-                sessionDetails[sessionId] = detail
-                return detail
+               var serverDetail: SessionDetail = decodeObject(raw) {
+                // 权威合并：历史消息（含 PC 端编辑/删除/重发替换）全部以服务端为准；
+                // 仅当同一 activeRunId 仍在运行时保留本地更新的流式 assistant 气泡内容。
+                if serverDetail.running,
+                   let activeRunId = serverDetail.activeRunId ?? sessionDetails[sessionId]?.activeRunId,
+                   let localDetail = sessionDetails[sessionId],
+                   let localMsg = localDetail.messages.last(where: { $0.role == "assistant" && $0.runId == activeRunId }) {
+                    serverDetail.activeRunId = activeRunId
+                    if let sIdx = serverDetail.messages.lastIndex(where: { $0.role == "assistant" && $0.runId == activeRunId }) {
+                        if localMsg.text.count >= serverDetail.messages[sIdx].text.count {
+                            serverDetail.messages[sIdx].text = localMsg.text
+                        }
+                        if (localMsg.reasoning?.count ?? 0) >= (serverDetail.messages[sIdx].reasoning?.count ?? 0) {
+                            serverDetail.messages[sIdx].reasoning = localMsg.reasoning
+                        }
+                        if localMsg.activities.count >= serverDetail.messages[sIdx].activities.count {
+                            serverDetail.messages[sIdx].activities = localMsg.activities
+                            serverDetail.messages[sIdx].totalActivities = max(serverDetail.messages[sIdx].totalActivities ?? 0, localMsg.totalActivities ?? 0)
+                        }
+                    } else {
+                        serverDetail.messages.append(localMsg)
+                    }
+                }
+                sessionDetails[sessionId] = serverDetail
+                if let sIdx = sessions.firstIndex(where: { $0.id == sessionId }) {
+                    sessions[sIdx].running = serverDetail.running
+                    sessions[sIdx].messageCount = serverDetail.messages.count
+                    sessions[sIdx].title = serverDetail.title
+                }
+                return serverDetail
             }
         } catch {
             bannerMessage = error.localizedDescription
@@ -409,6 +501,21 @@ final class AppStore {
 
     private func applyAgentEvent(sessionId: String, runId: String, type: String, event: [String: Any]) {
         guard var detail = sessionDetails[sessionId] else { return }
+
+        // PC 端发起新一轮或编辑重发时：标记运行状态并同步一次权威存档（替换旧消息气泡）
+        if type != "agent-finished" {
+            let isNewRun = detail.activeRunId != runId
+            detail.running = true
+            detail.activeRunId = runId
+            if let sIdx = sessions.firstIndex(where: { $0.id == sessionId }) {
+                sessions[sIdx].running = true
+            }
+            if isNewRun {
+                sessionDetails[sessionId] = detail
+                Task { _ = await fetchSessionDetail(sessionId) }
+            }
+        }
+
         switch type {
         case "assistant-text":
             ensureStreamingAssistantMessage(sessionId: sessionId, runId: runId)
@@ -488,6 +595,9 @@ final class AppStore {
             }
         case "agent-finished":
             detail.running = false
+            if detail.activeRunId == runId {
+                detail.activeRunId = nil
+            }
             var latestPreview = ""
             if let res = event["result"] as? [String: Any] {
                 let finalText = (res["finalText"] as? String) ?? ""
@@ -500,6 +610,9 @@ final class AppStore {
                         detail.messages[idx].text = finalText
                     }
                     latestPreview = finalText
+                } else if statusStr == "cancelled" {
+                    // 被取消/替换且无正文内容的流式占位气泡直接移除，避免双气泡
+                    detail.messages.removeAll { $0.role == "assistant" && $0.runId == runId && $0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
                 } else if !reason.isEmpty {
                     ensureStreamingAssistantMessage(sessionId: sessionId, runId: runId)
                     detail = sessionDetails[sessionId] ?? detail

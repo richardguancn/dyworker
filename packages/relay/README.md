@@ -23,7 +23,11 @@ npm run dev:relay
 | `DYWORKER_RELAY_HOST` | `--host` | `0.0.0.0` | 监听地址（Nginx 同机建议设为 `127.0.0.1`） |
 | `DYWORKER_RELAY_PORT` | `--port` | `4320` | 监听端口 |
 | `DYWORKER_RELAY_TRUST_PROXY` | `--trust-proxy` | `0` | 反代部署时设为 `1`，从 `X-Real-IP` / `X-Forwarded-For` 读取真实客户端 IP |
-| `DYWORKER_RELAY_ACCESS_TOKEN` | `--access-token` | 空（不启用） | 可选接入令牌（`Authorization: Bearer` 或 `?token=` 校验，失败返回 401） |
+| `DYWORKER_RELAY_JWKS_URL` | `--jwks-url` | 空（不启用） | **推荐（方案 C）**：safety IAM JWKS 地址（如 `https://域名/oauth2/jwks`），启用后仅接受 `Authorization: Bearer <RS256 JWT>` 请求头并禁用 URL `?token=` |
+| `DYWORKER_RELAY_JWT_ISSUER` | `--jwt-issuer` | 空 | 期望的 JWT `iss` 签发方地址 |
+| `DYWORKER_RELAY_JWT_ALLOWED_AUDS` | `--jwt-allowed-auds` | 空 | 允许接入的 `client_id` 列表（逗号分隔），防其他应用 token 蹭用 |
+| `DYWORKER_RELAY_JWT_APP_ID` | `--jwt-app-id` | 空 | 允许接入的 `app_id` 列表（逗号分隔） |
+| `DYWORKER_RELAY_ACCESS_TOKEN` | `--access-token` | 空（不启用） | 兼容旧模式的静态接入令牌（启用 JWKS 后无需再配） |
 | `DYWORKER_RELAY_MAX_CONNS` | `--max-conns` | `5000` | 单进程总并发连接上限 |
 | `DYWORKER_RELAY_MAX_CONNS_PER_IP` | `--max-conns-per-ip` | `60` | 单 IP 最大并发连接数 |
 

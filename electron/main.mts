@@ -96,6 +96,7 @@ import { extractExplicitMemoryInstructions } from "./memory.mts";
 import { createRemoteMessagesManager } from "./remote-messages.mts";
 import { createRemoteRelayManager } from "./remote-relay.mts";
 import { createDesktopRemoteRelayHandlers } from "./remote-relay-desktop.mts";
+import { createIamAuthManager } from "./iam-auth.mts";
 import qrcode from "qrcode";
 import { isTrustedAppRendererUrl } from "./renderer-origin.mts";
 import { restoredConversation } from "./session-archive.mts";
@@ -2419,7 +2420,9 @@ const CHANNEL_STREAM_EVENT_TYPES = new Set([
   "plan-update",
   "loop-state",
   "approval-request",
+  "approval-withdrawn",
   "ask-user",
+  "question-withdrawn",
   "context-usage",
   "context-compacted",
   "agent-finished",
@@ -2589,10 +2592,24 @@ app.whenReady().then(async () => {
     },
     broadcastInboxChanged,
   });
+  const iamAuth = createIamAuthManager({
+    stateFile: dataFile("iam-auth.json"),
+    safeStorage: safeStorageForHost,
+    openExternal: (url) => shell.openExternal(url),
+    onChanged: () => {
+      const relay = ctx.get("remoteRelay");
+      if (relay) {
+        for (const win of BrowserWindow.getAllWindows()) {
+          if (!win.isDestroyed()) win.webContents.send("remote-relay:state-changed", relay.getState());
+        }
+      }
+    },
+  });
   await ctx.plugin(remoteRelayPlugin(() => createRemoteRelayManager({
     stateFile: dataFile("remote-relay.json"),
     appVersion: app.getVersion(),
     platform: process.platform,
+    iamAuth,
     qrToDataUrl: (text) => qrcode.toDataURL(text, { errorCorrectionLevel: "M", margin: 1, width: 260 }),
     readSettings,
     onStateChanged: (nextState) => {
@@ -2603,7 +2620,7 @@ app.whenReady().then(async () => {
     ...remoteRelayHandlers,
   })));
   void ctx.remoteRelay.start().catch(() => {});
-  await ctx.plugin(remoteRelayIpcPlugin({ trustedHandle, readSettings, saveSettings }));
+  await ctx.plugin(remoteRelayIpcPlugin({ trustedHandle, readSettings, saveSettings, iamAuth }));
   await ctx.plugin(lanShareIpcPlugin({
     trustedHandle,
     ...shellDeps,

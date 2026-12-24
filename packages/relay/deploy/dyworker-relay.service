@@ -4,15 +4,20 @@ After=network.target
 
 [Service]
 Type=simple
-WorkingDirectory=/data/app/dyworker/relay
+WorkingDirectory=/data/app/dyworker/packages/relay
 Environment=DYWORKER_RELAY_HOST=127.0.0.1
 Environment=DYWORKER_RELAY_PORT=4320
 Environment=DYWORKER_RELAY_TRUST_PROXY=1
 Environment=DYWORKER_RELAY_MAX_CONNS=5000
 Environment=DYWORKER_RELAY_MAX_CONNS_PER_IP=60
-# 如需启用准入令牌，取消注释并填写随机长密钥（客户端 URL 附带 ?token=...）：
-# Environment=DYWORKER_RELAY_ACCESS_TOKEN=REPLACE_WITH_RANDOM_TOKEN
-ExecStart=/usr/bin/env node /data/app/dyworker/relay/src/cli.mjs
+# 推荐（方案 C）：对接 safety IAM 做 RS256 JWT 本地验签（取消静态令牌，仅接受 Authorization: Bearer 头）：
+# Environment=DYWORKER_RELAY_JWKS_URL=https://你的safety域名/oauth2/jwks
+# Environment=DYWORKER_RELAY_JWT_ISSUER=https://你的safety域名
+# 可选：限制允许接入的 client_id（逗号分隔），防其他应用 token 蹭用中继：
+# Environment=DYWORKER_RELAY_JWT_ALLOWED_AUDS=你的桌面client_id,你的手机client_id
+# 可选：限制允许接入的 app_id：
+# Environment=DYWORKER_RELAY_JWT_APP_ID=你的app_id
+ExecStart=/usr/bin/env node /data/app/dyworker/packages/relay/src/cli.mjs
 Restart=always
 RestartSec=3
 MemoryMax=512M

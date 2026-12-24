@@ -12,6 +12,7 @@
 		26B4EC2B9E021C5B904925F7 /* RelayCrypto.swift in Sources */ = {isa = PBXBuildFile; fileRef = 06FD7200F7B200BE3122DBE7 /* RelayCrypto.swift */; };
 		288B1F101EFFC636B4068E32 /* QRScannerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = CED34B0F20800B7FF2F24020 /* QRScannerView.swift */; };
 		353F766137E32A6656623A26 /* RelayClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 638F60B5454A498F4069CCE2 /* RelayClient.swift */; };
+		4A12B8E2DC41C534589B288A /* IAMAuthManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0C3AAC8385FC25C27C9468D /* IAMAuthManager.swift */; };
 		8CD390F24C7F405D5465BF9F /* DYWorkerMobileApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0981A4D8CE457F383216FE41 /* DYWorkerMobileApp.swift */; };
 		90A04A2DEF38D8E0E59731F4 /* ChatDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D4F32E719DB260779B36B4EC /* ChatDetailView.swift */; };
 		9614449729499368920E7F56 /* RootTabView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E01ED65A7B409DEB582B5626 /* RootTabView.swift */; };
@@ -34,6 +35,7 @@
 		8D763E7E109472414DCF390F /* KeychainStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = KeychainStore.swift; path = DYWorkerMobile/Core/Storage/KeychainStore.swift; sourceTree = "<group>"; };
 		9237C3EEEF9AEB9B9A37BF7D /* InboxView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = InboxView.swift; path = DYWorkerMobile/Features/Inbox/InboxView.swift; sourceTree = "<group>"; };
 		A2C6B9DAFA0A7CBAF3ADC0FD /* DYModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = DYModels.swift; path = DYWorkerMobile/Core/Models/DYModels.swift; sourceTree = "<group>"; };
+		B0C3AAC8385FC25C27C9468D /* IAMAuthManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = IAMAuthManager.swift; path = DYWorkerMobile/Core/Auth/IAMAuthManager.swift; sourceTree = "<group>"; };
 		BB9640BE6B18EB08A66AE0AD /* FilePreviewSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = FilePreviewSheet.swift; path = DYWorkerMobile/Features/Files/FilePreviewSheet.swift; sourceTree = "<group>"; };
 		CED34B0F20800B7FF2F24020 /* QRScannerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = QRScannerView.swift; path = DYWorkerMobile/Features/Pairing/QRScannerView.swift; sourceTree = "<group>"; };
 		D4F32E719DB260779B36B4EC /* ChatDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ChatDetailView.swift; path = DYWorkerMobile/Features/Sessions/ChatDetailView.swift; sourceTree = "<group>"; };
@@ -78,6 +80,7 @@
 				0DB9A602D8BAF57D9184BC93 /* Assets.xcassets */,
 				0981A4D8CE457F383216FE41 /* DYWorkerMobileApp.swift */,
 				E01ED65A7B409DEB582B5626 /* RootTabView.swift */,
+				B0C3AAC8385FC25C27C9468D /* IAMAuthManager.swift */,
 				06FD7200F7B200BE3122DBE7 /* RelayCrypto.swift */,
 				A2C6B9DAFA0A7CBAF3ADC0FD /* DYModels.swift */,
 				638F60B5454A498F4069CCE2 /* RelayClient.swift */,
@@ -161,6 +164,7 @@
 			files = (
 				8CD390F24C7F405D5465BF9F /* DYWorkerMobileApp.swift in Sources */,
 				9614449729499368920E7F56 /* RootTabView.swift in Sources */,
+				4A12B8E2DC41C534589B288A /* IAMAuthManager.swift in Sources */,
 				26B4EC2B9E021C5B904925F7 /* RelayCrypto.swift in Sources */,
 				A78A77C96399E10F88450121 /* DYModels.swift in Sources */,
 				353F766137E32A6656623A26 /* RelayClient.swift in Sources */,

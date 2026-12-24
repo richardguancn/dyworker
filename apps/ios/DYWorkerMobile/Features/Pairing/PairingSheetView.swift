@@ -11,6 +11,13 @@ struct PairingSheetView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.dismiss) private var dismiss
 
+    @State private var iamIssuer = ""
+    @State private var iamClientId = ""
+    @State private var iamRelayUrl = ""
+    @State private var isIamBusy = false
+    @State private var iamError = ""
+    @State private var showManualPairing = false
+
     @State private var relayUrl: String
     @State private var showCustomRelayField: Bool
     @State private var pairCode = ""
@@ -48,7 +55,7 @@ struct PairingSheetView: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(store.isDemoMode ? "当前为本地演示模式" : store.status.label)
                                 .font(.headline)
-                            Text("X25519 + AES-256-GCM 端到端加密")
+                            Text("IAM OIDC + X25519/AES-256-GCM 端到端加密")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
@@ -62,78 +69,172 @@ struct PairingSheetView: View {
                     .padding(.vertical, 4)
                 }
 
+                // MARK: - 方案 C：IAM 统一账号登录 + 同账号在线电脑自动发现
                 Section {
-                    Button {
-                        showScanner = true
-                    } label: {
+                    if store.iamAuth.loggedIn {
                         HStack {
-                            Spacer()
-                            Label("扫描桌面端二维码配对（推荐）", systemImage: "qrcode.viewfinder")
-                                .fontWeight(.semibold)
-                            Spacer()
-                        }
-                        .padding(.vertical, 4)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 16))
-
-                    if !Self.configuredDefaultRelayUrl.isEmpty && !showCustomRelayField {
-                        HStack {
-                            Label("使用官方默认中继", systemImage: "checkmark.circle.fill")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                            Spacer()
-                            Button("自定义中继地址") {
-                                showCustomRelayField = true
+                            Image(systemName: "person.crop.circle.badge.checkmark")
+                                .font(.title2)
+                                .foregroundStyle(.green)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(store.iamAuth.userName.isEmpty ? store.iamAuth.userSub : store.iamAuth.userName)
+                                    .font(.body.weight(.semibold))
+                                Text(store.iamAuth.issuer)
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
                             }
-                            .font(.caption)
+                            Spacer()
+                            Button("退出", role: .destructive) {
+                                Task { await store.logoutIam() }
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        }
+
+                        if store.accountHosts.isEmpty {
+                            HStack {
+                                Text("当前账号下暂无在线电脑")
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                                Spacer()
+                                Button("刷新") {
+                                    Task { try? await store.refreshAccountHosts() }
+                                }
+                                .font(.caption)
+                            }
+                        } else {
+                            ForEach(store.accountHosts) { host in
+                                Button {
+                                    Task { await connectHost(host) }
+                                } label: {
+                                    HStack {
+                                        Image(systemName: host.platform == "darwin" ? "laptopcomputer" : "desktopcomputer")
+                                            .foregroundStyle(.blue)
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(host.hostName)
+                                                .font(.body.weight(.medium))
+                                                .foregroundStyle(.primary)
+                                            Text("在线 · 点击直接建立端到端加密连接")
+                                                .font(.caption2)
+                                                .foregroundStyle(.green)
+                                        }
+                                        Spacer()
+                                        if !store.isDemoMode && store.activeHostId == host.hostId {
+                                            Image(systemName: "checkmark.circle.fill")
+                                                .foregroundStyle(.blue)
+                                        } else {
+                                            Image(systemName: "chevron.right")
+                                                .font(.caption)
+                                                .foregroundStyle(.tertiary)
+                                        }
+                                    }
+                                }
+                                .disabled(isIamBusy)
+                            }
                         }
                     } else {
-                        TextField("ws://电脑IP:4320/api/v1/dyworker/relay 或 wss://域名/...", text: $relayUrl)
+                        TextField("IAM 服务地址（如 https://你的平台域名）", text: $iamIssuer)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                             .keyboardType(.URL)
                             .font(.subheadline.monospaced())
-                    }
 
-                    TextField("或手动输入 6 位配对码", text: $pairCode)
-                        .textInputAutocapitalization(.characters)
-                        .autocorrectionDisabled()
-                        .font(.title3.monospaced().bold())
-                        .onChange(of: pairCode) { _, newVal in
-                            let filtered = String(newVal.uppercased().prefix(6))
-                            if filtered != newVal { pairCode = filtered }
+                        TextField("Client ID（可填手机端或桌面端）", text: $iamClientId)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .font(.subheadline.monospaced())
+
+                        TextField("中继地址（留空自动按 IAM 域名推导）", text: $iamRelayUrl)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .keyboardType(.URL)
+                            .font(.subheadline.monospaced())
+
+                        if !iamError.isEmpty {
+                            Text(iamError)
+                                .font(.caption)
+                                .foregroundStyle(.red)
                         }
 
-                    if !errorMessage.isEmpty {
-                        Text(errorMessage)
-                            .font(.caption)
-                            .foregroundStyle(.red)
-                    }
-
-                    Button {
-                        Task { await performPair() }
-                    } label: {
-                        HStack {
-                            Spacer()
-                            if isPairing {
-                                ProgressView()
-                                    .padding(.trailing, 6)
+                        Button {
+                            Task { await performIamLogin() }
+                        } label: {
+                            HStack {
+                                Spacer()
+                                if isIamBusy { ProgressView().padding(.trailing, 6) }
+                                Label(isIamBusy ? "正在打开授权页…" : "登录统一账号", systemImage: "person.badge.key.fill")
+                                    .fontWeight(.semibold)
+                                Spacer()
                             }
-                            Text(isPairing ? "正在建立加密通道…" : "使用配对码连接")
-                                .fontWeight(.medium)
-                            Spacer()
+                            .padding(.vertical, 4)
                         }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(isIamBusy || iamIssuer.trimmingCharacters(in: .whitespaces).isEmpty || iamClientId.trimmingCharacters(in: .whitespaces).isEmpty)
                     }
-                    .disabled(isPairing || pairCode.count != 6 || relayUrl.trimmingCharacters(in: .whitespaces).isEmpty)
                 } header: {
-                    Text("配对桌面版 DYWorker")
+                    Text("统一账号登录（推荐 · 免令牌）")
                 } footer: {
-                    Text("在电脑端 DYWorker「设置 → 消息连接 → iOS 远程连接」生成二维码或 6 位配对码。")
+                    Text("桌面端与手机登录同一账号后自动发现名下在线电脑，凭证通过请求头校验，不出现在 URL 或二维码中。")
+                }
+
+                // MARK: - 备用方式：扫码或 6 位配对码
+                Section {
+                    DisclosureGroup("使用二维码 / 6 位配对码（备用）", isExpanded: $showManualPairing) {
+                        Button {
+                            showScanner = true
+                        } label: {
+                            Label("扫描桌面端二维码配对", systemImage: "qrcode.viewfinder")
+                        }
+
+                        if !Self.configuredDefaultRelayUrl.isEmpty && !showCustomRelayField {
+                            HStack {
+                                Label("使用预置中继", systemImage: "checkmark.circle.fill")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                Spacer()
+                                Button("自定义地址") { showCustomRelayField = true }
+                                    .font(.caption)
+                            }
+                        } else {
+                            TextField("ws://电脑IP:4320/api/v1/dyworker/relay 或 wss://域名/...", text: $relayUrl)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                                .keyboardType(.URL)
+                                .font(.subheadline.monospaced())
+                        }
+
+                        TextField("输入 6 位配对码", text: $pairCode)
+                            .textInputAutocapitalization(.characters)
+                            .autocorrectionDisabled()
+                            .font(.title3.monospaced().bold())
+                            .onChange(of: pairCode) { _, newVal in
+                                let filtered = String(newVal.uppercased().prefix(6))
+                                if filtered != newVal { pairCode = filtered }
+                            }
+
+                        if !errorMessage.isEmpty {
+                            Text(errorMessage)
+                                .font(.caption)
+                                .foregroundStyle(.red)
+                        }
+
+                        Button {
+                            Task { await performPair() }
+                        } label: {
+                            HStack {
+                                Spacer()
+                                if isPairing { ProgressView().padding(.trailing, 6) }
+                                Text(isPairing ? "正在建立加密通道…" : "使用配对码连接")
+                                Spacer()
+                            }
+                        }
+                        .disabled(isPairing || pairCode.count != 6 || relayUrl.trimmingCharacters(in: .whitespaces).isEmpty)
+                    }
                 }
 
                 if !store.pairedHosts.isEmpty {
-                    Section("已配对主机") {
+                    Section("历史已连接主机") {
                         ForEach(store.pairedHosts) { host in
                             Button {
                                 store.selectHost(host)
@@ -183,6 +284,14 @@ struct PairingSheetView: View {
                     Button("关闭") { dismiss() }
                 }
             }
+            .onAppear {
+                if iamIssuer.isEmpty { iamIssuer = store.iamAuth.issuer }
+                if iamClientId.isEmpty { iamClientId = store.iamAuth.clientId }
+                if iamRelayUrl.isEmpty { iamRelayUrl = store.iamAuth.relayUrl }
+                if store.iamAuth.loggedIn {
+                    Task { try? await store.refreshAccountHosts() }
+                }
+            }
             .sheet(isPresented: $showScanner) {
                 NavigationStack {
                     QRScannerView { raw in
@@ -200,6 +309,29 @@ struct PairingSheetView: View {
         }
     }
 
+    private func performIamLogin() async {
+        isIamBusy = true
+        iamError = ""
+        defer { isIamBusy = false }
+        do {
+            try await store.loginIam(issuer: iamIssuer, clientId: iamClientId, relayUrl: iamRelayUrl)
+        } catch {
+            iamError = error.localizedDescription
+        }
+    }
+
+    private func connectHost(_ host: AccountHostSummary) async {
+        isIamBusy = true
+        iamError = ""
+        defer { isIamBusy = false }
+        do {
+            try await store.connectAccountHost(host)
+            dismiss()
+        } catch {
+            iamError = error.localizedDescription
+        }
+    }
+
     private func handleScannedPayload(_ raw: String) {
         guard let data = raw.data(using: .utf8),
               let payload = try? JSONDecoder().decode(QRPairPayload.self, from: data)
@@ -209,6 +341,7 @@ struct PairingSheetView: View {
         }
         relayUrl = payload.relayUrl
         pairCode = payload.code.uppercased()
+        showManualPairing = true
         Task { await performPair() }
     }
 

@@ -13,6 +13,16 @@ struct PairedHost: Codable, Identifiable, Equatable, Hashable {
     var pairedAt: Date
 }
 
+struct AccountHostSummary: Codable, Identifiable, Equatable, Hashable {
+    var id: String { hostId }
+    let hostId: String
+    let hostName: String
+    let platform: String
+    let appVersion: String?
+    let hostPublicKey: String?
+    let online: Bool
+}
+
 struct WorkspaceInfo: Codable, Identifiable, Hashable {
     var id: String { path }
     let path: String
@@ -127,6 +137,7 @@ struct SessionDetail: Codable, Identifiable {
     var workspacePath: String
     var updatedAt: String
     var running: Bool
+    var activeRunId: String?
     var messages: [ChatMessageItem]
     var pendingApprovals: [ApprovalAction]
     var pendingQuestions: [QuestionRequest]

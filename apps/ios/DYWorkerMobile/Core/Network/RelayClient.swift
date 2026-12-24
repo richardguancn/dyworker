@@ -26,14 +26,20 @@ final class RelayClient {
     private var heartbeatTask: Task<Void, Never>?
     private var receiveTask: Task<Void, Never>?
     private var reconnectTask: Task<Void, Never>?
+    private var authRefreshTask: Task<Void, Never>?
     private var shouldStayConnected = false
     private var reconnectAttempt = 0
+    private var activeRelayUrl: String?
     private var pendingRpcs: [String: CheckedContinuation<[String: Any], Error>] = [:]
     private var pairContinuation: CheckedContinuation<PairedHost, Error>?
     private var pairingContext: (relayUrl: String, deviceId: String, privateKey: Curve25519.KeyAgreement.PrivateKey)?
+    private var accountConnectContinuation: CheckedContinuation<PairedHost, Error>?
+    private var accountConnectContext: (relayUrl: String, deviceId: String, privateKey: Curve25519.KeyAgreement.PrivateKey)?
 
+    var bearerTokenProvider: ((_ forceRefresh: Bool) async throws -> String)?
     var onStatusChange: ((ConnectionStatus) -> Void)?
     var onEvent: ((String, [String: Any]) -> Void)?
+    var onAccountHosts: (([AccountHostSummary]) -> Void)?
 
     init() {
         let config = URLSessionConfiguration.default
@@ -150,12 +156,92 @@ final class RelayClient {
         openSocket()
     }
 
+    private func makeWebSocketTask(url: URL, bearerToken: String?) -> URLSessionWebSocketTask {
+        var req = URLRequest(url: url)
+        if let bearerToken, !bearerToken.isEmpty {
+            req.setValue("Bearer \(bearerToken)", forHTTPHeaderField: "Authorization")
+        }
+        return session.webSocketTask(with: req)
+    }
+
+    func connectAccountChannel(relayUrl rawUrl: String) async throws {
+        guard let url = normalizeRelayURL(rawUrl) else {
+            throw RelayClientError.invalidURL
+        }
+        let token = try await bearerTokenProvider?(false)
+        disconnect()
+        activeRelayUrl = url.absoluteString
+        shouldStayConnected = true
+        let task = makeWebSocketTask(url: url, bearerToken: token)
+        wsTask = task
+        task.resume()
+        startReceiveLoop(task: task)
+        startHeartbeat(task: task)
+        startAuthRefreshLoop(task: task)
+        try await sendRaw(["type": "account.listHosts"], task: task)
+    }
+
+    func requestAccountHosts() async throws {
+        guard let task = wsTask else {
+            throw RelayClientError.notConnected
+        }
+        try await sendRaw(["type": "account.listHosts"], task: task)
+    }
+
+    func connectAccountHost(relayUrl rawUrl: String, hostId: String, deviceName: String) async throws -> PairedHost {
+        guard let url = normalizeRelayURL(rawUrl) else {
+            throw RelayClientError.invalidURL
+        }
+        if wsTask == nil || activeRelayUrl != url.absoluteString {
+            try await connectAccountChannel(relayUrl: rawUrl)
+        }
+        guard let task = wsTask else {
+            throw RelayClientError.notConnected
+        }
+        let privateKey = RelayCrypto.generateKeyPair()
+        let deviceId = UUID().uuidString.lowercased()
+        accountConnectContext = (relayUrl: url.absoluteString, deviceId: deviceId, privateKey: privateKey)
+
+        let payload: [String: Any] = [
+            "type": "account.connect",
+            "hostId": hostId,
+            "deviceId": deviceId,
+            "deviceName": deviceName,
+            "devicePublicKey": RelayCrypto.publicKeyBase64(privateKey),
+        ]
+
+        return try await withCheckedThrowingContinuation { continuation in
+            self.accountConnectContinuation = continuation
+            Task { @MainActor in
+                do {
+                    try await self.sendRaw(payload, task: task)
+                } catch {
+                    if let cont = self.accountConnectContinuation {
+                        self.accountConnectContinuation = nil
+                        self.accountConnectContext = nil
+                        cont.resume(throwing: self.friendlyConnectionError(error, url: url))
+                    }
+                }
+            }
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(15))
+                if let cont = self.accountConnectContinuation {
+                    self.accountConnectContinuation = nil
+                    self.accountConnectContext = nil
+                    cont.resume(throwing: RelayClientError.timeout)
+                }
+            }
+        }
+    }
+
     func disconnect() {
         shouldStayConnected = false
         reconnectTask?.cancel()
         reconnectTask = nil
         heartbeatTask?.cancel()
         heartbeatTask = nil
+        authRefreshTask?.cancel()
+        authRefreshTask = nil
         receiveTask?.cancel()
         receiveTask = nil
         wsTask?.cancel(with: .normalClosure, reason: nil)
@@ -208,25 +294,43 @@ final class RelayClient {
         }
         receiveTask?.cancel()
         heartbeatTask?.cancel()
+        authRefreshTask?.cancel()
         wsTask?.cancel(with: .goingAway, reason: nil)
+        activeRelayUrl = url.absoluteString
 
         onStatusChange?(.connecting)
-        let task = session.webSocketTask(with: url)
-        wsTask = task
-        task.resume()
-        startReceiveLoop(task: task)
-
         Task { @MainActor in
+            let token = try? await self.bearerTokenProvider?(false)
+            let task = self.makeWebSocketTask(url: url, bearerToken: token)
+            self.wsTask = task
+            task.resume()
+            self.startReceiveLoop(task: task)
             do {
-                try await sendRaw([
+                try await self.sendRaw([
                     "type": "client.auth",
                     "hostId": host.hostId,
                     "deviceId": host.deviceId,
                     "deviceToken": host.deviceToken,
                 ], task: task)
-                startHeartbeat(task: task)
+                self.startHeartbeat(task: task)
+                if token != nil {
+                    self.startAuthRefreshLoop(task: task)
+                }
             } catch {
-                handleSocketClose(task: task, error: error)
+                self.handleSocketClose(task: task, error: error)
+            }
+        }
+    }
+
+    private func startAuthRefreshLoop(task: URLSessionWebSocketTask) {
+        authRefreshTask?.cancel()
+        authRefreshTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(180))
+                guard let self, self.wsTask === task, let provider = self.bearerTokenProvider else { return }
+                if let nextToken = try? await provider(true) {
+                    try? await self.sendRaw(["type": "auth.refresh", "accessToken": nextToken], task: task)
+                }
             }
         }
     }
@@ -317,6 +421,57 @@ final class RelayClient {
             pairingContext = nil
             if let cont = pairContinuation {
                 pairContinuation = nil
+                cont.resume(throwing: RelayClientError.serverError(message))
+            }
+
+        case "account.hosts":
+            if let rawHosts = msg["hosts"],
+               let data = try? JSONSerialization.data(withJSONObject: rawHosts),
+               let list = try? JSONDecoder().decode([AccountHostSummary].self, from: data) {
+                onAccountHosts?(list)
+            }
+
+        case "account.connected":
+            guard let ctx = accountConnectContext,
+                  let hostId = msg["hostId"] as? String,
+                  let hostName = msg["hostName"] as? String,
+                  let hostPublicKey = msg["hostPublicKey"] as? String,
+                  let deviceToken = msg["deviceToken"] as? String
+            else {
+                accountConnectContinuation?.resume(throwing: RelayClientError.serverError("连接响应数据不完整"))
+                accountConnectContinuation = nil
+                return
+            }
+            let platform = (msg["platform"] as? String) ?? "darwin"
+            let paired = PairedHost(
+                hostId: hostId,
+                hostName: hostName,
+                platform: platform,
+                relayUrl: ctx.relayUrl,
+                deviceId: ctx.deviceId,
+                deviceToken: deviceToken,
+                hostPublicKey: hostPublicKey,
+                devicePrivateKeyRaw: RelayCrypto.privateKeyRawBase64(ctx.privateKey),
+                pairedAt: Date()
+            )
+            self.host = paired
+            self.shouldStayConnected = true
+            self.sharedKey = try? RelayCrypto.deriveSharedKey(
+                privateKey: ctx.privateKey,
+                peerPublicKeyBase64: hostPublicKey
+            )
+            self.accountConnectContext = nil
+            onStatusChange?(.connected)
+            if let cont = accountConnectContinuation {
+                accountConnectContinuation = nil
+                cont.resume(returning: paired)
+            }
+
+        case "account.error":
+            let message = (msg["message"] as? String) ?? "账号直连失败"
+            accountConnectContext = nil
+            if let cont = accountConnectContinuation {
+                accountConnectContinuation = nil
                 cont.resume(throwing: RelayClientError.serverError(message))
             }
 
