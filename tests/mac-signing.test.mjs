@@ -13,6 +13,17 @@ const rules = build.mac.signIgnore.map(pattern => new RegExp(pattern));
 const ignored = file => rules.some(rule => rule.test(file));
 const app = '/output/DYWorker.app';
 
+test('正式签名打包使用当前 Electron 自带的校验清单，允许复用缓存', () => {
+  const { version } = require('electron/package.json');
+  const download = developerId.electronDownload;
+  assert.equal(download.force, false);
+  assert.ok(!download.unsafelyDisableChecksums);
+  assert.deepEqual(download.checksums, require('electron/checksums.json'));
+  for (const arch of ['arm64', 'x64']) {
+    assert.match(download.checksums[`electron-v${version}-darwin-${arch}.zip`], /^[a-f0-9]{64}$/);
+  }
+});
+
 test('普通包和 Developer ID 包共用资源签名规则，并保留正式签名要求', () => {
   assert.deepEqual(developerId.mac.signIgnore, build.mac.signIgnore);
   assert.equal(developerId.forceCodeSigning, true);

@@ -4,6 +4,9 @@ const { build } = require('../package.json');
 module.exports = {
   ...build,
   extends: null,
+  // force: false 让 electron-builder 26 将 checksums 传给 @electron/get。
+  // 使用当前 Electron 自带的清单校验缓存和新下载的文件，避免每次联网取清单。
+  electronDownload: { force: false, checksums: require('electron/checksums.json') },
   forceCodeSigning: true,
   publish: null,
   directories: { ...build.directories, output: 'output/developer-id' },

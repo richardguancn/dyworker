@@ -41,6 +41,7 @@ test('Windows 打包钩子将匹配版本的二进制放到 Koffi 的实际查�
   const packaged = path.join(appOutDir, 'resources/app.asar.unpacked');
   fs.mkdirSync(path.dirname(packaged), { recursive: true });
   fs.renameSync(f.unpackedDir, packaged);
+  await require('@electron/asar').createPackage(f.projectDir, path.join(appOutDir, 'resources/app.asar'));
   // 在 Windows 上此测试还会触发真实 exe 检查；无 exe 的夹具仅验证跨平台打包分支。
   if (process.platform === 'win32') {
     const destination = stageKoffiNative({ ...f.options, unpackedDir: packaged });

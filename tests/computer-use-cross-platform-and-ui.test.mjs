@@ -417,6 +417,10 @@ test("跨平台 Runtime 隔离开放、AI 绝对光标定位、实时抓帧与�
   assert.equal(status.available, true);
   assert.equal(status.sessions.length, 1);
   assert.deepEqual(status.sessions[0].launchedApps, ["wechat"]);
+  assert.equal((await runtime.getIsolatedStatus("another-run")).sessions.length, 0);
+  assert.equal((await runtime.captureIsolatedFrame("another-run")).ok, false);
+  assert.equal((await runtime.sendIsolatedInput("another-run", { type: "click", x: 1, y: 1 })).ok, false);
+  assert.equal(inputLog.length, 0);
 
   const frame = await runtime.captureIsolatedFrame(status.sessions[0].sessionKey);
   assert.equal(frame.ok, true);
@@ -611,6 +615,9 @@ test("desktopIpcPlugin 校验来源、Settings 持久化 aiCursorOverlay、deb r
 
   const pkg = JSON.parse(await fs.readFile(path.resolve("package.json"), "utf8"));
   assert.ok(pkg.build.deb.recommends.includes("xvfb"));
+  for (const dep of ["bubblewrap", "dbus", "x11-utils", "at-spi2-core", "libgbm1", "libasound2"]) {
+    assert.ok(pkg.build.deb.depends.includes(dep), dep);
+  }
   assert.ok(pkg.build.deb.recommends.includes("openbox"));
 
   assert.deepEqual(

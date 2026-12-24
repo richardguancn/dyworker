@@ -12,8 +12,20 @@ import { ISOLATED_WORKER_ARG, runIsolatedDriverWorker } from "../electron/deskto
 
 const require = createRequire(import.meta.url);
 const { stageCuaDriverNative } = require("../build/cua-native.cjs");
+const driverVersion = require("../package.json").dependencies["@trycua/cua-driver"];
 
-async function setupFakePackagingWorkspace(t, { coreVersion = "0.76.2", nativeVersion = "0.76.2", targetPkg = "@trycua/cua-driver-linux-arm64-gnu", files = ["cua_driver_node_runtime.node", "libcua_driver_sdk.so"] } = {}) {
+test("桌面端、命令行和各平台驱动使用同一个已锁定版本", () => {
+  const packages = require("../package-lock.json").packages;
+  const driver = packages["node_modules/@trycua/cua-driver"];
+  assert.equal(driver.version, driverVersion);
+  assert.equal(require("../packages/cli/package.json").optionalDependencies["@trycua/cua-driver"], driverVersion);
+  for (const name of Object.keys(driver.optionalDependencies)) {
+    assert.equal(packages["node_modules/" + name].version, driverVersion);
+  }
+  assert.equal(packages["node_modules/sharp"].version, packages["node_modules/@img/sharp-wasm32"].version);
+});
+
+async function setupFakePackagingWorkspace(t, { coreVersion = driverVersion, nativeVersion = driverVersion, targetPkg = "@trycua/cua-driver-linux-arm64-gnu", files = ["cua_driver_node_runtime.node", "libcua_driver_sdk.so"] } = {}) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "dyw-cua-pack-"));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
 
@@ -62,6 +74,13 @@ test("stageCuaDriverNative 支持跨架构拷贝、剔除不匹配架构、校�
     );
   }
 
+  {
+    const { projectDir, unpackedDir } = await setupFakePackagingWorkspace(t);
+    const pkg = path.join(unpackedDir, "node_modules/@trycua/cua-driver/package.json");
+    await fs.writeFile(pkg, JSON.stringify({ version: "0.75.0" }));
+    assert.throws(() => stageCuaDriverNative({ projectDir, unpackedDir, platform: "linux", arch: "arm64" }), /版本不一致/);
+  }
+
   // 3. MAS 打包模式下彻底清理 @trycua 和 @ubjs
   {
     const { projectDir, unpackedDir } = await setupFakePackagingWorkspace(t);
@@ -71,6 +90,15 @@ test("stageCuaDriverNative 支持跨架构拷贝、剔除不匹配架构、校�
     await assert.rejects(fs.access(path.join(unpackedDir, "node_modules", "@ubjs")));
   }
 });
+
+const dependencies = ["Xvfb", "dbus-daemon", "dbus-send", "xprop", "openbox"];
+const findBinary = async (name) => dependencies.includes(name) ? "/usr/bin/" + name : null;
+const checkDesktop = async (cmd, args, opts) => {
+  assert.ok(opts.env.DBUS_SESSION_BUS_ADDRESS.startsWith("unix:path="));
+  if (cmd === "/usr/bin/dbus-send") return { stdout: "ok", stderr: "" };
+  assert.equal(cmd, "/usr/bin/xprop");
+  return { stdout: "_NET_SUPPORTING_WM_CHECK(WINDOW): window id # 0x20020b", stderr: "" };
+};
 
 function createFakeProcess(pid) {
   const proc = new EventEmitter();
@@ -93,7 +121,7 @@ test("createLinuxIsolatedDesktopProvider 探针、显示服务分配、worker JS
   const server = discoverComputerUseServer();
   assert.ok(server);
 
-  // 1. 非 Linux 或缺少 Xvfb/Xvnc 时安全降级不可用
+  // 1. 非 Linux 或缺少 Xvfb 时安全降级不可用
   const darwinProvider = createLinuxIsolatedDesktopProvider(server, { platform: "darwin" });
   assert.equal((await darwinProvider.isAvailable()).ok, false);
 
@@ -105,26 +133,32 @@ test("createLinuxIsolatedDesktopProvider 探针、显示服务分配、worker JS
   assert.equal(noX.ok, false);
   assert.match(noX.reason || "", /Xvfb/);
 
-  // 2. Linux 且存在 Xvfb / dbus-launch / openbox：验证独立 DISPLAY、DBus、WM、worker RPC 与资源清理
+  for (const missing of dependencies) {
+    const provider = createLinuxIsolatedDesktopProvider(server, {
+      platform: "linux",
+      which: async (bin) => bin === missing ? null : bin === "Xvnc" ? "/usr/bin/Xvnc" : findBinary(bin),
+    });
+    assert.equal((await provider.isAvailable()).ok, false, missing);
+  }
+  const full = createLinuxIsolatedDesktopProvider(server, { platform: "linux", which: findBinary, pathExists: () => true });
+  await assert.rejects(full.getOrCreateSession("busy"), /没有可用/);
+
+  // 2. 验证独立显示、D-Bus、窗口管理器与资源清理
   const spawned = [];
   const xSockets = new Set();
   const provider = createLinuxIsolatedDesktopProvider(server, {
     platform: "linux",
-    which: async (bin) => ({
-      Xvfb: "/usr/bin/Xvfb",
-      "dbus-launch": "/usr/bin/dbus-launch",
-      openbox: "/usr/bin/openbox",
-    }[bin] ?? null),
-    pathExists: (p) => p === "/tmp/.X11-unix/X90" && xSockets.has(p),
-    execProc: async (bin) => {
-      assert.equal(bin, "/usr/bin/dbus-launch");
-      return {
-        stdout: "DBUS_SESSION_BUS_ADDRESS='unix:abstract=/tmp/dbus-fake-iso';\nexport DBUS_SESSION_BUS_ADDRESS;\nDBUS_SESSION_BUS_PID=999998;\n",
-        stderr: "",
-      };
-    },
+    which: findBinary,
+    pathExists: (p) => xSockets.has(p),
+    execProc: checkDesktop,
+    launchTimeoutMs: 250,
     spawnProc: (cmd, args = [], opts = {}) => {
       const proc = createFakeProcess(10000 + spawned.length);
+      if (cmd === "missing-app") {
+        proc.pid = undefined;
+        queueMicrotask(() => proc.emit("error", new Error("ENOENT")));
+        return proc;
+      }
       spawned.push({ cmd, args, opts, proc });
       if (cmd === "/usr/bin/Xvfb") {
         setTimeout(() => xSockets.add("/tmp/.X11-unix/X90"), 20);
@@ -136,7 +170,11 @@ test("createLinuxIsolatedDesktopProvider 探针、显示服务分配、worker JS
             if (req.method === "init") {
               proc.stdout.write(`${JSON.stringify({ id: req.id, ok: true, tools: [{ name: "get_desktop_state" }, { name: "click" }] })}\n`);
             } else if (req.method === "callTool") {
-              proc.stdout.write(`${JSON.stringify({ id: req.id, ok: true, result: { text: `called:${req.toolName}:${opts.env?.DISPLAY}`, images: [] } })}\n`);
+              const pid = spawned.find((s) => s.cmd === "fake-app")?.proc.pid;
+              const windows = [{ pid, window_id: 21, is_on_screen: true }];
+              proc.stdout.write(`${JSON.stringify({ id: req.id, ok: true, result: {
+                text: `called:${req.toolName}:${opts.env?.DISPLAY}`, images: [], structuredContent: { windows },
+              } })}\n`);
             } else if (req.method === "close") {
               proc.stdout.write(`${JSON.stringify({ id: req.id, ok: true })}\n`);
             }
@@ -157,7 +195,13 @@ test("createLinuxIsolatedDesktopProvider 探针、显示服务分配、worker JS
   const workerSpawn = spawned.find((s) => Array.isArray(s.args) && s.args.includes(ISOLATED_WORKER_ARG));
   assert.ok(workerSpawn);
   assert.equal(workerSpawn.opts.env.DISPLAY, ":90");
-  assert.equal(workerSpawn.opts.env.DBUS_SESSION_BUS_ADDRESS, "unix:abstract=/tmp/dbus-fake-iso");
+  const { DBUS_SESSION_BUS_ADDRESS, XDG_RUNTIME_DIR, XAUTHORITY } = workerSpawn.opts.env;
+  assert.equal(DBUS_SESSION_BUS_ADDRESS, `unix:path=${XDG_RUNTIME_DIR}/bus`);
+  const display = spawned.find((s) => s.cmd.endsWith("/Xvfb"));
+  assert.equal(display.args.includes("-ac"), false);
+  assert.equal(display.args[display.args.indexOf("-auth") + 1], XAUTHORITY);
+  assert.equal((await fs.stat(XAUTHORITY)).mode & 0o777, 0o600);
+  assert.ok((await fs.readFile(XAUTHORITY)).includes("MIT-MAGIC-COOKIE-1"));
   assert.equal(workerSpawn.opts.env.ELECTRON_RUN_AS_NODE, "1");
   assert.equal(workerSpawn.opts.env.WAYLAND_DISPLAY, undefined);
   assert.equal(workerSpawn.opts.env.GTK_MODULES, "atk-bridge");
@@ -166,11 +210,34 @@ test("createLinuxIsolatedDesktopProvider 探针、显示服务分配、worker JS
   assert.equal(rpcRes.text, "called:get_desktop_state::90");
 
   // 启动隔离应用应继承 DISPLAY=:90 且返回 pid
-  const appLaunch = await session.launchApp("fake-app", ["--flag"]);
+  const appLaunch = await session.launchApp("fake-app", ["--flag"], { env: {
+    DISPLAY: ":0", DBUS_SESSION_BUS_ADDRESS: "host", ELECTRON_RUN_AS_NODE: "1", WAYLAND_DISPLAY: "wayland-0",
+    XDG_SESSION_TYPE: "wayland", GDK_BACKEND: "wayland", QT_QPA_PLATFORM: "wayland", AT_SPI_BUS_ADDRESS: "host",
+  } });
   assert.equal(appLaunch.ok, true, appLaunch.message);
   assert.match(appLaunch.message, /DISPLAY=:90/);
 
+  const app = spawned.find((s) => s.cmd === "fake-app");
+  assert.equal(appLaunch.pid, app.proc.pid);
+  assert.equal(app.opts.env.DISPLAY, ":90");
+  assert.equal(app.opts.env.XAUTHORITY, XAUTHORITY);
+  assert.equal(app.opts.env.DBUS_SESSION_BUS_ADDRESS, DBUS_SESSION_BUS_ADDRESS);
+  assert.equal(app.opts.env.ELECTRON_RUN_AS_NODE, undefined);
+  assert.equal(app.opts.env.WAYLAND_DISPLAY, undefined);
+  assert.equal(app.opts.env.AT_SPI_BUS_ADDRESS, undefined);
+  assert.equal(app.opts.env.XDG_SESSION_TYPE, "x11");
+  assert.equal(app.opts.env.GDK_BACKEND, "x11");
+  assert.equal(app.opts.env.QT_QPA_PLATFORM, "xcb");
+  const wrong = await session.launchApp("other-app");
+  assert.equal(wrong.ok, false);
+  assert.match(wrong.message, /未在独立桌面确认/);
+  assert.equal(spawned.at(-1).proc.killed, true);
+  const missing = await session.launchApp("missing-app");
+  assert.equal(missing.ok, false);
+  assert.equal(app.proc.killed, false);
+  assert.equal((await session.client.callTool("get_desktop_state", {})).text, "called:get_desktop_state::90");
   await provider.stopAll();
+  await assert.rejects(fs.access(XAUTHORITY));
   assert.ok(spawned.every((s) => s.proc.killed));
 });
 
@@ -252,7 +319,8 @@ test("createLinuxIsolatedDesktopProvider 并发调用同一 sessionKey 只拉起
   const xSockets = new Set();
   const provider = createLinuxIsolatedDesktopProvider(server, {
     platform: "linux",
-    which: async (bin) => (bin === "Xvfb" ? "/usr/bin/Xvfb" : null),
+    which: findBinary,
+    execProc: checkDesktop,
     pathExists: (p) => xSockets.has(p),
     spawnProc: (cmd, args = []) => {
       const proc = createFakeProcess(20000 + displays.length);

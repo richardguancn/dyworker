@@ -20,6 +20,7 @@ export interface LinuxComputerUseRuntimeLike {
     structuredContent?: any;
     observationId?: string;
   }>;
+  isScreenLocked?: () => boolean;
   getIsolatedStatus?: (sessionKey?: string) => Promise<any>;
 }
 
@@ -36,7 +37,6 @@ const CAPABILITIES = {
     "listApps",
     "findApps",
     "getApp",
-    "launchApp",
     "listWindows",
     "getState",
     "screenshot",
@@ -47,9 +47,6 @@ const CAPABILITIES = {
     "pressKey",
     "scroll",
     "drag",
-    "mouseMove",
-    "show",
-    "activate",
   ],
   appLevelAccessibility: false,
   keyboard: ["window"],
@@ -57,7 +54,7 @@ const CAPABILITIES = {
   coordinateSpace: "screenshot-pixels",
 } as const;
 
-function parsePngDimensions(base64: string): { width: number; height: number } {
+function parsePngDimensions(base64: string) {
   try {
     const buf = Buffer.from(base64, "base64");
     if (buf.length >= 24 && buf.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) {
@@ -66,10 +63,10 @@ function parsePngDimensions(base64: string): { width: number; height: number } {
       if (width > 0 && height > 0) return { width, height };
     }
   } catch {}
-  return { width: 1280, height: 800 };
+  return undefined;
 }
 
-function normalizeBounds(raw: any, fallbackWidth = 1280, fallbackHeight = 800) {
+function normalizeBounds(raw: any, fallbackWidth = 0, fallbackHeight = 0) {
   const src = raw && typeof raw === "object" ? (raw.bounds && typeof raw.bounds === "object" ? raw.bounds : raw) : {};
   const x = Number.isFinite(Number(src.x)) ? Number(src.x) : 0;
   const y = Number.isFinite(Number(src.y)) ? Number(src.y) : 0;
@@ -91,54 +88,9 @@ function extractObservationId(res: { observationId?: string; result: string }): 
   return matched?.[1]?.trim() || undefined;
 }
 
-function parseAppsFromResult(res: { result: string; structuredContent?: any }, isolated: boolean) {
-  const scApps: any[] = Array.isArray(res.structuredContent?.apps) ? res.structuredContent.apps : [];
-  if (scApps.length > 0) {
-    return scApps
-      .filter((app) => app && app.running !== false)
-      .map((app) => {
-        const pid = Number.isInteger(Number(app.pid)) && Number(app.pid) > 0 ? Number(app.pid) : undefined;
-        const name = String(app.name || app.app_name || (pid !== undefined ? `PID ${pid}` : "Application"));
-        const identity = String(app.bundle_id || app.identity || (pid !== undefined ? String(pid) : name));
-        const rawId = isolated ? `isolated:${pid ?? name}` : String(pid ?? identity);
-        return {
-          id: rawId,
-          identity: isolated ? rawId : identity,
-          name,
-          isRunning: true as const,
-          ...(pid !== undefined ? { pid } : {}),
-          _isolated: isolated,
-        };
-      });
-  }
-
-  // 纯文本回退解析（兼容自定义 mock list_apps 输出）
-  const rows: any[] = [];
-  for (const line of String(res.result || "").split(/\r?\n/)) {
-    const trimmed = line.trim();
-    if (!trimmed) continue;
-    const pidMatch = /(?:pid[=:\s]+|\(pid\s+)(\d+)/i.exec(trimmed);
-    const pid = pidMatch ? Number(pidMatch[1]) : undefined;
-    const nameMatch = /^[-*]?\s*([^\(\n]+?)\s*(?:\(|pid[=:\s]|$)/i.exec(trimmed);
-    const name = (nameMatch?.[1] || trimmed).trim();
-    if (!name || /目前没有|running apps/i.test(name)) continue;
-    const rawId = isolated ? `isolated:${pid ?? name}` : String(pid ?? name);
-    rows.push({
-      id: rawId,
-      identity: rawId,
-      name,
-      isRunning: true as const,
-      ...(pid !== undefined ? { pid } : {}),
-      _isolated: isolated,
-    });
-  }
-  return rows;
-}
-
 function parseWindowsFromResult(
   res: { result: string; structuredContent?: any },
   fallbackAppName: string,
-  fallbackPid?: number,
 ) {
   let scWindows: any[] = Array.isArray(res.structuredContent?.windows) ? res.structuredContent.windows : [];
   if (scWindows.length === 0) {
@@ -149,7 +101,8 @@ function parseWindowsFromResult(
     } catch {}
   }
   return scWindows
-    .filter((win) => win && (win.window_id != null || win.windowId != null))
+    .filter((win) => win && Number.isSafeInteger(Number(win.window_id ?? win.windowId))
+      && Number(win.window_id ?? win.windowId) > 0 && Number.isSafeInteger(Number(win.pid)) && Number(win.pid) > 0)
     .map((win) => ({
       windowId: String(win.window_id ?? win.windowId),
       appName: String(win.app_name || win.appName || fallbackAppName),
@@ -157,7 +110,8 @@ function parseWindowsFromResult(
       bounds: normalizeBounds(win),
       isOnScreen: win.is_on_screen !== false,
       onCurrentSpace: win.on_current_space === undefined ? true : Boolean(win.on_current_space),
-      _pid: Number.isInteger(Number(win.pid)) ? Number(win.pid) : fallbackPid,
+      _pid: Number(win.pid),
+      _focused: win.focused === true || win.is_focused === true,
     }));
 }
 
@@ -175,13 +129,19 @@ function toCuaError(err: any): { code: string; message: string } {
 export function createLinuxCuaProvider(options: LinuxCuaProviderOptions) {
   const { computerUse, getSessionContext } = options;
 
+  const fallbackRunId = randomUUID();
   const currentCtx = (): LinuxCuaCallContext => {
     const c = getSessionContext?.();
     return {
       sessionId: c?.sessionId || "default",
-      runId: c?.runId || randomUUID(),
+      runId: c?.runId || fallbackRunId,
       signal: c?.signal,
     };
+  };
+
+  const currentScope = () => {
+    const { sessionId, runId } = currentCtx();
+    return JSON.stringify([sessionId, runId]);
   };
 
   const callTool = async (action: string, args: Record<string, any> = {}, isolated = false) => {
@@ -222,7 +182,7 @@ export function createLinuxCuaProvider(options: LinuxCuaProviderOptions) {
         let closed = false;
         let handleCounter = 0;
 
-        const apps = new Map<string, { pid?: number; name: string; isolated: boolean; id: string }>();
+        const apps = new Map<string, { pid: number; name: string; isolated: boolean; scope: string }>();
         const windowStates = new Map<string, {
           appHandle: string;
           windowId: string;
@@ -230,6 +190,7 @@ export function createLinuxCuaProvider(options: LinuxCuaProviderOptions) {
           isolated: boolean;
           observationId?: string;
           hasScreenshot: boolean;
+          focusedToken?: string;
           bounds: { x: number; y: number; width: number; height: number };
           cursorOrigin?: { x: number; y: number; scale: number };
         }>();
@@ -249,42 +210,32 @@ export function createLinuxCuaProvider(options: LinuxCuaProviderOptions) {
           stdout.write(`${JSON.stringify(frame)}\n`);
         };
 
-        const collectApps = async (includeIsolated = true) => {
-          const hostRes = await callTool("list_apps", {}, false);
-          if (!hostRes.ok) throw Object.assign(new Error(hostRes.result), { code: "APP_LIST_FAILED" });
-          const list = parseAppsFromResult(hostRes, false);
-
-          if (includeIsolated && computerUse.getIsolatedStatus) {
-            try {
-              const iso = await computerUse.getIsolatedStatus();
-              const hasActiveIsolated = Boolean(iso?.active || (Array.isArray(iso?.sessions) && iso.sessions.length > 0));
-              if (hasActiveIsolated) {
-                const isoRes = await callTool("list_windows", {}, true);
-                if (isoRes.ok) {
-                  const seenPids = new Set<number>();
-                  for (const w of parseWindowsFromResult(isoRes, "IsolatedApp")) {
-                    if (w._pid && !seenPids.has(w._pid)) {
-                      seenPids.add(w._pid);
-                      list.push({
-                        id: `isolated:${w._pid}`,
-                        identity: `isolated:${w._pid}`,
-                        name: w.appName,
-                        isRunning: true as const,
-                        pid: w._pid,
-                        _isolated: true,
-                      });
-                    }
-                  }
-                }
+        const collectApps = async (desktop?: "host" | "isolated") => {
+          const list = new Map<string, { id: string; identity: string; name: string; isRunning: true; pid: number; _isolated: boolean }>();
+          const collect = async (isolated: boolean) => {
+            const res = await callTool("list_windows", { on_screen_only: true }, isolated);
+            if (!res.ok) throw Object.assign(new Error(res.result), { code: "WINDOW_LIST_FAILED" });
+            for (const win of parseWindowsFromResult(res, "")) {
+              const pid = win._pid;
+              const id = isolated ? `isolated:${pid}` : String(pid);
+              if (win.isOnScreen && !list.has(id)) {
+                list.set(id, { id, identity: id, name: win.appName || win.title || `PID ${pid}`,
+                  isRunning: true, pid, _isolated: isolated });
               }
-            } catch {}
+            }
+          };
+          if (desktop !== "isolated" && !(desktop === undefined && computerUse.isScreenLocked?.())) await collect(false);
+          if (desktop !== "host" && computerUse.getIsolatedStatus) {
+            const key = currentScope();
+            const iso = await computerUse.getIsolatedStatus(key);
+            if (iso?.sessions?.some((s: any) => s.sessionKey === key)) await collect(true);
           }
-          return list;
+          return [...list.values()];
         };
 
         const resolveTargetApp = (appHandle: string) => {
           const entry = apps.get(appHandle);
-          if (!entry) {
+          if (!entry || entry.scope !== currentScope()) {
             throw Object.assign(new Error(`Invalid appHandle: ${appHandle}`), { code: "APP_ACCESS_REQUIRED" });
           }
           return entry;
@@ -293,7 +244,18 @@ export function createLinuxCuaProvider(options: LinuxCuaProviderOptions) {
         const fetchWindowsForApp = async (app: { pid?: number; name: string; isolated: boolean }) => {
           const res = await callTool("list_windows", app.pid ? { pid: app.pid } : { app: app.name }, app.isolated);
           if (!res.ok) throw Object.assign(new Error(res.result), { code: "WINDOW_LIST_FAILED" });
-          return parseWindowsFromResult(res, app.name, app.pid);
+          return parseWindowsFromResult(res, app.name).filter((win) => win._pid === app.pid);
+        };
+
+        const chooseWindow = (wins: ReturnType<typeof parseWindowsFromResult>, windowId?: string) => {
+          const candidates = wins.filter((w) => w.isOnScreen && (windowId === undefined || w.windowId === windowId));
+          if (candidates.length > 1) {
+            throw Object.assign(new Error("匹配到多个窗口，请先查看窗口标题并指定窗口编号。"), { code: "AMBIGUOUS_WINDOW" });
+          }
+          if (!candidates.length) {
+            throw Object.assign(new Error("没有找到属于该应用的可见目标窗口，请重新选择。"), { code: "WINDOW_NOT_FOUND" });
+          }
+          return candidates[0].windowId;
         };
 
         const refreshObservation = async (
@@ -303,7 +265,10 @@ export function createLinuxCuaProvider(options: LinuxCuaProviderOptions) {
           needsScreenshot: boolean,
           maxElements?: number,
           maxDepth?: number,
+          knownWindows?: ReturnType<typeof parseWindowsFromResult>,
         ) => {
+          windowStates.clear();
+          chooseWindow(knownWindows ?? await fetchWindowsForApp(app), windowId);
           const pid = app.pid;
           if (!pid) {
             throw Object.assign(new Error(`应用「${app.name}」缺少有效 PID，请先 listWindows 或重新选择`), { code: "WINDOW_NOT_FOUND" });
@@ -322,24 +287,35 @@ export function createLinuxCuaProvider(options: LinuxCuaProviderOptions) {
           );
           if (!res.ok) throw Object.assign(new Error(res.result), { code: "WINDOW_OBSERVATION_FAILED" });
 
-          const obsId = extractObservationId(res) || randomUUID();
+          const obsId = extractObservationId(res);
+          if (!obsId) throw Object.assign(new Error("缺少有效的窗口观察编号，请重新读取。"), { code: "WINDOW_OBSERVATION_FAILED" });
           const img = Array.isArray(res.images) ? res.images[0] : undefined;
           const dims = img?.data ? parsePngDimensions(img.data) : undefined;
           const sc = res.structuredContent;
-          const bounds = normalizeBounds(sc, dims?.width ?? 1280, dims?.height ?? 800);
+          if ((sc?.pid != null && Number(sc.pid) !== pid) || (sc?.window_id != null && String(sc.window_id) !== windowId)) {
+            throw Object.assign(new Error("目标窗口已变化，请重新选择。"), { code: "WINDOW_NOT_FOUND" });
+          }
+          if (needsScreenshot && (!dims || sc?.screenshot_frame_valid === false)) {
+            throw Object.assign(new Error("无法确认当前窗口的截图尺寸，请重新截图。"), { code: "SCREENSHOT_UNAVAILABLE" });
+          }
+          const focused = Array.isArray(sc?.elements)
+            ? sc.elements.filter((el: any) => (el?.focused === true || el?.is_focused === true)
+              && el.editable !== false && /^(text|text[ _-]?field|entry|edit|textarea|textbox)$/i.test(el.role))
+            : [];
           const origin = sc?.window_bounds ?? sc?.windowBounds ?? sc?.bounds ?? sc;
-          const scale = Number(sc?.screenshot_scale ?? sc?.screenshotScale);
+          const bounds = normalizeBounds(origin);
+          const scale = Number(sc?.screenshot_scale ?? sc?.screenshotScale ?? sc?.frame_scale);
 
           const key = stateKey(appHandle, windowId);
-          const prev = windowStates.get(key);
           const next = {
             appHandle,
             windowId,
             pid,
             isolated: app.isolated,
             observationId: obsId,
-            hasScreenshot: Boolean(img?.data || prev?.hasScreenshot),
-            bounds,
+            hasScreenshot: Boolean(dims),
+            focusedToken: focused.length === 1 ? focused[0].element_token : undefined,
+            bounds: dims ? { ...bounds, ...dims } : bounds,
             cursorOrigin: !app.isolated && Number.isFinite(origin?.x) && Number.isFinite(origin?.y)
               ? { x: origin.x, y: origin.y, scale: Number.isFinite(scale) && scale > 0 ? scale : 1 }
               : undefined,
@@ -365,14 +341,17 @@ export function createLinuxCuaProvider(options: LinuxCuaProviderOptions) {
 
         const handleMethod = async (id: string, method: string, params: Record<string, any> = {}, wantsPrepare = false) => {
           if (method === "getCapabilities") {
+            const sessionLocked = computerUse.isScreenLocked?.() ?? null;
+            const probe = sessionLocked ? undefined : await callTool("check_permissions");
+            const sc = probe?.ok ? probe.structuredContent : undefined;
             return {
-              permissions: { accessibility: true, screenRecording: true },
-              sessionLocked: false,
+              permissions: { accessibility: sc?.atspi === true, screenRecording: sc?.x11 === true },
+              sessionLocked,
             };
           }
 
           if (method === "listApps") {
-            const list = await collectApps(true);
+            const list = await collectApps();
             return list.map(({ _isolated: _ignored, ...row }) => row);
           }
 
@@ -382,7 +361,7 @@ export function createLinuxCuaProvider(options: LinuxCuaProviderOptions) {
               throw Object.assign(new Error("Whitespace-only query is not allowed"), { code: "INVALID_QUERY" });
             }
             const q = typeof rawQuery === "string" ? rawQuery.toLowerCase() : "";
-            const list = await collectApps(true);
+            const list = await collectApps();
             const matched = q
               ? list.filter((item) => item.name.toLowerCase().includes(q) || item.id.toLowerCase().includes(q))
               : list;
@@ -396,16 +375,18 @@ export function createLinuxCuaProvider(options: LinuxCuaProviderOptions) {
           }
 
           if (method === "getApp") {
-            const selector = String(params.selector || "");
+            const selector = String(params.selector || "").trim();
             const forceIsolated = selector.startsWith("isolated:");
-            const cleanSelector = forceIsolated ? selector.slice("isolated:".length) : selector;
-            const list = await collectApps(true);
-            const found = list.find((item) => {
-              if (forceIsolated && !item._isolated) return false;
-              if (item.id === selector || item.identity === selector) return true;
-              if (item.pid !== undefined && String(item.pid) === cleanSelector) return true;
-              return item.name === cleanSelector || item.name.toLowerCase().includes(cleanSelector.toLowerCase());
-            });
+            const query = (forceIsolated ? selector.slice("isolated:".length) : selector).trim().toLowerCase();
+            if (!query) throw Object.assign(new Error("请指定应用名称或编号。"), { code: "INVALID_QUERY" });
+            const list = await collectApps(forceIsolated ? "isolated" : "host");
+            const exact = list.filter((item) => item.name.toLowerCase() === query);
+            const matches = /^\d+$/.test(query) ? list.filter((item) => String(item.pid) === query)
+              : exact.length ? exact : list.filter((item) => item.name.toLowerCase().includes(query));
+            if (matches.length > 1) {
+              throw Object.assign(new Error("找到多个匹配的应用，请从应用列表选择具体编号。"), { code: "AMBIGUOUS_APP" });
+            }
+            const found = matches[0];
             if (!found) {
               throw Object.assign(new Error(`Application not found: ${selector}`), { code: "APP_NOT_FOUND" });
             }
@@ -415,7 +396,7 @@ export function createLinuxCuaProvider(options: LinuxCuaProviderOptions) {
               pid: found.pid,
               name: found.name,
               isolated: Boolean(found._isolated),
-              id: found.id,
+              scope: currentScope(),
             });
             return {
               appHandle,
@@ -428,30 +409,22 @@ export function createLinuxCuaProvider(options: LinuxCuaProviderOptions) {
             };
           }
 
-          if (method === "launchApp") {
-            const app = resolveTargetApp(String(params.appHandle));
-            return { appHandle: String(params.appHandle), name: app.name, running: true };
+          if (["launchApp", "show", "activate", "mouseMove"].includes(method)) {
+            throw Object.assign(new Error(`Linux 当前不支持 ${method}，未执行。`), { code: "UNSUPPORTED_METHOD" });
           }
 
           if (method === "listWindows") {
             const app = resolveTargetApp(String(params.appHandle));
             const wins = await fetchWindowsForApp(app);
-            return wins.map(({ _pid: _p, ...win }) => win);
+            return wins.map(({ _pid: _p, _focused: _f, ...win }) => win);
           }
 
           if (method === "getState") {
             const appHandle = String(params.appHandle);
             const app = resolveTargetApp(appHandle);
             const wins = await fetchWindowsForApp(app);
-            const cleanWins = wins.map(({ _pid: _p, ...win }) => win);
-            const targetWinId = params.windowId !== undefined
-              ? String(params.windowId)
-              : cleanWins[0]?.windowId;
-            if (!targetWinId) {
-              throw Object.assign(new Error(`应用「${app.name}」当前没有可见窗口`), { code: "WINDOW_NOT_FOUND" });
-            }
-            if (!app.pid && wins[0]?._pid) app.pid = wins[0]._pid;
-
+            const cleanWins = wins.map(({ _pid: _p, _focused: _f, ...win }) => win);
+            const targetWinId = chooseWindow(wins, params.windowId === undefined ? undefined : String(params.windowId));
             const { res, state } = await refreshObservation(
               appHandle,
               targetWinId,
@@ -459,11 +432,12 @@ export function createLinuxCuaProvider(options: LinuxCuaProviderOptions) {
               false,
               params.maxElements,
               params.maxDepth,
+              wins,
             );
             return {
               appHandle,
               windowId: targetWinId,
-              focusedWindowId: cleanWins[0]?.windowId ?? null,
+              focusedWindowId: wins.find((w) => w._focused)?.windowId ?? null,
               snapshotId: state.observationId!,
               tree: res.result,
               windows: cleanWins,
@@ -495,19 +469,6 @@ export function createLinuxCuaProvider(options: LinuxCuaProviderOptions) {
             };
           }
 
-          if (method === "show") {
-            return {
-              dispatched: true,
-              windowId: params.windowId !== undefined ? String(params.windowId) : null,
-              foregroundChanged: false,
-            };
-          }
-
-          if (method === "activate") {
-            // Linux 后台模式下不抢占用户宿主机前台焦点
-            return { dispatched: false, foregroundChanged: false };
-          }
-
           // 仅换算给宿主显示的指针，底层操作仍使用原截图坐标。
           const preparePointer = (origin: { x: number; y: number; scale: number } | undefined,
             x: number, y: number, gesture: Record<string, any>) => {
@@ -524,28 +485,11 @@ export function createLinuxCuaProvider(options: LinuxCuaProviderOptions) {
               },
             });
           };
-          if (method === "mouseMove") {
-            const state = windowStates.get(stateKey(String(params.appHandle), String(params.windowId)));
-            if (state && typeof params.x === "number" && typeof params.y === "number") {
-              const x = params.relative ? params.x * state.bounds.width / 1000 : params.x;
-              const y = params.relative ? params.y * state.bounds.height / 1000 : params.y;
-              preparePointer(state.cursorOrigin, x, y, { kind: "move" });
-            }
-            return { dispatched: true, foregroundChanged: false, hoverRoute: "accessibility", systemPointerMoved: false };
-          }
-
           // 以下均属于窗口动作（需要 appHandle + windowId + observation_id）
           const appHandle = String(params.appHandle);
           const app = resolveTargetApp(appHandle);
-          let windowId = params.windowId !== undefined ? String(params.windowId) : undefined;
-          if (!windowId) {
-            const wins = await fetchWindowsForApp(app);
-            windowId = wins[0]?.windowId;
-            if (!app.pid && wins[0]?._pid) app.pid = wins[0]._pid;
-          }
-          if (!windowId) {
-            throw Object.assign(new Error(`应用「${app.name}」当前没有可操作窗口`), { code: "WINDOW_NOT_FOUND" });
-          }
+          const windowId = chooseWindow(await fetchWindowsForApp(app),
+            params.windowId === undefined ? undefined : String(params.windowId));
 
           const hasCoords = (typeof params.x === "number" && typeof params.y === "number")
             || (typeof params.fromX === "number" && typeof params.toX === "number");
@@ -659,11 +603,15 @@ export function createLinuxCuaProvider(options: LinuxCuaProviderOptions) {
           }
 
           if (method === "typeText") {
+            if (!app.isolated && !state.focusedToken) {
+              throw Object.assign(new Error("无法确认正在接收文字的输入框，未输入。请读取控件并用 setValue 指定字段，或在独立桌面输入。"), { code: "INPUT_TARGET_UNKNOWN" });
+            }
             const res = await callTool("type_text", {
               pid,
               window_id: Number(windowId),
               observation_id: obsId,
               text: String(params.text ?? ""),
+              ...(!app.isolated ? { element_token: state.focusedToken } : {}),
             }, app.isolated);
             consumeObservation();
             if (!res.ok) throw Object.assign(new Error(res.result), { code: "LINUX_CUA_ERROR" });
@@ -735,7 +683,7 @@ export function createLinuxCuaProvider(options: LinuxCuaProviderOptions) {
 
       const linuxGuidance = COMMON_GUIDANCE.replace(
         PLATFORM_INPUT_NOTES,
-        "On Linux, Computer Use executes in background window mode or isolated Xvfb/Docker desktop without taking over the system mouse or keyboard. Use launch_isolated_app before cua.getApp('isolated:...') when running an app inside an isolated desktop.\n\n",
+        "On Linux, Computer Use executes in background window mode or isolated Xvfb/Docker desktop without taking over the system mouse or keyboard. Select a visible window by its exact ID. Prefer setValue on the target field, then verify the result. Use launch_isolated_app before selecting an isolated app by its isolated:PID ID. Never retry an uncertain write without checking.\n\n",
       );
 
       installCua(ctx, config, {

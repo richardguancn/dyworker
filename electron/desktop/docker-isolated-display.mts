@@ -16,7 +16,8 @@ import {
 
 const execFileAsync = promisify(execFile);
 
-export const DEFAULT_ISOLATED_DOCKER_IMAGE = "dyworker-isolated-desktop:1";
+const CUA_DRIVER_VERSION = "0.84.1";
+export const DEFAULT_ISOLATED_DOCKER_IMAGE = `dyworker-isolated-desktop:cua-${CUA_DRIVER_VERSION}`;
 const CONTAINER_BRIDGE_PORT = 17990;
 
 export interface DockerDisplayDeps {
@@ -35,7 +36,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \\
   && rm -rf /var/lib/apt/lists/*
 WORKDIR /opt/dyworker-bridge
 RUN npm init -y >/dev/null 2>&1 \\
-  && npm install --omit=dev @trycua/cua-driver @modelcontextprotocol/sdk
+  && npm install --omit=dev @trycua/cua-driver@${CUA_DRIVER_VERSION} @modelcontextprotocol/sdk
 COPY bridge.mjs /opt/dyworker-bridge/bridge.mjs
 COPY entrypoint.sh /opt/dyworker-bridge/entrypoint.sh
 RUN chmod +x /opt/dyworker-bridge/entrypoint.sh

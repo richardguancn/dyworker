@@ -15,6 +15,18 @@ const path = require("node:path");
 const fs = require("node:fs");
 const { stageKoffiNative } = require('./koffi-native.cjs');
 const { stageCuaDriverNative } = require('./cua-native.cjs');
+const { listPackage } = require('@electron/asar');
+
+// 检查实际归档。平台单独设置排除规则可能令打包器额外匹配整个工作目录。
+function checkAppArchive(archive) {
+  for (const entry of listPackage(archive)) {
+    const file = entry.replaceAll('\\', '/').replace(/^\//, '');
+    const expected = /^(?:package\.json$|dist$|dist\/(?:client|electron)(?:\/|$)|(?:node_modules|builtin-plugins)(?:\/|$))/.test(file);
+    if (!expected || /(?:^|\/)\.env(?:$|\.)|\.(?:p8|p12|pfx|key\.pem)$/i.test(file)) {
+      throw new Error('安装包中发现非运行文件或敏感文件，已停止打包：' + file);
+    }
+  }
+}
 
 exports.default = async function afterPack(context) {
   const { Arch } = require('builder-util');
@@ -24,6 +36,7 @@ exports.default = async function afterPack(context) {
   const isMac = context.electronPlatformName === "darwin" || context.electronPlatformName === "mas";
   const resources = isMac ? path.join(appPath, 'Contents', 'Resources') : path.join(context.appOutDir, 'resources');
   const unpackedDir = path.join(resources, 'app.asar.unpacked');
+  checkAppArchive(path.join(resources, 'app.asar'));
 
   if (fs.existsSync(unpackedDir)) {
     stageCuaDriverNative({
@@ -36,6 +49,27 @@ exports.default = async function afterPack(context) {
 
   // Mac App Store 沙箱版严禁夹带跨应用控制与提权组件，由运行期自动降级关闭。
   if (context.electronPlatformName === "mas") return;
+
+  if (context.electronPlatformName === "linux" && arch === "arm64") {
+    // Electron 在 Linux 上加载的 GLib 会和 Sharp 原生库冲突。使用 Sharp 内置的 WebAssembly 回退。
+    // https://sharp.pixelplumbing.com/install/#electron-and-linux
+    const { version } = require(path.join(unpackedDir, "node_modules/sharp/package.json"));
+    for (const file of [
+      "dist/electron/computer-use.mjs",
+      "dist/electron/desktop/linux-isolated-worker.mjs",
+      "dist/electron/desktop/remote-isolated-bridge.mjs",
+      "node_modules/@emnapi/runtime/index.js",
+      "node_modules/tslib/tslib.js",
+      "node_modules/@img/sharp-wasm32/index.cjs",
+      `node_modules/@img/sharp-wasm32/lib/sharp-wasm32-${version}.node.js`,
+      `node_modules/@img/sharp-wasm32/lib/sharp-wasm32-${version}.node.wasm`,
+    ]) {
+      if (!fs.existsSync(path.join(unpackedDir, file))) throw new Error(`Linux ARM64 桌面操作缺少 ${file}，拒绝打包。`);
+    }
+    if (fs.existsSync(path.join(unpackedDir, "node_modules/@img/sharp-linux-arm64/package.json"))) {
+      throw new Error("Linux ARM64 包含与 Electron 冲突的 Sharp 原生库，请检查打包排除项。");
+    }
+  }
 
   if (isMac) {
     const helpers = path.join(context.packager.projectDir, "dist/electron/Helpers");

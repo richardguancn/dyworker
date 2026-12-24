@@ -75,8 +75,11 @@ exports.stageCuaDriverNative = function stageCuaDriverNative({ projectDir, unpac
   }
 
   const packagedCoreDir = path.join(scopeDir, 'cua-driver');
-  if (!existsSync(path.join(packagedCoreDir, 'package.json'))) {
+  if (!existsSync(path.join(packagedCoreDir, 'package.json')) || !existsSync(path.join(packagedCoreDir, 'dist/index.js'))) {
     throw new Error('应用包缺少 @trycua/cua-driver 核心文件，拒绝打包。');
+  }
+  if (readPackage(packagedCoreDir).version !== nativePkg.version) {
+    throw new Error('应用包中的 @trycua/cua-driver 与目标平台原生依赖版本不一致，拒绝打包。');
   }
 
   const targetShortName = target.pkg.split('/')[1];

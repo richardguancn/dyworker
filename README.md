@@ -70,11 +70,11 @@ DeepSeek 官方预设使用 `deepseek-flash`（[2026-12-14 更新至 V4.1-Flash-
 
 ### 🖥️ 本机操作与国产化支持
 
-- 本机应用操作基于 [Cua Driver (`@trycua/cua-driver`)](https://github.com/trycua/cua) 实现跨平台后台操控，可查看和操作 macOS、Windows 和 Linux 上正在运行的应用，随 DYWorker 安装包分发，无需外部插件。
-- 本机操作默认严格锁定在后台窗口上下文（不置前、不向用户当前正在交互的前台窗口发送键鼠、禁止剪贴板及切窗快捷键），绝不静默占用系统鼠标与键盘；若目标控件不支持后台无感投递，会安全拒绝并提示改用 `element_token`、`set_value`、`invoke_menu` 或 `browser__*`。只有在宿主机启动前显式设置 `DYWORKER_CUA_ALLOW_SHARED_INPUT=1` 且人工确认后，才允许按需授权前台交互。
-- Linux 下进一步提供轻量化 `Xvfb` 独立隔离桌面模式（无需 Docker/VM），可在隔离显示器上全能执行无障碍缺失应用的点击、拖拽与快捷键，对主桌面鼠键 0 占用。
-- 原生支持麒麟 V10（ARM64，需 `glibc >= 2.30`）和 UOS：一条命令打出 `.deb` 安装包，直接安装。
-- macOS 13 或更新版本可使用本机应用操作。独立助手 DYWorker Computer Use 需要 macOS 14 或更新版本。首次使用或从旧助手切换时，请在「设置 → 安全授权 → Computer Use」中为 DYWorker Computer Use.app 开启辅助功能和屏幕录制。Linux 需要已登录的图形会话和系统无障碍组件。
+- 本机应用操作使用 [Cua Driver](https://github.com/trycua/cua/releases/tag/cua-driver-rs-v0.84.1) 0.84.1。桌面端和命令行工具使用相同版本，各系统能执行的动作取决于应用和桌面环境。
+- Linux 主桌面优先操作可见的后台窗口。遇到同名应用时按应用编号选择，再根据标题确认窗口。当前台窗口无法确认、目标应用正在前台或屏幕已锁定时，后台操作会暂停。填写表单优先指定输入框并核对写入结果。
+- 需要键盘快捷键、拖动或操作自绘界面时，可在独立桌面打开新窗口。独立桌面有自己的显示、窗口管理器和会话总线，仍以当前用户的权限访问文件。它不保证复用主桌面的登录状态，也不能把已经打开的原窗口直接搬过去。部分应用只允许一个实例，如果无法确认新窗口归属，操作会停止。
+- 在 Linux ARM64 上，已用 Debian 11 的 X11 环境验证中文输入、点击和截图。麒麟 V10 的具体版本、桌面会话和目标应用仍需分别验证。
+- macOS 13 或更新版本可使用本机应用操作。独立助手 DYWorker Computer Use 需要 macOS 14 或更新版本。首次使用或从旧助手切换时，请在「设置 → 安全授权 → Computer Use」中为 DYWorker Computer Use.app 开启辅助功能和屏幕录制。Linux 主桌面需要已登录的图形会话和系统无障碍组件。
 - 系统级能力通过 systemd-logind / freedesktop D-Bus 对接，麒麟/UOS 上尽力支持，不支持时静默降级，不会报错崩溃。
 
 ### 🔍 执行过程与文件审阅
@@ -155,7 +155,10 @@ Windows 和 Linux 安装包的应用图标由 `package.json` 中的 `build.win.i
 
 - **Windows**：推荐在 Windows 10/11 的 PowerShell 中执行 `npm ci && npm run package:windows:x64`。未签名的安装程序可能触发 SmartScreen 提示，正式公开发布时建议配置 Windows 代码签名证书后再打包（证书和密码不要写入仓库）。
 - **macOS**：`npm run package:mac` 使用当前 Mac 的处理器架构生成 `.dmg` 和 `.zip`。正式发布并自动更新时需要使用有效的 Apple 签名。
-- **Linux ARM64 / 麒麟 V10**：`npm run package:linux:arm64` 生成 `.AppImage` 和 `.deb` 安装包。桌面操控需要 Python 3、PyGObject、GTK 和 AT-SPI。安装 deb 时由包管理器处理这些依赖；使用 AppImage 时需要系统已安装。Wayland 的截图和坐标操作取决于桌面环境。Linux 默认只读取目标应用的控件，使用当前桌面的截图、鼠标和键盘时需另行确认。
+- **Linux ARM64 / 麒麟 V10** 可用 `npm run package:linux:arm64` 生成 `.AppImage` 和 `.deb`。跨架构构建需要安装与核心包版本匹配的 `@trycua/cua-driver-linux-arm64-gnu`。打包时会检查驱动、工作进程及截图组件。Linux ARM64 安装包使用 Sharp 的 WebAssembly 实现，避开 [Electron 与原生图像库的兼容问题](https://sharp.pixelplumbing.com/install/#electron-and-linux)。
+  - 推荐在 X11 会话中使用。控件读取需要 GTK、AT-SPI 等组件，前台窗口检查依赖 `x11-utils` 中的 `xprop`。Wayland 下无法可靠确认前台窗口时，主桌面的写入和点击会暂停。
+  - 桌面自动化脚本需要可用的文件隔离机制。安装包声明了 `bubblewrap` 依赖。若系统策略禁用它且内核不支持可用的 Landlock，脚本会停止。请保留系统安全设置。
+  - 本地独立桌面还需要 `xvfb`、`dbus-daemon`、`dbus-send`、`xprop` 和窗口管理器（推荐 `openbox`）。精简安装可能跳过推荐包 `xvfb` 与 `openbox`。使用 AppImage 时需自行准备系统依赖。不会自动改用免认证的 Xvnc。
 - 最可靠的发布方式是在对应系统上打包：Windows 包在 Windows 上生成，macOS 包在 macOS 上生成，Linux 包在 Linux 上生成。
 
 ### GitHub 标签发布与自动更新

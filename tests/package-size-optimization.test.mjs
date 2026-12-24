@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import test from 'node:test';
@@ -11,6 +12,29 @@ const pkg = require('../package.json');
 const masConfig = require('../build/mac-app-store.cjs');
 const developerIdConfig = require('../build/mac-developer-id.cjs');
 const { Minimatch } = require('minimatch');
+
+test('各平台最终打包范围仅包含应用文件，不递归收集工作目录', () => {
+  const { doMergeConfigs } = require('app-builder-lib/out/util/config/config.js');
+  const { getMainFileMatchers } = require('app-builder-lib/out/fileMatcher.js');
+  for (const [name, raw, platform] of [
+    ['macOS', pkg.build, 'mac'], ['Windows', pkg.build, 'win'], ['Linux', pkg.build, 'linux'],
+    ['Developer ID', developerIdConfig, 'mac'], ['Mac App Store', masConfig, 'mac'],
+  ]) {
+    // 使用实际配置合并和文件选择逻辑。只读 build.files 会漏掉平台额外生成的全目录匹配器。
+    const config = doMergeConfigs([structuredClone(raw)]);
+    const out = path.resolve(root, config.directories.output);
+    const info = { projectDir: root, buildResourcesDir: 'build', config, debugLogger: { isEnabled: false } };
+    const filters = getMainFileMatchers(root, out, s => s, config[platform], { info, projectDir: root }, out, false)
+      .map(matcher => matcher.createFilter());
+    const selected = file => filters.some(filter => filter(path.resolve(root, file), { isDirectory: () => false }));
+    for (const file of ['output/old/release.dmg', 'output/signing/key.p8', '.env', 'docs/report.pdf', 'qa-tmp/recording.mp4', 'src/main.ts']) {
+      assert.equal(selected(file), false, name + ' 意外包含 ' + file);
+    }
+    for (const file of ['package.json', 'dist/client/index.html', 'dist/electron/main.mjs', 'builtin-plugins/test/client.js']) {
+      assert.equal(selected(file), true, name + ' 缺少 ' + file);
+    }
+  }
+});
 
 // 与 app-builder-lib/out/electron/ElectronFramework.js 保持一致的语言匹配语义
 function matchesElectronLanguage(wantedLanguages, fileBaseName) {
@@ -32,6 +56,27 @@ function createNodeModuleExcludeMatcher(files) {
     .map(pattern => new Minimatch(pattern.slice(1), { dot: true }));
   return relPath => excludes.some(matcher => matcher.match(relPath));
 }
+
+test('签名前拒绝归档内的旧包、私钥和本地环境文件', async t => {
+  const { createPackage } = require('@electron/asar');
+  const { Arch } = require('builder-util');
+  const afterPack = require('../build/afterPack.cjs').default;
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'dyw-archive-check-'));
+  t.after(() => fs.rmSync(folder, { recursive: true, force: true }));
+  for (const [i, file] of ['output/old.dmg', 'dist/client/key.p8', 'builtin-plugins/tool/.env', 'dist/electron/application.key.pem'].entries()) {
+    const dir = path.join(folder, String(i));
+    const source = path.join(dir, 'source');
+    const resources = path.join(dir, 'DYWorker.app/Contents/Resources');
+    fs.mkdirSync(resources, { recursive: true });
+    fs.mkdirSync(path.dirname(path.join(source, file)), { recursive: true });
+    fs.writeFileSync(path.join(source, file), 'test fixture');
+    await createPackage(source, path.join(resources, 'app.asar'));
+    await assert.rejects(afterPack({
+      electronPlatformName: 'darwin', arch: Arch.arm64, appOutDir: dir,
+      packager: { projectDir: source, appInfo: { productFilename: 'DYWorker' } },
+    }), /非运行文件或敏感文件/);
+  }
+});
 
 test('echarts 仅作为前端构建依赖，不随 Electron node_modules 重复打包', () => {
   assert.equal(pkg.dependencies.echarts, undefined, 'echarts 不应留在 dependencies 中');

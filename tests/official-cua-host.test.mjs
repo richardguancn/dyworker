@@ -265,7 +265,8 @@ test("Linux CUA Bridge：createOfficialCuaHost 端到端驱动 cua API、截图�
           structuredContent: {
             observation_id: obsId,
             window_bounds: { x: -1250, y: -430, width: 60, height: 40 },
-            screenshot_scale: 2,
+            frame_scale: 2,
+            elements: [{ element_token: "e1", role: "text", focused: true }],
             truncated: false,
           },
           ...(args.include_screenshot ? { images: [{ mimeType: "image/png", data: pngBase64 }] } : {}),
@@ -330,6 +331,7 @@ test("Linux CUA Bridge：createOfficialCuaHost 端到端驱动 cua API、截图�
     assert.equal(clickCall.args.x, 40);
     assert.equal(clickCall.args.y, 25);
     assert.equal(typeCall.args.text, "world");
+    assert.equal(typeCall.args.element_token, "e1");
 
     const obsIds = [setValueCall.args.observation_id, clickCall.args.observation_id, typeCall.args.observation_id];
     assert.equal(new Set(obsIds).size, 3, "连续动作应自动重读并刷新各自独立的 observation_id");
@@ -436,4 +438,73 @@ test("approval-context / risk / tool-summary 对 cua_run_code 分类准确", () 
   assert.equal(classify(OFFICIAL_CUA_TOOL_NAME, { code: "cua.listApps()" }).consequential, true);
   assert.equal(classify(OFFICIAL_CUA_TOOL_NAME, { code: "cua.listApps()" }).computerUseMutation, true);
   assert.equal(mcpToolLabel(OFFICIAL_CUA_TOOL_NAME), "本机应用 / cua_run_code");
+});
+
+test("Linux 只选择本次任务的可见窗口，重名、错误窗口或输入目标不明确时停止", async t => {
+  const context = { sessionId: "target", runId: "scoped" };
+  const key = JSON.stringify([context.sessionId, context.runId]);
+  const calls = [];
+  const win = (pid, window_id, app_name) => ({
+    pid, window_id, app_name, title: String(window_id), is_on_screen: true,
+    bounds: { x: 0, y: 0, width: 640, height: 480 },
+  });
+  let locked = false;
+  let mismatch = false;
+  let includeCurrent = true;
+  const runtime = {
+    isScreenLocked: () => locked,
+    async getIsolatedStatus(scope) {
+      assert.equal(scope, key);
+      return { sessions: [{ sessionKey: "unrelated" }, ...(includeCurrent ? [{ sessionKey: key }] : [])] };
+    },
+    async call(fullName, args) {
+      const name = fullName.replace("mcp__computer-use__", "");
+      calls.push({ name, args });
+      const success = structuredContent => ({ ok: true, result: "ok", structuredContent });
+      if (name === "check_permissions") return success({ x11: true, atspi: false });
+      if (name === "list_windows") {
+        return success({ windows: args.target_desktop === "isolated"
+          ? [win(900, 101, "Editor")]
+          : [win(100, 100, "Editor"), win(100, 101, "Editor"), win(200, 201, "Editor"),
+              { ...win(300, 301, "Hidden"), is_on_screen: false }] });
+      }
+      if (name === "get_window_state") {
+        return { ...success({ pid: mismatch ? 800 : args.pid, window_id: args.window_id, elements: [] }),
+          observationId: 'observed-' + calls.length };
+      }
+      return success({});
+    },
+  };
+  const host = createOfficialCuaHost({ platform: "linux", computerUseRuntime: runtime });
+  t.after(() => host.dispose());
+  const run = code => host.call({ code, description: "检查窗口选择" }, context);
+  const check = async (code, pattern) => {
+    const result = await run(code);
+    assert.match(result.result, pattern, result.result);
+  };
+  await check("console.log(JSON.stringify(await cua.getCapabilities()))", /"accessibility":false/);
+  await check("console.log((await cua.listApps()).map(x => x.id).join(','))", /100,200,isolated:900/);
+  await check("await cua.getApp('Editor')", /多个匹配的应用/);
+  await check("await cua.getApp('900')", /not found/i);
+  await check("await (await (await cua.getApp('100')).getWindow('201')).getAccessibilityTree()", /可见目标窗口/);
+  assert.equal(calls.some(c => c.name === "get_window_state"), false);
+  await check("await (await (await cua.getApp('100')).getWindow('100')).typeText('test')", /无法确认正在接收/);
+  assert.equal(calls.some(c => c.name === "type_text"), false);
+  mismatch = true;
+  await check("await (await (await cua.getApp('100')).getWindow('100')).getAccessibilityTree()", /目标窗口已变化/);
+  mismatch = false;
+  const isolated = await run("await (await (await cua.getApp('isolated:900')).getWindow('101')).typeText('麒麟')");
+  assert.equal(isolated.ok, true, isolated.result);
+  const sent = calls.filter(c => c.name === "type_text");
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].args.pid, 900);
+  assert.equal(sent[0].args.target_desktop, "isolated");
+  includeCurrent = false;
+  calls.length = 0;
+  await check("await cua.getApp('isolated:900')", /not found/i);
+  assert.ok(calls.every(c => c.name === "check_permissions"), JSON.stringify(calls));
+  calls.length = 0;
+  locked = true;
+  await check("console.log(JSON.stringify(await cua.getCapabilities()))", /"sessionLocked":true/);
+  assert.equal(calls.length, 0);
 });

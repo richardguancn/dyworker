@@ -58,6 +58,9 @@ for (const platform of ["darwin", "win32", "linux"]) {
           };
         }
         sent.push({ name, input });
+        if (name === "set_value") {
+          return { text: "ok", images: [], structuredContent: { effect: "confirmed", evidence: [{ kind: "value_readback" }] } };
+        }
         return { text: "ok", images: [] };
       },
     });

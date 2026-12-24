@@ -784,3 +784,23 @@ test('安全深度审计：snapshot_id/tree_diff/observations 解析、double_cl
 
   void runtime; void fixture; void calls; void call;
 });
+
+test('Linux 写入必须获得驱动回读确认，结果不明确时不重试', async t => {
+  const { fixture, runtime, call, calls } = harness('linux');
+  t.after(() => runtime.stopAll());
+  const submit = async structuredContent => {
+    fixture.actionResult = { text: 'ok', images: [], structuredContent };
+    const obs = await call('get_window_state', { pid, window_id: windowId });
+    return call('set_value', {
+      pid, window_id: windowId, observation_id: idOf(obs), element_token: 's00000001:1', value: '麒麟',
+    });
+  };
+  const evidence = [{ kind: 'value_readback' }];
+  assert.equal((await submit({ effect: 'confirmed', evidence })).ok, true);
+  for (const response of [{ effect: 'unverifiable' }, { effect: 'confirmed', evidence: [] }, undefined]) {
+    const result = await submit(response);
+    assert.equal(result.ok, false);
+    assert.match(result.result, /不要直接重复写入/);
+  }
+  assert.equal(calls.filter(c => c.name === 'set_value').length, 4);
+});

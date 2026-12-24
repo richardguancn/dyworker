@@ -143,9 +143,20 @@ function linuxHarness({
               apps: [
                 { name: "360极速浏览器", pid: 96832, running: true, active: false },
                 { name: "旧应用", pid: 11111, running: false, active: false },
+                { name: "无窗口的系统进程", pid: 22222, running: true, active: false },
               ],
             },
             images: [],
+          };
+        }
+        if (name === "list_windows") {
+          return {
+            text: "", images: [],
+            structuredContent: { windows: [
+              { app_name: "360极速浏览器", pid: 96832, window_id: 777, is_on_screen: true },
+              { app_name: "360极速浏览器", pid: 96832, window_id: 778, is_on_screen: true },
+              { app_name: "不可见应用", pid: 33333, window_id: 779, is_on_screen: false },
+            ] },
           };
         }
         if (name === "get_window_state") {
@@ -538,7 +549,8 @@ test("Token 优化与安全裁剪：list_apps 过滤已退出应用、屏蔽底�
   const listed = await runtime.call(prefix + "list_apps", {}, scope);
   assert.equal(listed.ok, true);
   assert.match(listed.result, /360极速浏览器 — pid 96832 \[running\]/);
-  assert.doesNotMatch(listed.result, /11111/);
+  assert.doesNotMatch(listed.result, /11111|22222|33333/);
+  assert.deepEqual(listed.structuredContent.apps.map((app) => app.pid), [96832]);
 
   for (const locale of ["zh-CN", "zh-TW", "en-US", "ja-JP", "fr-FR", "ko-KR"]) {
     const prompt = getPromptDefinition(locale).applicationSafety;

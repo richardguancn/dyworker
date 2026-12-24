@@ -1,4 +1,6 @@
+import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { promisify } from "node:util";
 import { setTimeout as delay } from "node:timers/promises";
 import {
   COMPUTER_USE_TOOL_PREFIX,
@@ -66,7 +68,7 @@ export interface IsolatedDesktopSession {
   display: string;
   backend?: string;
   client: ComputerUseClient;
-  launchApp(command: string, args?: string[], options?: { cwd?: string; env?: Record<string, string> }): Promise<{ ok: boolean; pid?: number; message: string }>;
+  launchApp(command: string, args?: string[], options?: { cwd?: string; env?: Record<string, string>; signal?: AbortSignal }): Promise<{ ok: boolean; pid?: number; message: string }>;
   captureFrame?(options?: { maxDimension?: number }): Promise<IsolatedFrameResult>;
   sendHumanInput?(input: IsolatedHumanInputEvent): Promise<{ ok: boolean; message?: string }>;
   close(): Promise<void>;
@@ -152,7 +154,7 @@ const TOOL_DESCRIPTIONS: Record<string, string> = {
   hotkey: "在后台向指定窗口发送非系统级组合键（禁止剪贴板与切窗热键）。",
   set_value: "通过无障碍接口直接写入可编辑控件的值，无需模拟键鼠。",
   invoke_menu: "直接通过无障碍接口在后台触发应用菜单项路径（不弹窗、不抢焦点）。",
-  launch_isolated_app: "在独立隔离桌面中启动应用，完全不占用主桌面鼠键。",
+  launch_isolated_app: "在独立桌面中启动应用，操作前请核对窗口。",
   get_isolated_desktop_state: "读取隔离桌面当前完整画面与窗口状态（只读）。",
 };
 
@@ -220,7 +222,7 @@ const OBSERVATION_ID_PROP = {
 const TARGET_DESKTOP_PROP = {
   type: "string",
   enum: ["host", "isolated"],
-  description: "目标桌面上下文：host 为当前桌面后台（默认），isolated 为独立隔离桌面（全功能零占用）。",
+  description: "目标桌面上下文：host 为当前桌面后台（默认），isolated 为独立桌面。",
 };
 
 const failure = (result: string) => ({ ok: false, result, images: [] as any[] });
@@ -390,6 +392,23 @@ export function withSemanticObservation(tools: any[], enabled: boolean) {
   });
 }
 
+// Linux 的 list_apps 会枚举没有窗口的进程，active 字段也不能代表当前焦点。
+async function linuxForegroundPid(env: NodeJS.ProcessEnv, signal?: AbortSignal) {
+  if (env.XDG_SESSION_TYPE === "wayland" || env.WAYLAND_DISPLAY) return undefined;
+  const xprop = promisify(execFile);
+  const options = { env, signal, timeout: 1200 };
+  try {
+    const root = await xprop("xprop", ["-root", "_NET_ACTIVE_WINDOW"], options);
+    const id = /0x[0-9a-f]+/i.exec(root.stdout)?.[0];
+    if (!id || !Number(id)) return undefined;
+    const active = await xprop("xprop", ["-id", id, "_NET_WM_PID"], options);
+    const pid = Number(/=\s*(\d+)/.exec(active.stdout)?.[1]);
+    return isPositiveInt(pid) ? pid : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function formatListAppsOutput(result: Awaited<ReturnType<ComputerUseClient["callTool"]>>) {
   const apps = result.structuredContent?.apps;
   if (!Array.isArray(apps)) return result.text;
@@ -433,7 +452,7 @@ function formatWindowStateOutput(
 
   const headerLines = [
     `观察编号：${observationId}`,
-    isolated ? `当前上下文：${isolatedLabel || "Linux 独立隔离桌面（Xvfb，零主桌面鼠键占用）"}` : "",
+    isolated ? `当前上下文：${isolatedLabel || "Linux 独立隔离桌面（Xvfb）"}` : "",
     sc?.pid != null && sc?.window_id != null
       ? `目标窗口：pid=${sc.pid} window_id=${sc.window_id}${sc.app_name ? ` (${sc.app_name})` : ""}${sc.window_title ? ` "${sc.window_title}"` : ""}`
       : "",
@@ -661,7 +680,7 @@ export function createComputerUseRuntime(
   deps: {
     isScreenLocked?: () => boolean;
     isolatedProvider?: IsolatedDesktopProvider;
-    /** 仅用于向后兼容测试替身，优先使用 list_apps 探测 active 状态 */
+    /** 由宿主提供前台状态时优先使用。 */
     checkActiveForeground?: (ctx: { platform: string; pid: number; signal?: AbortSignal }) => Promise<boolean>;
     onCursorEvent?: (event: DesktopCursorEvent) => void;
     onIsolatedSessionEvent?: (event: IsolatedSessionEvent) => void;
@@ -784,7 +803,7 @@ export function createComputerUseRuntime(
               type: "function",
               function: {
                 name: `${COMPUTER_USE_TOOL_PREFIX}launch_isolated_app`,
-                description: `【本机应用操作】在 ${isolatedDescSuffix} 中启动应用，完全不占用用户主桌面鼠标与键盘。`,
+                description: `【本机应用操作】在 ${isolatedDescSuffix} 中启动应用，操作前须核对目标窗口。`,
                 parameters: {
                   type: "object",
                   additionalProperties: false,
@@ -998,6 +1017,7 @@ export function createComputerUseRuntime(
       const getClient = async (): Promise<ComputerUseClient> => {
         if (useIsolated && isolatedProvider) {
           const session = await isolatedProvider.getOrCreateSession(key);
+          if (current.closed || signal?.aborted || disposed) throw new Error("任务已停止。");
           registerIsolatedSession(key, sessionId, runId, session, isolatedProbe.backend);
           return session.client;
         }
@@ -1025,12 +1045,14 @@ export function createComputerUseRuntime(
         const cmd = String(args.command || "").trim();
         if (!cmd) return failure("请提供要启动的命令。");
         const session = await isolatedProvider!.getOrCreateSession(key);
+        if (current.closed || signal?.aborted || disposed) return failure("任务已停止。");
         const meta = registerIsolatedSession(key, sessionId, runId, session, isolatedProbe.backend);
         const launched = await session.launchApp(
           cmd,
           Array.isArray(args.args) ? args.args.map(String) : undefined,
-          typeof args.cwd === "string" ? { cwd: args.cwd } : undefined,
+          { ...(typeof args.cwd === "string" ? { cwd: args.cwd } : {}), signal },
         );
+        if (current.closed || signal?.aborted || disposed) return failure("任务已停止。");
         if (launched.ok) {
           if (!meta.launchedApps.includes(cmd)) meta.launchedApps.push(cmd);
           meta.updatedAt = Date.now();
@@ -1066,10 +1088,27 @@ export function createComputerUseRuntime(
 
       if (name === "check_permissions") {
         const res = await send("check_permissions", { prompt: false });
-        return { ok: !res.isError, result: res.text, images: [] };
+        const sc = res.structuredContent;
+        return {
+          ok: !res.isError, result: res.text, images: [],
+          ...(server.platform === "linux" && sc
+            ? { structuredContent: { x11: sc.x11 === true, atspi: sc.atspi === true } } : {}),
+        };
       }
 
       if (name === "list_apps") {
+        if (server.platform === "linux") {
+          const listed = await send("list_windows", { on_screen_only: true });
+          if (listed.isError) return failure(listed.text);
+          const apps = new Map<number, { name: string; pid: number; running: boolean }>();
+          for (const win of listed.structuredContent?.windows ?? []) {
+            const pid = Number(win?.pid);
+            if (!isPositiveInt(pid) || !Number(win?.window_id) || win.is_on_screen === false || apps.has(pid)) continue;
+            apps.set(pid, { name: win.app_name || win.title || `PID ${pid}`, pid, running: true });
+          }
+          const structuredContent = { apps: [...apps.values()] };
+          return { ok: true, result: formatListAppsOutput({ ...listed, structuredContent }), images: [], structuredContent };
+        }
         const res = await send("list_apps", {});
         return res.isError
           ? failure(res.text)
@@ -1108,6 +1147,19 @@ export function createComputerUseRuntime(
       }
 
       const verifyHostTargetBackground = async (): Promise<string | undefined> => {
+        if (server.platform === "linux" && !newClient) {
+          const listed = await send("list_windows", { pid: previous!.pid, on_screen_only: true });
+          const windows = listed.structuredContent?.windows;
+          if (listed.isError || !Array.isArray(windows) || !windows.some((w) =>
+            Number(w?.pid) === previous!.pid && parseWindowId(w.window_id) === previous!.windowId && w.is_on_screen !== false)) {
+            return "无法确认目标窗口仍在原桌面并属于原应用，已暂停操作。";
+          }
+          if (!useIsolated && !deps.checkActiveForeground) {
+            const active = await linuxForegroundPid(server.env, signal);
+            if (!active) return "无法确认当前前台窗口，已暂停后台操作。请检查 X11 会话和 xprop，或使用独立桌面。";
+            return active === previous!.pid ? "目标应用当前在前台，已暂停后台操作，以免打断你的输入。" : undefined;
+          }
+        }
         if (useIsolated) return undefined;
         if (deps.checkActiveForeground) {
           const isFront = await deps.checkActiveForeground({ platform: server.platform, pid: previous!.pid, signal });
@@ -1301,8 +1353,8 @@ export function createComputerUseRuntime(
           return preflightFailure("目标窗口控件树已发生变化，请重新观察后再确认。");
         }
         const isoContextLabel = server.platform === "linux"
-          ? "Linux 独立隔离桌面（Xvfb，零主桌面鼠键占用）"
-          : `独立隔离桌面（${isolatedProbe.backend || server.platform}，零主桌面鼠键占用）`;
+          ? "Linux 独立隔离桌面（Xvfb）"
+          : `独立隔离桌面（${isolatedProbe.backend || server.platform}）`;
         const refreshedText = formatWindowStateOutput(fresh, previous.id, {
           includeScreenshot: previous.hasScreenshot && visionEnabled,
           isolated: previous.isolated,
@@ -1351,11 +1403,16 @@ export function createComputerUseRuntime(
           ...(isPositiveInt(args.max_depth) ? { max_depth: args.max_depth } : {}),
           ...(typeof args.since === "string" && args.since.trim() ? { since: args.since.trim() } : {}),
         };
+        current.observation = undefined;
         const res = await send("get_window_state", rawArgs);
         if (res.isError) return failure(res.text || "无法读取目标窗口状态。");
 
         const id = randomUUID();
         const sc = res.structuredContent;
+        if ((sc?.pid != null && Number(sc.pid) !== pid)
+          || (sc?.window_id != null && parseWindowId(sc.window_id) !== windowId)) {
+          return failure("实际窗口与请求的应用或窗口不一致，请重新选择目标。");
+        }
         const elementsMap = new Map<string, { label?: string; role?: string; index?: string; value?: string; frame?: { x: number; y: number; w: number; h: number } }>();
         if (Array.isArray(sc?.elements)) {
           for (const el of sc.elements) {
@@ -1381,21 +1438,21 @@ export function createComputerUseRuntime(
           }
         }
         const firstImg = includeScreenshot ? res.images[0] : undefined;
-        const actualHasScreenshot = Boolean(includeScreenshot && firstImg?.data);
+        const actualHasScreenshot = Boolean(includeScreenshot && firstImg?.data && sc?.screenshot_frame_valid !== false);
         const imageSize = actualHasScreenshot && firstImg?.data
           ? (sc?.screenshot_width && sc?.screenshot_height
             ? { width: Number(sc.screenshot_width), height: Number(sc.screenshot_height) }
             : pngDimensions(firstImg.data))
           : undefined;
         const isoContextLabel = server.platform === "linux"
-          ? "Linux 独立隔离桌面（Xvfb，零主桌面鼠键占用）"
-          : `独立隔离桌面（${isolatedProbe.backend || server.platform}，零主桌面鼠键占用）`;
+          ? "Linux 独立隔离桌面（Xvfb）"
+          : `独立隔离桌面（${isolatedProbe.backend || server.platform}）`;
         const formatted = formatWindowStateOutput(res, id, {
           includeScreenshot: actualHasScreenshot,
           isolated: useIsolated,
           isolatedLabel: isoContextLabel,
         });
-        const screenshotScale = Number(sc?.screenshot_scale || sc?.screenshotScale || 1) || 1;
+        const screenshotScale = Number(sc?.screenshot_scale || sc?.screenshotScale || sc?.frame_scale || 1) || 1;
         const windowBounds = parseWindowBounds(sc);
         current.observation = {
           id,
@@ -1533,7 +1590,7 @@ export function createComputerUseRuntime(
               isolated: useIsolated,
               isolatedLabel: server.platform === "linux"
                 ? undefined
-                : `独立隔离桌面（${isolatedProbe.backend || server.platform}，零主桌面鼠键占用）`,
+                : `独立隔离桌面（${isolatedProbe.backend || server.platform}）`,
             }),
             isError: after.isError,
           };
@@ -1543,6 +1600,14 @@ export function createComputerUseRuntime(
 
       if (actionResult.isError) {
         return failure(mapActionFailure(actionResult));
+      }
+      if (server.platform === "linux" && name === "set_value") {
+        const receipt = actionResult.structuredContent;
+        const matched = receipt?.verified === true || (receipt?.effect === "confirmed"
+          && Array.isArray(receipt.evidence) && receipt.evidence.some((item) => item?.kind === "value_readback"));
+        if (!matched) {
+          return failure("已发送写入请求，但未能核对写入结果。请重新查看目标字段，不要直接重复写入。");
+        }
       }
 
       const receipt = KEY_INPUT_TOOLS.has(name) ? computerUseKeyReceipt(name, actionResult.text) : undefined;
@@ -1562,9 +1627,10 @@ export function createComputerUseRuntime(
     return operation;
   }
 
-  async function getIsolatedStatus() {
+  async function getIsolatedStatus(sessionKey?: string) {
     const probe = await probeIsolatedBackend();
     const sessions: IsolatedSessionSnapshot[] = [...isolatedMeta.values()]
+      .filter((meta) => sessionKey === undefined || meta.sessionKey === sessionKey)
       .sort((a, b) => b.updatedAt - a.updatedAt)
       .map((meta) => ({
         sessionKey: meta.sessionKey,
@@ -1584,15 +1650,14 @@ export function createComputerUseRuntime(
   }
 
   function pickTargetSessionMeta(sessionKey?: string): IsolatedMeta | undefined {
-    if (sessionKey && isolatedMeta.has(sessionKey)) return isolatedMeta.get(sessionKey);
-    const list = [...isolatedMeta.values()].sort((a, b) => b.updatedAt - a.updatedAt);
-    return list[0];
+    if (sessionKey !== undefined) return isolatedMeta.get(sessionKey);
+    return isolatedMeta.size === 1 ? isolatedMeta.values().next().value : undefined;
   }
 
   async function captureIsolatedFrame(sessionKey?: string, options?: { maxDimension?: number }): Promise<IsolatedFrameResult> {
     const meta = pickTargetSessionMeta(sessionKey);
     if (!meta) {
-      return { ok: false, message: "当前没有运行中的隔离桌面会话。" };
+      return { ok: false, message: "找不到唯一的独立桌面，请确认目标会话仍在运行并指定它的编号。" };
     }
     const frame = meta.session.captureFrame
       ? await meta.session.captureFrame(options)
@@ -1616,7 +1681,7 @@ export function createComputerUseRuntime(
   ): Promise<{ ok: boolean; message?: string }> {
     const meta = pickTargetSessionMeta(sessionKey);
     if (!meta) {
-      return { ok: false, message: "当前没有运行中的隔离桌面会话。" };
+      return { ok: false, message: "找不到唯一的独立桌面，请确认目标会话仍在运行并指定它的编号。" };
     }
     const res = meta.session.sendHumanInput
       ? await meta.session.sendHumanInput(input)
@@ -1652,6 +1717,7 @@ export function createComputerUseRuntime(
     call,
     stopRun,
     stopAll,
+    isScreenLocked: deps.isScreenLocked,
     getIsolatedStatus,
     captureIsolatedFrame,
     sendIsolatedInput,

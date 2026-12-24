@@ -556,6 +556,9 @@ export function createOfficialCuaHost(options: OfficialCuaHostOptions = {}): Off
           signal,
         }));
         const output = await extractToolResult(batch, ctx.attachments, signal);
+        if (platform === "linux" && !output.ok && output.result.includes("sandbox-unavailable")) {
+          output.result = "当前系统无法建立文件隔离环境，桌面脚本未运行。请检查 bubblewrap 是否已安装且系统允许启动，或确认内核支持可用的 Landlock。";
+        }
         if (platform === "darwin" && !output.ok && /\bPERMISSION_DENIED\b/.test(output.result) && !signal.aborted) {
           const status = await this.macPermissions().catch(() => null);
           if (status && (!status.accessibility || !status.screenRecording)) {
