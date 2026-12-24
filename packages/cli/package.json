@@ -109,7 +109,7 @@
     "zod": "^4.6.5"
   },
   "optionalDependencies": {
-    "@trycua/cua-driver": "0.76.2",
+    "@trycua/cua-driver": "0.84.1",
     "weixin-clawbot": "^1.0.0"
   }
 }
