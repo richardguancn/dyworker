@@ -1,4 +1,5 @@
 import Foundation
+import UIKit
 
 struct PairedHost: Codable, Identifiable, Equatable, Hashable {
     var id: String { hostId }
@@ -11,6 +12,7 @@ struct PairedHost: Codable, Identifiable, Equatable, Hashable {
     var hostPublicKey: String
     var devicePrivateKeyRaw: String
     var pairedAt: Date
+    var hostFingerprint: String? = nil
 }
 
 struct AccountHostSummary: Codable, Identifiable, Equatable, Hashable {
@@ -20,6 +22,7 @@ struct AccountHostSummary: Codable, Identifiable, Equatable, Hashable {
     let platform: String
     let appVersion: String?
     let hostPublicKey: String?
+    let hostFingerprint: String?
     let online: Bool
 }
 
@@ -239,5 +242,13 @@ struct QRPairPayload: Codable {
 struct UploadAttachment {
     let name: String
     let mimeType: String
-    let dataBase64: String
+    let data: Data
+    let previewImage: UIImage?
+
+    init(name: String, mimeType: String, data: Data, previewImage: UIImage? = nil) {
+        self.name = name
+        self.mimeType = mimeType
+        self.data = data
+        self.previewImage = previewImage
+    }
 }

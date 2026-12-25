@@ -4,10 +4,12 @@
 // - 主动出站通过 WebSocket 连接服务中继（支持自动重连与心跳），无需公网 IP
 // - 所有业务数据经 X25519 + HKDF-SHA256 + AES-256-GCM 端到端加密（E2EE）
 // - 收敛暴露 12 个远程 RPC 指令，并将流式代理事件、会话更新、收件箱变化实时镜像给 iOS 端
+import { execFile } from "node:child_process";
 import crypto from "node:crypto";
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { promisify } from "node:util";
 import {
   decryptJson,
   deriveSharedKey,
@@ -21,6 +23,60 @@ export const DEFAULT_RELAY_PATH = "/api/v1/dyworker/relay";
 export const MAX_REMOTE_FILE_BYTES = 8 * 1024 * 1024;
 const HEARTBEAT_INTERVAL_MS = 25_000;
 const MAX_RECONNECT_MS = 30_000;
+const execFileAsync = promisify(execFile);
+const machineFingerprintCache = new Map<string, Promise<string>>();
+
+export function hashMachineFingerprint(platform: string, rawId: string): string {
+  const clean = String(rawId || "").trim().toLowerCase();
+  if (!clean) return "";
+  return crypto
+    .createHash("sha256")
+    .update(`dyworker-host-fp-v1:${platform}:${clean}`, "utf8")
+    .digest("hex")
+    .slice(0, 32);
+}
+
+export function detectMachineFingerprint(platform: string = process.platform): Promise<string> {
+  const cached = machineFingerprintCache.get(platform);
+  if (cached) return cached;
+  const task = (async () => {
+    let rawId = "";
+    try {
+      if (platform === "darwin") {
+        const { stdout } = await execFileAsync("ioreg", ["-rd1", "-c", "IOPlatformExpertDevice"], {
+          encoding: "utf8",
+          timeout: 2000,
+        });
+        const match = /"IOPlatformUUID"\s*=\s*"([^"]+)"/.exec(String(stdout || ""));
+        if (match?.[1]) rawId = match[1];
+      } else if (platform === "win32") {
+        const { stdout } = await execFileAsync(
+          "reg",
+          ["query", "HKLM\\SOFTWARE\\Microsoft\\Cryptography", "/v", "MachineGuid"],
+          { encoding: "utf8", timeout: 2000 },
+        );
+        const match = /MachineGuid\s+REG_\w+\s+([^\r\n]+)/i.exec(String(stdout || ""));
+        if (match?.[1]) rawId = match[1];
+      } else if (platform === "linux") {
+        for (const candidate of ["/etc/machine-id", "/var/lib/dbus/machine-id"]) {
+          try {
+            const text = await fs.readFile(candidate, "utf8");
+            const firstLine = text.split(/\r?\n/).map((line) => line.trim()).find(Boolean) || "";
+            if (firstLine) {
+              rawId = firstLine;
+              break;
+            }
+          } catch {}
+        }
+      }
+    } catch {
+      return "";
+    }
+    return hashMachineFingerprint(platform, rawId);
+  })();
+  machineFingerprintCache.set(platform, task);
+  return task;
+}
 
 export interface RemotePairedDevice {
   deviceId: string;
@@ -40,6 +96,7 @@ export interface RemoteRelayIdentity {
 }
 
 export interface RemoteRelayPersistedState extends RemoteRelayIdentity {
+  machineFingerprint?: string;
   accountStates?: Record<string, RemoteRelayIdentity>;
 }
 
@@ -77,6 +134,7 @@ export interface RemoteRelayPublicState {
   effectiveRelayUrl: string;
   relayUrlSource: RelayUrlSource;
   hostId: string;
+  hostFingerprint?: string;
   hostName: string;
   connected: boolean;
   connecting: boolean;
@@ -242,6 +300,7 @@ export interface RemoteRelayDeps {
   appVersion: string;
   platform?: string;
   defaultRelayUrl?: string;
+  machineFingerprint?: string | (() => Promise<string> | string);
   qrToDataUrl?: (text: string) => Promise<string>;
   WebSocketImpl?: typeof WebSocket;
   authService?: ExternalAuthService | null;
@@ -314,6 +373,29 @@ export function createRemoteRelayManager(deps: RemoteRelayDeps) {
   const pendingPairRequests = new Map<string, { resolve: (val: any) => void; reject: (err: Error) => void; timer: ReturnType<typeof setTimeout> }>();
   let activeAccountSub = "";
   const ownerMismatchRetriedSubs = new Set<string>();
+  let resolvedHardwareFingerprint: string | null = null;
+
+  async function resolveHardwareFingerprint(): Promise<string> {
+    if (resolvedHardwareFingerprint !== null) return resolvedHardwareFingerprint;
+    let fp = "";
+    try {
+      if (typeof deps.machineFingerprint === "function") {
+        fp = String((await deps.machineFingerprint()) || "").trim().slice(0, 64);
+      } else if (typeof deps.machineFingerprint === "string") {
+        fp = deps.machineFingerprint.trim().slice(0, 64);
+      } else {
+        fp = await detectMachineFingerprint(deps.platform || process.platform);
+      }
+    } catch {
+      fp = "";
+    }
+    resolvedHardwareFingerprint = fp;
+    return fp;
+  }
+
+  function getHostFingerprint(): string {
+    return String(state?.machineFingerprint || resolvedHardwareFingerprint || "").trim();
+  }
 
   function createIdentity(): RemoteRelayIdentity {
     const keys = generateX25519KeyPair();
@@ -381,11 +463,23 @@ export function createRemoteRelayManager(deps: RemoteRelayDeps) {
 
   async function ensureLoaded(): Promise<RemoteRelayPersistedState> {
     if (loaded && state) return state;
+    const hardwareFp = await resolveHardwareFingerprint();
     try {
       const raw = await fs.readFile(deps.stateFile, "utf8");
       const parsed = JSON.parse(raw);
       const rootIdentity = normalizeIdentity(parsed);
       if (rootIdentity) {
+        const storedFp = String(parsed?.machineFingerprint || "").trim();
+        // 跨机拷贝检测：若已记录指纹且与本机硬件指纹不同，自动重建身份以防撞 hostId 互踢
+        if (hardwareFp && storedFp && storedFp !== hardwareFp) {
+          state = {
+            ...createIdentity(),
+            machineFingerprint: hardwareFp,
+          };
+          loaded = true;
+          await persist();
+          return state;
+        }
         const accountStates: Record<string, RemoteRelayIdentity> = {};
         if (parsed?.accountStates && typeof parsed.accountStates === "object") {
           for (const [sub, entry] of Object.entries(parsed.accountStates)) {
@@ -394,17 +488,25 @@ export function createRemoteRelayManager(deps: RemoteRelayDeps) {
             if (cleanSub && normalized) accountStates[cleanSub] = normalized;
           }
         }
+        const nextFp = storedFp || hardwareFp || crypto.randomBytes(16).toString("hex");
         state = {
           ...rootIdentity,
+          machineFingerprint: nextFp,
           ...(Object.keys(accountStates).length > 0 ? { accountStates } : {}),
         };
         loaded = true;
+        if (!storedFp) {
+          await persist();
+        }
         return state;
       }
     } catch {
       // 首次使用或损坏时重新生成身份密钥
     }
-    state = createIdentity();
+    state = {
+      ...createIdentity(),
+      machineFingerprint: hardwareFp || crypto.randomBytes(16).toString("hex"),
+    };
     loaded = true;
     await persist();
     return state;
@@ -466,12 +568,14 @@ export function createRemoteRelayManager(deps: RemoteRelayDeps) {
     }
     const authSnap = readAuthSnapshot();
     const identity = getActiveIdentity();
+    const hostFingerprint = getHostFingerprint();
     return {
       enabled,
       relayUrl,
       effectiveRelayUrl,
       relayUrlSource,
       hostId: identity?.hostId || "",
+      ...(hostFingerprint ? { hostFingerprint } : {}),
       hostName,
       connected,
       connecting,
@@ -723,6 +827,7 @@ export function createRemoteRelayManager(deps: RemoteRelayDeps) {
       type: "pair.accept",
       pairId,
       hostId: identity.hostId,
+      ...(getHostFingerprint() ? { hostFingerprint: getHostFingerprint() } : {}),
       hostName,
       platform: deps.platform || process.platform,
       hostPublicKey: identity.publicKeyBase64,
@@ -805,6 +910,7 @@ export function createRemoteRelayManager(deps: RemoteRelayDeps) {
       type: "account.connectAccept",
       reqId,
       hostId: identity.hostId,
+      ...(getHostFingerprint() ? { hostFingerprint: getHostFingerprint() } : {}),
       hostName,
       platform: deps.platform || process.platform,
       hostPublicKey: identity.publicKeyBase64,
@@ -963,6 +1069,7 @@ export function createRemoteRelayManager(deps: RemoteRelayDeps) {
         sendRaw({
           type: "host.register",
           hostId: curIdentity.hostId,
+          ...(getHostFingerprint() ? { hostFingerprint: getHostFingerprint() } : {}),
           hostSecret: curIdentity.hostSecret,
           hostPublicKey: curIdentity.publicKeyBase64,
           name: hostName,

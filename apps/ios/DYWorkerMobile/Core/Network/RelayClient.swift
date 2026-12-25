@@ -82,6 +82,12 @@ final class RelayClient {
         return h == "127.0.0.1" || h == "localhost" || h == "::1" || h == "[::1]"
     }
 
+    private func nonEmptyString(_ raw: Any?) -> String? {
+        guard let str = raw as? String else { return nil }
+        let trimmed = str.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
     private func friendlyConnectionError(_ error: Error, url: URL, task: URLSessionWebSocketTask? = nil) -> Error {
         if let http = task?.response as? HTTPURLResponse, http.statusCode == 401 {
             return RelayClientError.serverError("中继身份校验失败（401），请检查账号登录状态及服务端允许的 Client ID 列表")
@@ -529,7 +535,8 @@ final class RelayClient {
                 deviceToken: deviceToken,
                 hostPublicKey: hostPublicKey,
                 devicePrivateKeyRaw: RelayCrypto.privateKeyRawBase64(ctx.privateKey),
-                pairedAt: Date()
+                pairedAt: Date(),
+                hostFingerprint: nonEmptyString(msg["hostFingerprint"])
             )
             self.host = paired
             self.shouldStayConnected = true
@@ -588,7 +595,8 @@ final class RelayClient {
                 deviceToken: deviceToken,
                 hostPublicKey: hostPublicKey,
                 devicePrivateKeyRaw: RelayCrypto.privateKeyRawBase64(ctx.privateKey),
-                pairedAt: Date()
+                pairedAt: Date(),
+                hostFingerprint: nonEmptyString(msg["hostFingerprint"])
             )
             self.host = paired
             self.channelMode = .host(paired)

@@ -12,6 +12,7 @@ import {
 } from "../electron/remote-e2ee.mts";
 import {
   createRemoteRelayManager,
+  hashMachineFingerprint,
   normalizeRemoteRelayUrl,
   resolveEffectiveRelayUrl,
   resolveQrRelayUrl,
@@ -1142,6 +1143,341 @@ test("IAM accounts isolate hostId/devices per userSub and auto-rotate on HOST_OW
     await relay.close();
     jwksServer.closeAllConnections?.();
     await new Promise((r) => jwksServer.close(r));
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("remote relay uses getAsync and replace for existing sessions without calling readAllSessions", async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "dyworker-relay-single-session-"));
+  const store = new Map();
+  store.set("s-fast", {
+    id: "s-fast",
+    title: "单会话直读测试",
+    workspacePath: tmpDir,
+    updatedAt: "2026-12-25T07:00:00.000Z",
+    messages: [],
+  });
+  let readAllSessionsCalls = 0;
+
+  const handlers = createDesktopRemoteRelayHandlers({
+    ctx: {
+      sessions: {
+        getActiveId: async () => "s-fast",
+        getAsync: async (id) => store.get(String(id)) || null,
+        flush: async () => {},
+        // 模拟真实 session-archive.mts：upsert 对已存在会话直接跳过
+        upsert: async (next) => {
+          const key = String(next?.id || "");
+          if (!key || store.has(key)) return;
+          store.set(key, next);
+        },
+        replace: async (next) => {
+          const key = String(next?.id || "");
+          if (!key) return;
+          store.set(key, next);
+        },
+      },
+      inbox: { list: async () => [], resolve: async () => null },
+      scheduler: { cancelForSession: async () => {} },
+      remoteRelay: {
+        getState: () => ({ hostId: "h-fast" }),
+        notifySessionsUpdated() {},
+        emitAgentEvent() {},
+        notifyInboxUpdated() {},
+      },
+    },
+    userDataDir: tmpDir,
+    appVersion: "0.5.0",
+    readSettings: async () => ({ endpoint: "https://api.deepseek.com", model: "deepseek-flash", apiKey: "sk-fast" }),
+    readAllSessions: async () => {
+      readAllSessionsCalls += 1;
+      return [...store.values()];
+    },
+    readPinnedWorkspaces: async () => [],
+    activeAgents: new Map(),
+    isSessionBusy: () => false,
+    executeAgentRun: async () => ({ ok: true, result: { status: "done", finalText: "单会话回复已完成" } }),
+    getMainWindow: () => null,
+    broadcastSessionsUpdated: () => {},
+    broadcastInboxChanged: () => {},
+  });
+
+  try {
+    const initial = await handlers.getSession("s-fast");
+    assert.equal(initial.id, "s-fast");
+    assert.equal(initial.messages.length, 0);
+
+    const pngBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+    const sendRes = await handlers.sendAgentPrompt({
+      sessionId: "s-fast",
+      prompt: "测试直读与覆盖写盘",
+      attachments: [{ name: "dot.png", mimeType: "image/png", dataBase64: pngBase64 }],
+    });
+    assert.equal(sendRes.ok, true);
+
+    // 立刻回读必须能看到刚写入的用户消息（证明走的是 replace 而非会被跳过的 upsert）
+    const midDetail = await handlers.getSession("s-fast");
+    assert.equal(midDetail.messages.length >= 1, true);
+    assert.equal(midDetail.messages[0].role, "user");
+    assert.equal(midDetail.messages[0].text, "测试直读与覆盖写盘");
+
+    // 读附件也应走单会话直读
+    const attRes = await handlers.readSessionAttachment({
+      sessionId: "s-fast",
+      messageId: midDetail.messages[0].id,
+      attachmentIndex: 0,
+      thumbnail: true,
+    });
+    assert.equal(attRes.name, "dot.png");
+
+    // 等待异步 executeAgentRun 完成并写回助手回复
+    for (let i = 0; i < 40; i++) {
+      const check = await handlers.getSession("s-fast");
+      if (check.messages.length >= 2) break;
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    const finalDetail = await handlers.getSession("s-fast");
+    assert.equal(finalDetail.messages.length, 2);
+    assert.equal(finalDetail.messages[1].role, "assistant");
+    assert.equal(finalDetail.messages[1].text, "单会话回复已完成");
+
+    assert.equal(readAllSessionsCalls, 0);
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("IAM same account with two hosts returns both hosts with hostFingerprint and switches cleanly", async () => {
+  const crypto = await import("node:crypto");
+  const http = await import("node:http");
+
+  const { privateKey, publicKey } = crypto.generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const jwk = { ...publicKey.export({ format: "jwk" }), kid: "multi-host-1", use: "sig", alg: "RS256" };
+  const jwksServer = http.createServer((req, res) => {
+    if (req.url === "/oauth2/jwks") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ keys: [jwk] }));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  await new Promise((r) => jwksServer.listen(0, "127.0.0.1", r));
+  const issuer = `http://127.0.0.1:${jwksServer.address().port}`;
+  const signJwt = (sub) => {
+    const b64u = (v) => Buffer.from(JSON.stringify(v)).toString("base64url");
+    const now = Math.floor(Date.now() / 1000);
+    const unsigned = `${b64u({ alg: "RS256", typ: "JWT", kid: "multi-host-1" })}.${b64u({
+      sub,
+      aud: "dyw-desktop",
+      iss: issuer,
+      iat: now,
+      exp: now + 600,
+    })}`;
+    return `${unsigned}.${crypto.sign("RSA-SHA256", Buffer.from(unsigned), privateKey).toString("base64url")}`;
+  };
+
+  const relay = createRelayServer({
+    host: "127.0.0.1",
+    port: 0,
+    jwksUrl: `${issuer}/oauth2/jwks`,
+    jwtIssuer: issuer,
+    jwtAllowedAuds: ["dyw-desktop"],
+    logger: { info() {} },
+  });
+  const info = await relay.listen();
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "dyworker-multi-host-"));
+  const token = signJwt("same-user");
+
+  const makeAuth = () => ({
+    provider: "oidc",
+    getState: () => ({ status: "logged-in", issuer, user: { sub: "same-user", name: "同账号用户" }, expiresAt: Date.now() + 300_000 }),
+    getConfig: async () => ({ issuer, clientId: "dyw-desktop" }),
+    getValidAccessToken: async () => ({ ok: true, accessToken: token, expiresAt: Date.now() + 300_000 }),
+  });
+
+  const makeHost = (name, fp, fileName, platform) => createRemoteRelayManager({
+    stateFile: path.join(tmpDir, fileName),
+    appVersion: "0.5.0",
+    platform,
+    machineFingerprint: fp,
+    authService: makeAuth(),
+    readSettings: async () => ({ remoteRelay: { enabled: true, relayUrl: info.wsUrl, hostName: name } }),
+    getHostInfo: async () => ({ hostName: name }),
+    listSessions: async () => [],
+    getSession: async () => null,
+    createSession: async () => ({}),
+    sendAgentPrompt: async () => ({ ok: true }),
+    cancelAgent: async () => ({ ok: true }),
+    resolveApproval: async () => ({ ok: true }),
+    resolveQuestion: async () => ({ ok: true }),
+    listInbox: async () => [],
+    resolveInbox: async () => ({ ok: true }),
+    listWorkspaceFiles: async () => [],
+    readWorkspaceFile: async () => ({ path: "", name: "", size: 0 }),
+  });
+
+  const waitConnected = async (mgr) => {
+    for (let i = 0; i < 60 && !mgr.getState().connected; i++) {
+      await new Promise((r) => setTimeout(r, 30));
+    }
+    assert.equal(mgr.getState().connected, true);
+  };
+
+  const waitMsg = async (arr, pred, timeoutMs = 3000) => {
+    const start = Date.now();
+    while (Date.now() - start < timeoutMs) {
+      const idx = arr.findIndex(pred);
+      if (idx >= 0) return arr.splice(idx, 1)[0];
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    throw new Error("timeout waiting for relay message");
+  };
+
+  let host1;
+  let host2;
+  let phone;
+  try {
+    host1 = makeHost("办公室 Mac", "fp-mac-001", "host1.json", "darwin");
+    host2 = makeHost("家里 Win", "fp-win-002", "host2.json", "win32");
+    await host1.start();
+    await host2.start();
+    await waitConnected(host1);
+    await waitConnected(host2);
+
+    assert.equal(relay.stats().onlineHosts, 2);
+    assert.equal(host1.getState().hostFingerprint, "fp-mac-001");
+    assert.equal(host2.getState().hostFingerprint, "fp-win-002");
+
+    phone = new WebSocket(info.wsUrl, { headers: { Authorization: `Bearer ${token}` } });
+    const msgs = [];
+    await new Promise((r) => phone.addEventListener("open", r));
+    phone.addEventListener("message", (ev) => msgs.push(JSON.parse(String(ev.data))));
+
+    phone.send(JSON.stringify({ type: "account.listHosts" }));
+    const listMsg = await waitMsg(msgs, (m) => m.type === "account.hosts");
+    assert.equal(listMsg.hosts.length, 2);
+    const byId = new Map(listMsg.hosts.map((h) => [h.hostId, h]));
+    assert.equal(byId.get(host1.getState().hostId)?.hostFingerprint, "fp-mac-001");
+    assert.equal(byId.get(host2.getState().hostId)?.hostFingerprint, "fp-win-002");
+
+    const phoneKeys = generateX25519KeyPair();
+    phone.send(JSON.stringify({
+      type: "account.connect",
+      hostId: host1.getState().hostId,
+      deviceId: "ios-switch-1",
+      deviceName: "测试 iPhone",
+      devicePublicKey: phoneKeys.publicKeyBase64,
+    }));
+    const conn1 = await waitMsg(msgs, (m) => m.type === "account.connected");
+    assert.equal(conn1.hostId, host1.getState().hostId);
+    assert.equal(conn1.hostFingerprint, "fp-mac-001");
+
+    // 切换到第 2 台主机后，主机 1 设备应离线，主机 2 设备应在线
+    phone.send(JSON.stringify({
+      type: "account.connect",
+      hostId: host2.getState().hostId,
+      deviceId: "ios-switch-2",
+      deviceName: "测试 iPhone",
+      devicePublicKey: phoneKeys.publicKeyBase64,
+    }));
+    const conn2 = await waitMsg(msgs, (m) => m.type === "account.connected");
+    assert.equal(conn2.hostId, host2.getState().hostId);
+    assert.equal(conn2.hostFingerprint, "fp-win-002");
+
+    for (let i = 0; i < 40; i++) {
+      const h1Online = host1.getState().devices.some((d) => d.online);
+      const h2Online = host2.getState().devices.some((d) => d.online);
+      if (!h1Online && h2Online) break;
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    assert.equal(host1.getState().devices.some((d) => d.online), false);
+    assert.equal(host2.getState().devices.some((d) => d.online), true);
+  } finally {
+    phone?.close();
+    await host1?.stop();
+    await host2?.stop();
+    await relay.close();
+    jwksServer.closeAllConnections?.();
+    await new Promise((r) => jwksServer.close(r));
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("machineFingerprint hashes stably, resets copied stateFile, and upgrades legacy state cleanly", async () => {
+  const fp1 = hashMachineFingerprint("darwin", "ABC-123");
+  const fp2 = hashMachineFingerprint("darwin", "abc-123 ");
+  assert.equal(fp1, fp2);
+  assert.match(fp1, /^[0-9a-f]{32}$/);
+  assert.notEqual(fp1, "ABC-123");
+  assert.equal(hashMachineFingerprint("darwin", "  "), "");
+
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "dyworker-fp-"));
+  const stateFile = path.join(tmpDir, "remote-relay.json");
+  const baseDeps = {
+    stateFile,
+    appVersion: "0.5.0",
+    platform: "darwin",
+    readSettings: async () => ({ remoteRelay: { enabled: false, relayUrl: "", hostName: "测试机" } }),
+    getHostInfo: async () => ({}),
+    listSessions: async () => [],
+    getSession: async () => null,
+    createSession: async () => ({}),
+    sendAgentPrompt: async () => ({ ok: true }),
+    cancelAgent: async () => ({ ok: true }),
+    resolveApproval: async () => ({ ok: true }),
+    resolveQuestion: async () => ({ ok: true }),
+    listInbox: async () => [],
+    resolveInbox: async () => ({ ok: true }),
+    listWorkspaceFiles: async () => [],
+    readWorkspaceFile: async () => ({ path: "", name: "", size: 0 }),
+  };
+
+  try {
+    // 1. 机器 A 首次生成并写入指纹
+    const mgrA = createRemoteRelayManager({ ...baseDeps, machineFingerprint: "fp-machine-a" });
+    await mgrA.start();
+    const hostIdA = mgrA.getState().hostId;
+    assert.equal(mgrA.getState().hostFingerprint, "fp-machine-a");
+    await mgrA.stop();
+
+    // 写入一条模拟已配对设备，验证跨机拷贝后会清空
+    const savedA = JSON.parse(await fs.readFile(stateFile, "utf8"));
+    savedA.devices = [{ deviceId: "dev-a", deviceName: "A的手机", publicKey: "pk", tokenHash: "0".repeat(64), pairedAt: new Date().toISOString() }];
+    await fs.writeFile(stateFile, JSON.stringify(savedA, null, 2), "utf8");
+
+    // 2. 机器 B 读到同一份拷贝的 stateFile -> 自动重建新 hostId、清空 devices、更新指纹
+    const mgrB = createRemoteRelayManager({ ...baseDeps, machineFingerprint: "fp-machine-b" });
+    await mgrB.start();
+    const hostIdB = mgrB.getState().hostId;
+    assert.notEqual(hostIdB, hostIdA);
+    assert.equal(mgrB.getState().hostFingerprint, "fp-machine-b");
+    assert.equal(mgrB.getState().devices.length, 0);
+    await mgrB.stop();
+
+    // 3. 老格式配置无 machineFingerprint -> 保留原 hostId 与 devices，仅补写指纹
+    const legacyKeys = generateX25519KeyPair();
+    const legacyHostId = "legacy-host-id-1234";
+    const legacyState = {
+      hostId: legacyHostId,
+      hostSecret: "s".repeat(64),
+      privateKeyPem: legacyKeys.privateKeyPem,
+      publicKeyBase64: legacyKeys.publicKeyBase64,
+      devices: [{ deviceId: "legacy-dev", deviceName: "旧手机", publicKey: "pk", tokenHash: "1".repeat(64), pairedAt: new Date().toISOString() }],
+    };
+    await fs.writeFile(stateFile, JSON.stringify(legacyState, null, 2), "utf8");
+
+    const mgrLegacy = createRemoteRelayManager({ ...baseDeps, machineFingerprint: "fp-machine-c" });
+    await mgrLegacy.start();
+    assert.equal(mgrLegacy.getState().hostId, legacyHostId);
+    assert.equal(mgrLegacy.getState().devices.length, 1);
+    assert.equal(mgrLegacy.getState().hostFingerprint, "fp-machine-c");
+    await mgrLegacy.stop();
+
+    const upgraded = JSON.parse(await fs.readFile(stateFile, "utf8"));
+    assert.equal(upgraded.hostId, legacyHostId);
+    assert.equal(upgraded.machineFingerprint, "fp-machine-c");
+  } finally {
     await fs.rm(tmpDir, { recursive: true, force: true });
   }
 });

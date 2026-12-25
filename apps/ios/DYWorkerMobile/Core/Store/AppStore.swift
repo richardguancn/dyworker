@@ -24,6 +24,7 @@ final class AppStore {
     private let client = RelayClient()
     @ObservationIgnored private var attemptedAutoRebindHostIds: Set<String> = []
     @ObservationIgnored private var isAutoRebinding = false
+    @ObservationIgnored private var inFlightOptimisticMessages: [String: [ChatMessageItem]] = [:]
     private let attachmentImageCache: NSCache<NSString, UIImage> = {
         let cache = NSCache<NSString, UIImage>()
         cache.countLimit = 120
@@ -71,6 +72,32 @@ final class AppStore {
         client.onAccountHosts = { [weak self] list in
             guard let self else { return }
             self.accountHosts = list
+            // 静默回填在线主机的设备指纹，并清理同中继同指纹的离线重复记录
+            var didMutateHosts = false
+            for summary in list {
+                guard let fp = summary.hostFingerprint?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !fp.isEmpty,
+                      let idx = self.pairedHosts.firstIndex(where: { $0.hostId == summary.hostId }),
+                      self.pairedHosts[idx].hostFingerprint != fp
+                else { continue }
+                let relayUrl = self.pairedHosts[idx].relayUrl
+                self.pairedHosts[idx].hostFingerprint = fp
+                didMutateHosts = true
+                let onlineIds = Set(list.map(\.hostId))
+                let beforeCount = self.pairedHosts.count
+                self.pairedHosts.removeAll {
+                    $0.hostId != summary.hostId
+                        && $0.relayUrl == relayUrl
+                        && $0.hostFingerprint == fp
+                        && !onlineIds.contains($0.hostId)
+                }
+                if self.pairedHosts.count != beforeCount {
+                    didMutateHosts = true
+                }
+            }
+            if didMutateHosts {
+                self.saveHosts()
+            }
             // 旧配对 hostId 已离线且同账号下发现新在线主机时，自动无缝重绑
             guard !self.isDemoMode,
                   self.iamAuth.loggedIn,
@@ -79,7 +106,10 @@ final class AppStore {
                   let current = self.activeHost,
                   !list.contains(where: { $0.hostId == current.hostId })
             else { return }
-            let candidate = list.first { $0.hostName == current.hostName } ?? (list.count == 1 ? list.first : nil)
+            let candidate = (current.hostFingerprint.flatMap { fp in
+                list.first { $0.hostFingerprint == fp }
+            }) ?? list.first { $0.hostName == current.hostName }
+              ?? (list.count == 1 ? list.first : nil)
             guard let candidate, !self.attemptedAutoRebindHostIds.contains(candidate.hostId) else { return }
             self.attemptedAutoRebindHostIds.insert(candidate.hostId)
             self.isAutoRebinding = true
@@ -88,7 +118,7 @@ final class AppStore {
                 defer { self.isAutoRebinding = false }
                 do {
                     try await self.connectAccountHost(candidate)
-                    // 清理同名旧失效记录
+                    // 清理同名或同指纹的旧失效记录
                     self.pairedHosts.removeAll { $0.hostId == current.hostId && $0.hostId != candidate.hostId }
                     self.saveHosts()
                 } catch {
@@ -145,16 +175,18 @@ final class AppStore {
             throw IAMAuthError.invalidConfig("缺少中继地址")
         }
         let deviceName = UIDevice.current.name
-        let paired = try await client.connectAccountHost(
+        var paired = try await client.connectAccountHost(
             relayUrl: targetRelay,
             hostId: summary.hostId,
             deviceName: deviceName
         )
+        if paired.hostFingerprint == nil,
+           let fp = summary.hostFingerprint?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !fp.isEmpty {
+            paired.hostFingerprint = fp
+        }
         isDemoMode = false
-        pairedHosts.removeAll { $0.hostId == paired.hostId }
-        pairedHosts.insert(paired, at: 0)
-        activeHostId = paired.hostId
-        saveHosts()
+        upsertPairedHost(paired)
         status = .connected
         haptic(.success)
         await refreshAll()
@@ -197,14 +229,38 @@ final class AppStore {
         }
     }
 
+    private func upsertPairedHost(_ paired: PairedHost) {
+        let normalizedFp = paired.hostFingerprint?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let validFp = (normalizedFp?.isEmpty == false) ? normalizedFp : nil
+        let onlineHostIds = Set(accountHosts.map(\.hostId))
+        let canPruneStaleByName = iamAuth.loggedIn && !accountHosts.isEmpty
+
+        pairedHosts.removeAll { existing in
+            if existing.hostId == paired.hostId {
+                return true
+            }
+            if let fp = validFp, existing.relayUrl == paired.relayUrl, existing.hostFingerprint == fp {
+                return true
+            }
+            if canPruneStaleByName,
+               existing.relayUrl == paired.relayUrl,
+               existing.hostName == paired.hostName,
+               (existing.hostFingerprint == nil || validFp == nil),
+               !onlineHostIds.contains(existing.hostId) {
+                return true
+            }
+            return false
+        }
+        pairedHosts.insert(paired, at: 0)
+        activeHostId = paired.hostId
+        saveHosts()
+    }
+
     func pair(relayUrl: String, code: String) async throws {
         let deviceName = UIDevice.current.name
         let paired = try await client.pair(relayUrl: relayUrl, code: code, deviceName: deviceName)
         isDemoMode = false
-        pairedHosts.removeAll { $0.hostId == paired.hostId }
-        pairedHosts.insert(paired, at: 0)
-        activeHostId = paired.hostId
-        saveHosts()
+        upsertPairedHost(paired)
         status = .connected
         haptic(.success)
         await refreshAll()
@@ -319,6 +375,18 @@ final class AppStore {
                         serverDetail.messages.append(localMsg)
                     }
                 }
+                if let pendingOptimistic = inFlightOptimisticMessages[sessionId], !pendingOptimistic.isEmpty {
+                    let recent = serverDetail.messages.suffix(5)
+                    for opt in pendingOptimistic {
+                        let confirmed = recent.contains {
+                            $0.role == "user" && $0.text == opt.text && $0.attachmentNames == opt.attachmentNames
+                        }
+                        if !confirmed {
+                            serverDetail.messages.append(opt)
+                            serverDetail.running = true
+                        }
+                    }
+                }
                 sessionDetails[sessionId] = serverDetail
                 if let sIdx = sessions.firstIndex(where: { $0.id == sessionId }) {
                     sessions[sIdx].running = serverDetail.running
@@ -386,8 +454,7 @@ final class AppStore {
         var optimisticAttachments: [MessageAttachmentItem] = []
         for (idx, att) in attachments.enumerated() {
             let isImg = att.mimeType.lowercased().hasPrefix("image/")
-            let decodedData = Data(base64Encoded: att.dataBase64)
-            let byteCount = Int64(decodedData?.count ?? 0)
+            let byteCount = Int64(att.data.count)
             optimisticAttachments.append(MessageAttachmentItem(
                 id: "\(msgId)-att-\(idx)",
                 index: idx,
@@ -396,11 +463,9 @@ final class AppStore {
                 size: byteCount,
                 isImage: isImg
             ))
-            if isImg, let data = decodedData, let image = UIImage(data: data) {
-                attachmentImageCache.setObject(image, forKey: attachmentCacheKey(sessionId: sessionId, messageId: msgId, attachmentIndex: idx, thumbnail: true))
-                attachmentImageCache.setObject(image, forKey: attachmentCacheKey(sessionId: sessionId, messageId: msgId, attachmentIndex: idx, thumbnail: false))
-                attachmentImageCache.setObject(image, forKey: attachmentSignatureKey(sessionId: sessionId, name: att.name, size: byteCount, thumbnail: true))
-                attachmentImageCache.setObject(image, forKey: attachmentSignatureKey(sessionId: sessionId, name: att.name, size: byteCount, thumbnail: false))
+            if isImg, let preview = att.previewImage {
+                attachmentImageCache.setObject(preview, forKey: attachmentCacheKey(sessionId: sessionId, messageId: msgId, attachmentIndex: idx, thumbnail: true))
+                attachmentImageCache.setObject(preview, forKey: attachmentSignatureKey(sessionId: sessionId, name: att.name, size: byteCount, thumbnail: true))
             }
         }
         let userMsg = ChatMessageItem(
@@ -411,6 +476,7 @@ final class AppStore {
             attachmentNames: attachments.isEmpty ? nil : attachments.map(\.name),
             attachments: optimisticAttachments.isEmpty ? nil : optimisticAttachments
         )
+        let hadExistingDetail = sessionDetails[sessionId] != nil
         let prevTitle = sessionDetails[sessionId]?.title
         let sessionIdx = sessions.firstIndex(where: { $0.id == sessionId })
         let prevPreview = sessionIdx.map { sessions[$0].preview }
@@ -423,13 +489,45 @@ final class AppStore {
                 detail.title = String(prompt.prefix(18))
             }
             sessionDetails[sessionId] = detail
+        } else {
+            let summary = sessionIdx.map { sessions[$0] }
+            let initialTitle: String
+            if let t = summary?.title, !t.isEmpty, t != "新任务" {
+                initialTitle = t
+            } else if !prompt.isEmpty {
+                initialTitle = String(prompt.prefix(18))
+            } else {
+                initialTitle = "新任务"
+            }
+            sessionDetails[sessionId] = SessionDetail(
+                id: sessionId,
+                title: initialTitle,
+                workspacePath: summary?.workspacePath ?? "",
+                updatedAt: now,
+                running: true,
+                messages: [userMsg],
+                pendingApprovals: [],
+                pendingQuestions: []
+            )
         }
+        inFlightOptimisticMessages[sessionId, default: []].append(userMsg)
         if let idx = sessionIdx {
             sessions[idx].running = true
             sessions[idx].preview = userMsg.text
             sessions[idx].updatedAt = now
         }
         haptic(.light)
+
+        defer {
+            if var list = inFlightOptimisticMessages[sessionId] {
+                list.removeAll { $0.id == msgId }
+                if list.isEmpty {
+                    inFlightOptimisticMessages.removeValue(forKey: sessionId)
+                } else {
+                    inFlightOptimisticMessages[sessionId] = list
+                }
+            }
+        }
 
         if isDemoMode {
             await simulateDemoReply(sessionId: sessionId, prompt: prompt.isEmpty ? fallbackText : prompt)
@@ -439,9 +537,17 @@ final class AppStore {
         do {
             var params: [String: Any] = ["sessionId": sessionId, "prompt": prompt]
             if !attachments.isEmpty {
-                params["attachments"] = attachments.map {
-                    ["name": $0.name, "mimeType": $0.mimeType, "dataBase64": $0.dataBase64]
-                }
+                let rawAttachments = attachments.map { ($0.name, $0.mimeType, $0.data) }
+                let encoded = await Task.detached(priority: .userInitiated) {
+                    rawAttachments.map { item -> [String: Any] in
+                        [
+                            "name": item.0,
+                            "mimeType": item.1,
+                            "dataBase64": item.2.base64EncodedString(),
+                        ]
+                    }
+                }.value
+                params["attachments"] = encoded
             }
             let result = try await client.call(
                 "agent.send",
@@ -460,7 +566,11 @@ final class AppStore {
                 if let prevTitle {
                     detail.title = prevTitle
                 }
-                sessionDetails[sessionId] = detail
+                if !hadExistingDetail && detail.messages.isEmpty {
+                    sessionDetails.removeValue(forKey: sessionId)
+                } else {
+                    sessionDetails[sessionId] = detail
+                }
             }
             if let idx = sessions.firstIndex(where: { $0.id == sessionId }) {
                 sessions[idx].running = false

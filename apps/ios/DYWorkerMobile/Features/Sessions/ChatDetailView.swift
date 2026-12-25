@@ -100,12 +100,11 @@ struct ChatDetailView: View {
                     .padding(.bottom, 16)
                 }
                 .background(Color(.systemBackground))
-                .onChange(of: detail?.messages.count) { _, _ in
-                    if !didInitialScroll, let d = detail, !d.messages.isEmpty {
-                        didInitialScroll = true
-                        DispatchQueue.main.async {
-                            proxy.scrollTo("bottom-anchor", anchor: .bottom)
-                        }
+                .onChange(of: detail?.messages.last?.id) { oldId, newId in
+                    guard newId != nil, oldId != newId else { return }
+                    if !didInitialScroll { didInitialScroll = true }
+                    DispatchQueue.main.async {
+                        proxy.scrollTo("bottom-anchor", anchor: .bottom)
                     }
                 }
                 .onChange(of: detail?.messages.last?.text) { _, _ in
@@ -385,7 +384,6 @@ private struct ComposerBarView: View {
     @State private var showCamera = false
     @State private var showFileImporter = false
     @State private var isProcessingAttachments = false
-    @State private var isSending = false
     @State private var localAlertMessage: String?
     @State private var showSettingsAction = false
     @State private var photoSequence = 1
@@ -400,7 +398,7 @@ private struct ComposerBarView: View {
 
     private var canSend: Bool {
         let hasText = !inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        return (hasText || !pendingAttachments.isEmpty) && !isProcessingAttachments && !isSending
+        return (hasText || !pendingAttachments.isEmpty) && !isProcessingAttachments && !isRunning
     }
 
     var body: some View {
@@ -425,7 +423,7 @@ private struct ComposerBarView: View {
                             }
                         }
                         Spacer()
-                        if !pendingAttachments.isEmpty && !isSending {
+                        if !pendingAttachments.isEmpty {
                             Button("清空") {
                                 pendingAttachments.removeAll()
                             }
@@ -478,10 +476,10 @@ private struct ComposerBarView: View {
                 } label: {
                     Image(systemName: "plus.circle.fill")
                         .font(.system(size: 28))
-                        .foregroundStyle(isProcessingAttachments || isSending ? Color(.systemGray4) : .secondary)
+                        .foregroundStyle(isProcessingAttachments ? Color(.systemGray4) : .secondary)
                         .frame(width: 34, height: 36)
                 }
-                .disabled(isProcessingAttachments || isSending)
+                .disabled(isProcessingAttachments)
                 .accessibilityLabel("添加附件")
 
                 TextField("给电脑端发送指令…", text: $inputText, axis: .vertical)
@@ -490,10 +488,7 @@ private struct ComposerBarView: View {
                     .padding(.vertical, 9)
                     .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
 
-                if isSending {
-                    ProgressView()
-                        .frame(width: 32, height: 32)
-                } else if isRunning {
+                if isRunning {
                     Button(action: onCancel) {
                         Image(systemName: "stop.circle.fill")
                             .font(.system(size: 32))
@@ -612,7 +607,6 @@ private struct ComposerBarView: View {
                     .foregroundStyle(.white, Color.black.opacity(0.65))
             }
             .offset(x: 5, y: -5)
-            .disabled(isSending)
             .accessibilityLabel("移除 \(item.name)")
         }
     }
@@ -856,24 +850,27 @@ private struct ComposerBarView: View {
 
     private func send() {
         guard canSend else { return }
-        let prompt = inputText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawInput = inputText
+        let prompt = rawInput.trimmingCharacters(in: .whitespacesAndNewlines)
         let snapshot = pendingAttachments
-        isSending = true
+        let uploads = snapshot.map { item in
+            UploadAttachment(
+                name: item.name,
+                mimeType: item.mimeType,
+                data: item.data,
+                previewImage: item.thumbnail
+            )
+        }
+        // 立刻清空输入框与附件栏，避免等待网络往返造成的迟钝感
+        inputText = ""
+        pendingAttachments.removeAll()
         Task {
-            let uploads = await Task.detached(priority: .userInitiated) {
-                snapshot.map { item in
-                    UploadAttachment(
-                        name: item.name,
-                        mimeType: item.mimeType,
-                        dataBase64: item.data.base64EncodedString()
-                    )
-                }
-            }.value
             let ok = await onSend(prompt, uploads)
-            isSending = false
-            if ok {
-                inputText = ""
-                pendingAttachments.removeAll()
+            if !ok,
+               inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+               pendingAttachments.isEmpty {
+                inputText = rawInput
+                pendingAttachments = snapshot
             }
         }
     }

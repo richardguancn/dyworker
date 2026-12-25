@@ -297,6 +297,22 @@ export function createDesktopRemoteRelayHandlers(deps: {
     };
   }
 
+  async function readSessionById(sessionId: string): Promise<any | null> {
+    if (typeof ctx.sessions?.getAsync === "function") {
+      return (await ctx.sessions.getAsync(sessionId)) ?? null;
+    }
+    const sessions = await readAllSessions();
+    return (Array.isArray(sessions) ? sessions : []).find((s: any) => String(s?.id) === String(sessionId)) || null;
+  }
+
+  async function saveExistingSession(nextSession: any): Promise<void> {
+    if (typeof ctx.sessions?.replace === "function") {
+      await ctx.sessions.replace(nextSession);
+      return;
+    }
+    await ctx.sessions.upsert(nextSession);
+  }
+
   return {
     async getHostInfo() {
       const [settings, rawSessions, pinned, rawActiveId] = await Promise.all([
@@ -377,8 +393,7 @@ export function createDesktopRemoteRelayHandlers(deps: {
     },
 
     async getSession(sessionId: string) {
-      const sessions = await readAllSessions();
-      const target = sessions.find((s: any) => String(s?.id) === String(sessionId));
+      const target = await readSessionById(sessionId);
       if (!target) return null;
       return formatSessionDetail(target);
     },
@@ -408,8 +423,7 @@ export function createDesktopRemoteRelayHandlers(deps: {
       if (isSessionBusy(sessionId)) {
         throw new Error("该任务正在电脑端执行，请等待完成或先点击停止");
       }
-      const sessions = await readAllSessions();
-      let session = sessions.find((s: any) => String(s?.id) === String(sessionId));
+      let session = await readSessionById(sessionId);
       if (!session) throw new Error("未找到指定会话");
 
       // 把手机发来的图片/文件附件落盘到 userData/attachments/mobile/
@@ -463,7 +477,7 @@ export function createDesktopRemoteRelayHandlers(deps: {
         updatedAt: now,
         messages: [...prevMessages, userMessage],
       };
-      await ctx.sessions.upsert(session);
+      await saveExistingSession(session);
       await ctx.sessions.flush?.().catch(() => {});
       broadcastSessionsUpdated({ sessionId, userMessage, title: session.title });
       ctx.remoteRelay?.notifySessionsUpdated(sessionId);
@@ -508,8 +522,7 @@ export function createDesktopRemoteRelayHandlers(deps: {
           return;
         }
         if (res?.ok && res?.result) {
-          const latestSessions = await readAllSessions().catch(() => []);
-          const current = latestSessions.find((s: any) => String(s?.id) === String(sessionId)) || session;
+          const current = (await readSessionById(sessionId).catch(() => null)) || session;
           const msgs = Array.isArray(current.messages) ? current.messages : [];
           // 防止桌面渲染端已写入同一 runId 的回复导致重复
           const hasAssistantForRun = msgs.some((m: any) => m?.role === "assistant" && String(m?.runId || "") === runId);
@@ -532,7 +545,7 @@ export function createDesktopRemoteRelayHandlers(deps: {
               taskStatus: res.result.status,
               ...(res.result.changes ? { changes: res.result.changes } : {}),
             };
-            await ctx.sessions.upsert({
+            await saveExistingSession({
               ...current,
               updatedAt: assistantMsg.createdAt,
               messages: [...msgs, assistantMsg],
@@ -730,8 +743,7 @@ export function createDesktopRemoteRelayHandlers(deps: {
       if (!Number.isInteger(attachmentIndex) || attachmentIndex < 0) {
         throw new Error("附件索引无效");
       }
-      const sessions = await readAllSessions();
-      const target = (Array.isArray(sessions) ? sessions : []).find((s: any) => String(s?.id) === String(sessionId));
+      const target = await readSessionById(sessionId);
       if (!target) throw new Error("未找到指定会话");
       const allMessages = Array.isArray(target.messages) ? target.messages : [];
       const message = allMessages.find((m: any, idx: number) => String(m?.id || `msg-${idx}`) === String(messageId));

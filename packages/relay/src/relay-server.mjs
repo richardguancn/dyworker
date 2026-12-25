@@ -265,6 +265,7 @@ export function createRelayServer({
         platform: h.platform,
         appVersion: h.appVersion,
         hostPublicKey: h.hostPublicKey || "",
+        ...(h.hostFingerprint ? { hostFingerprint: h.hostFingerprint } : {}),
         online: true,
       });
     }
@@ -514,12 +515,14 @@ export function createRelayServer({
           tokenHash: deviceTokenHash,
           authSub: connState.get(pending.clientConn)?.authSub,
         });
+        const hostFingerprint = String(msg.hostFingerprint || hostRecord.hostFingerprint || "").trim().slice(0, 64);
         pending.clientConn.sendJson({
           type: "account.connected",
           hostId: meta.hostId,
           hostName: String(msg.hostName || hostRecord.name).slice(0, 64),
           platform: String(msg.platform || hostRecord.platform).slice(0, 32),
           hostPublicKey: String(msg.hostPublicKey || hostRecord.hostPublicKey || "").trim(),
+          ...(hostFingerprint ? { hostFingerprint } : {}),
           deviceToken,
         });
         notifyHostDeviceStatus(meta.hostId, pending.deviceId, true);
@@ -567,6 +570,7 @@ export function createRelayServer({
         hostSecretHash: secretHash,
         ownerSub: iamAuthEnabled ? authSub : "",
         hostPublicKey: String(msg.hostPublicKey || existing?.hostPublicKey || "").trim(),
+        hostFingerprint: String(msg.hostFingerprint || existing?.hostFingerprint || "").trim().slice(0, 64),
         name: String(msg.name || "DYWorker 桌面端").trim().slice(0, 64),
         platform: String(msg.platform || "").trim().slice(0, 32),
         appVersion: String(msg.appVersion || "").trim().slice(0, 32),
@@ -759,12 +763,14 @@ export function createRelayServer({
           deviceId: pending.deviceId,
           tokenHash: deviceTokenHash,
         });
+        const hostFingerprint = String(msg.hostFingerprint || hostRecord.hostFingerprint || "").trim().slice(0, 64);
         pending.clientConn.sendJson({
           type: "pair.completed",
           hostId: meta.hostId,
           hostName: String(msg.hostName || hostRecord.name).slice(0, 64),
           platform: String(msg.platform || hostRecord.platform).slice(0, 32),
           hostPublicKey: String(msg.hostPublicKey || "").trim(),
+          ...(hostFingerprint ? { hostFingerprint } : {}),
           deviceToken,
         });
         notifyHostDeviceStatus(meta.hostId, pending.deviceId, true);

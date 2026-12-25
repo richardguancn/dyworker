@@ -128,7 +128,7 @@ struct PairingSheetView: View {
                                         Image(systemName: host.platform == "darwin" ? "laptopcomputer" : "desktopcomputer")
                                             .foregroundStyle(.blue)
                                         VStack(alignment: .leading, spacing: 2) {
-                                            Text(host.hostName)
+                                            Text(displayAccountHostName(host))
                                                 .font(.body.weight(.medium))
                                                 .foregroundStyle(.primary)
                                             Text("在线 · 点击直接建立端到端加密连接")
@@ -260,7 +260,7 @@ struct PairingSheetView: View {
                                     Image(systemName: host.platform == "darwin" ? "laptopcomputer" : "desktopcomputer")
                                         .foregroundStyle(.primary)
                                     VStack(alignment: .leading, spacing: 2) {
-                                        Text(host.hostName)
+                                        Text(displayPairedHostName(host))
                                             .font(.body.weight(.medium))
                                             .foregroundStyle(.primary)
                                         Text(host.relayUrl)
@@ -323,6 +323,25 @@ struct PairingSheetView: View {
                 }
             }
         }
+    }
+
+    private func shortTag(fingerprint: String?, hostId: String) -> String {
+        if let fp = fingerprint?.trimmingCharacters(in: .whitespacesAndNewlines), !fp.isEmpty {
+            return String(fp.suffix(4))
+        }
+        return String(hostId.prefix(4))
+    }
+
+    private func displayAccountHostName(_ host: AccountHostSummary) -> String {
+        let duplicate = store.accountHosts.filter { $0.hostName == host.hostName }.count > 1
+        guard duplicate else { return host.hostName }
+        return "\(host.hostName) · \(shortTag(fingerprint: host.hostFingerprint, hostId: host.hostId))"
+    }
+
+    private func displayPairedHostName(_ host: PairedHost) -> String {
+        let duplicate = store.pairedHosts.filter { $0.hostName == host.hostName }.count > 1
+        guard duplicate else { return host.hostName }
+        return "\(host.hostName) · \(shortTag(fingerprint: host.hostFingerprint, hostId: host.hostId))"
     }
 
     private func refreshHosts() async {
