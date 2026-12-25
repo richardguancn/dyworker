@@ -4,7 +4,7 @@ After=network.target
 
 [Service]
 Type=simple
-WorkingDirectory=/data/app/dyworker/packages/relay
+WorkingDirectory=/xxx/packages/relay
 Environment=DYWORKER_RELAY_HOST=127.0.0.1
 Environment=DYWORKER_RELAY_PORT=4320
 Environment=DYWORKER_RELAY_TRUST_PROXY=1
@@ -17,7 +17,7 @@ Environment=DYWORKER_RELAY_MAX_CONNS_PER_IP=60
 # Environment=DYWORKER_RELAY_JWT_ALLOWED_AUDS=你的桌面client_id,你的手机client_id
 # 可选：限制允许接入的 app_id：
 # Environment=DYWORKER_RELAY_JWT_APP_ID=你的app_id
-ExecStart=/usr/bin/env node /data/app/dyworker/packages/relay/src/cli.mjs
+ExecStart=/usr/bin/env node /xxx/packages/relay/src/cli.mjs
 Restart=always
 RestartSec=3
 MemoryMax=512M
