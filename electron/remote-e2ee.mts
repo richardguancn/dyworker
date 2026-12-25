@@ -1,4 +1,4 @@
-// 桌面端与原生 iOS App 之间的端到端加密（E2EE）模块（纯 Node 原生 node:crypto）。
+// 桌面端与 App 之间的端到端加密（E2EE）模块（纯 Node 原生 node:crypto）。
 // 协议需与 apps/ios/DYWorkerMobile/Core/Crypto/RelayCrypto.swift 逐字节一致：
 // - X25519（Curve25519）密钥交换，传输 32 字节原始公钥的 Base64
 // - HKDF-SHA256 派生 32 字节会话密钥（salt="dyworker-relay-e2ee-v1", info="session-key"）

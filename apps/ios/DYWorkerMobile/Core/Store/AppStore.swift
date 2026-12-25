@@ -22,6 +22,8 @@ final class AppStore {
 
     let iamAuth = IAMAuthManager()
     private let client = RelayClient()
+    @ObservationIgnored private var attemptedAutoRebindHostIds: Set<String> = []
+    @ObservationIgnored private var isAutoRebinding = false
     private let attachmentImageCache: NSCache<NSString, UIImage> = {
         let cache = NSCache<NSString, UIImage>()
         cache.countLimit = 120
@@ -67,7 +69,32 @@ final class AppStore {
             return try await self.iamAuth.getValidAccessToken(forceRefresh: forceRefresh)
         }
         client.onAccountHosts = { [weak self] list in
-            self?.accountHosts = list
+            guard let self else { return }
+            self.accountHosts = list
+            // 旧配对 hostId 已离线且同账号下发现新在线主机时，自动无缝重绑
+            guard !self.isDemoMode,
+                  self.iamAuth.loggedIn,
+                  !self.isAutoRebinding,
+                  self.status == .waitingForHost,
+                  let current = self.activeHost,
+                  !list.contains(where: { $0.hostId == current.hostId })
+            else { return }
+            let candidate = list.first { $0.hostName == current.hostName } ?? (list.count == 1 ? list.first : nil)
+            guard let candidate, !self.attemptedAutoRebindHostIds.contains(candidate.hostId) else { return }
+            self.attemptedAutoRebindHostIds.insert(candidate.hostId)
+            self.isAutoRebinding = true
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                defer { self.isAutoRebinding = false }
+                do {
+                    try await self.connectAccountHost(candidate)
+                    // 清理同名旧失效记录
+                    self.pairedHosts.removeAll { $0.hostId == current.hostId && $0.hostId != candidate.hostId }
+                    self.saveHosts()
+                } catch {
+                    // 失败时留给用户在配对页手动点击连接或查看错误
+                }
+            }
         }
         client.onStatusChange = { [weak self] newStatus in
             guard let self, !self.isDemoMode else { return }
@@ -100,14 +127,16 @@ final class AppStore {
             throw IAMAuthError.invalidConfig("无法推导中继地址，请手动填写")
         }
         isDemoMode = false
-        try await client.connectAccountChannel(relayUrl: targetRelay)
+        _ = try await client.connectAccountChannel(relayUrl: targetRelay)
     }
 
     func refreshAccountHosts() async throws {
         guard iamAuth.loggedIn else { return }
         let targetRelay = iamAuth.effectiveRelayUrl
-        guard !targetRelay.isEmpty else { return }
-        try await client.connectAccountChannel(relayUrl: targetRelay)
+        guard !targetRelay.isEmpty else {
+            throw IAMAuthError.invalidConfig("无法推导中继地址，请手动填写")
+        }
+        _ = try await client.connectAccountChannel(relayUrl: targetRelay)
     }
 
     func connectAccountHost(_ summary: AccountHostSummary) async throws {
@@ -134,6 +163,7 @@ final class AppStore {
     func logoutIam() async {
         await iamAuth.logout()
         accountHosts = []
+        attemptedAutoRebindHostIds.removeAll()
         if !pairedHosts.isEmpty {
             pairedHosts = []
             activeHostId = nil

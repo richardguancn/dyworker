@@ -31,12 +31,16 @@ export interface RemotePairedDevice {
   lastSeenAt?: string;
 }
 
-export interface RemoteRelayPersistedState {
+export interface RemoteRelayIdentity {
   hostId: string;
   hostSecret: string;
   privateKeyPem: string;
   publicKeyBase64: string;
   devices: RemotePairedDevice[];
+}
+
+export interface RemoteRelayPersistedState extends RemoteRelayIdentity {
+  accountStates?: Record<string, RemoteRelayIdentity>;
 }
 
 export type RelayUrlSource = "custom" | "auth" | "telemetry" | "default" | "none";
@@ -308,19 +312,91 @@ export function createRemoteRelayManager(deps: RemoteRelayDeps) {
   const onlineDevices = new Set<string>();
   const sharedKeys = new Map<string, Buffer>();
   const pendingPairRequests = new Map<string, { resolve: (val: any) => void; reject: (err: Error) => void; timer: ReturnType<typeof setTimeout> }>();
+  let activeAccountSub = "";
+  const ownerMismatchRetriedSubs = new Set<string>();
+
+  function createIdentity(): RemoteRelayIdentity {
+    const keys = generateX25519KeyPair();
+    return {
+      hostId: crypto.randomUUID(),
+      hostSecret: crypto.randomBytes(32).toString("hex"),
+      privateKeyPem: keys.privateKeyPem,
+      publicKeyBase64: keys.publicKeyBase64,
+      devices: [],
+    };
+  }
+
+  function normalizeIdentity(raw: any): RemoteRelayIdentity | null {
+    if (!raw?.hostId || !raw?.hostSecret || !raw?.privateKeyPem || !raw?.publicKeyBase64) {
+      return null;
+    }
+    return {
+      hostId: String(raw.hostId),
+      hostSecret: String(raw.hostSecret),
+      privateKeyPem: String(raw.privateKeyPem),
+      publicKeyBase64: String(raw.publicKeyBase64),
+      devices: Array.isArray(raw.devices) ? raw.devices : [],
+    };
+  }
+
+  function getActiveIdentity(): RemoteRelayIdentity | null {
+    if (!state) return null;
+    if (activeAccountSub) {
+      return state.accountStates?.[activeAccountSub] || null;
+    }
+    return state;
+  }
+
+  async function ensureActiveIdentity(sub: string): Promise<RemoteRelayIdentity> {
+    await ensureLoaded();
+    if (sub !== activeAccountSub) {
+      sharedKeys.clear();
+      activeAccountSub = sub;
+    }
+    if (sub) {
+      if (!state!.accountStates) state!.accountStates = {};
+      if (!state!.accountStates[sub]) {
+        state!.accountStates[sub] = createIdentity();
+        await persist();
+      }
+      return state!.accountStates[sub];
+    }
+    return state!;
+  }
+
+  async function rotateActiveAccountIdentity(): Promise<void> {
+    if (!activeAccountSub || !state) return;
+    const sub = activeAccountSub;
+    closeSocket();
+    sharedKeys.clear();
+    onlineDevices.clear();
+    if (!state.accountStates) state.accountStates = {};
+    state.accountStates[sub] = createIdentity();
+    await persist();
+    lastError = "";
+    reconnectAttempt = 0;
+    emitState();
+    void connect();
+  }
 
   async function ensureLoaded(): Promise<RemoteRelayPersistedState> {
     if (loaded && state) return state;
     try {
       const raw = await fs.readFile(deps.stateFile, "utf8");
       const parsed = JSON.parse(raw);
-      if (parsed?.hostId && parsed?.hostSecret && parsed?.privateKeyPem && parsed?.publicKeyBase64) {
+      const rootIdentity = normalizeIdentity(parsed);
+      if (rootIdentity) {
+        const accountStates: Record<string, RemoteRelayIdentity> = {};
+        if (parsed?.accountStates && typeof parsed.accountStates === "object") {
+          for (const [sub, entry] of Object.entries(parsed.accountStates)) {
+            const cleanSub = String(sub || "").trim();
+            const normalized = normalizeIdentity(entry);
+            if (cleanSub && normalized) accountStates[cleanSub] = normalized;
+          }
+        }
         state = {
-          hostId: String(parsed.hostId),
-          hostSecret: String(parsed.hostSecret),
-          privateKeyPem: String(parsed.privateKeyPem),
-          publicKeyBase64: String(parsed.publicKeyBase64),
-          devices: Array.isArray(parsed.devices) ? parsed.devices : [],
+          ...rootIdentity,
+          ...(Object.keys(accountStates).length > 0 ? { accountStates } : {}),
         };
         loaded = true;
         return state;
@@ -328,14 +404,7 @@ export function createRemoteRelayManager(deps: RemoteRelayDeps) {
     } catch {
       // 首次使用或损坏时重新生成身份密钥
     }
-    const keys = generateX25519KeyPair();
-    state = {
-      hostId: crypto.randomUUID(),
-      hostSecret: crypto.randomBytes(32).toString("hex"),
-      privateKeyPem: keys.privateKeyPem,
-      publicKeyBase64: keys.publicKeyBase64,
-      devices: [],
-    };
+    state = createIdentity();
     loaded = true;
     await persist();
     return state;
@@ -353,10 +422,11 @@ export function createRemoteRelayManager(deps: RemoteRelayDeps) {
   function getSharedKey(deviceId: string): Buffer | null {
     const cached = sharedKeys.get(deviceId);
     if (cached) return cached;
-    const dev = state?.devices.find((d) => d.deviceId === deviceId);
-    if (!dev || !state) return null;
+    const identity = getActiveIdentity();
+    const dev = identity?.devices.find((d) => d.deviceId === deviceId);
+    if (!dev || !identity) return null;
     try {
-      const key = deriveSharedKey(state.privateKeyPem, dev.publicKey);
+      const key = deriveSharedKey(identity.privateKeyPem, dev.publicKey);
       sharedKeys.set(deviceId, key);
       return key;
     } catch {
@@ -395,12 +465,13 @@ export function createRemoteRelayManager(deps: RemoteRelayDeps) {
       pairCode = null;
     }
     const authSnap = readAuthSnapshot();
+    const identity = getActiveIdentity();
     return {
       enabled,
       relayUrl,
       effectiveRelayUrl,
       relayUrlSource,
-      hostId: state?.hostId || "",
+      hostId: identity?.hostId || "",
       hostName,
       connected,
       connecting,
@@ -416,7 +487,7 @@ export function createRemoteRelayManager(deps: RemoteRelayDeps) {
           }
         : {}),
       pairCode,
-      devices: (state?.devices || []).map((d) => ({
+      devices: (identity?.devices || []).map((d) => ({
         deviceId: d.deviceId,
         deviceName: d.deviceName,
         pairedAt: d.pairedAt,
@@ -452,7 +523,8 @@ export function createRemoteRelayManager(deps: RemoteRelayDeps) {
   }
 
   function sendEncrypted(deviceId: string, payload: any, id = ""): boolean {
-    if (!state || !connected || !onlineDevices.has(deviceId)) return false;
+    const identity = getActiveIdentity();
+    if (!identity || !connected || !onlineDevices.has(deviceId)) return false;
     const key = getSharedKey(deviceId);
     if (!key) return false;
     try {
@@ -460,7 +532,7 @@ export function createRemoteRelayManager(deps: RemoteRelayDeps) {
       return sendRaw({
         type: "envelope",
         id: id || crypto.randomUUID(),
-        hostId: state.hostId,
+        hostId: identity.hostId,
         deviceId,
         payload: envelope,
       });
@@ -592,7 +664,8 @@ export function createRemoteRelayManager(deps: RemoteRelayDeps) {
     } catch {
       return;
     }
-    const dev = state?.devices.find((d) => d.deviceId === deviceId);
+    const identity = getActiveIdentity();
+    const dev = identity?.devices.find((d) => d.deviceId === deviceId);
     if (dev) dev.lastSeenAt = new Date().toISOString();
 
     if (decoded?.kind === "req" && decoded.id && typeof decoded.method === "string") {
@@ -610,7 +683,8 @@ export function createRemoteRelayManager(deps: RemoteRelayDeps) {
   }
 
   async function handlePairRequest(msg: any) {
-    if (!state) return;
+    const identity = getActiveIdentity();
+    if (!identity) return;
     const now = Date.now();
     // 只有本机刚生成了未过期的配对码才允许接受配对
     if (!pairCode || pairCode.expiresAt <= now) {
@@ -624,7 +698,7 @@ export function createRemoteRelayManager(deps: RemoteRelayDeps) {
 
     // 校验公钥合法性
     try {
-      const key = deriveSharedKey(state.privateKeyPem, devicePublicKey);
+      const key = deriveSharedKey(identity.privateKeyPem, devicePublicKey);
       sharedKeys.set(deviceId, key);
     } catch {
       return;
@@ -640,7 +714,7 @@ export function createRemoteRelayManager(deps: RemoteRelayDeps) {
       pairedAt: new Date().toISOString(),
       lastSeenAt: new Date().toISOString(),
     };
-    state.devices = [...state.devices.filter((d) => d.deviceId !== deviceId), nextDevice];
+    identity.devices = [...identity.devices.filter((d) => d.deviceId !== deviceId), nextDevice];
     await persist();
 
     pairCode = null;
@@ -648,10 +722,10 @@ export function createRemoteRelayManager(deps: RemoteRelayDeps) {
     sendRaw({
       type: "pair.accept",
       pairId,
-      hostId: state.hostId,
+      hostId: identity.hostId,
       hostName,
       platform: deps.platform || process.platform,
-      hostPublicKey: state.publicKeyBase64,
+      hostPublicKey: identity.publicKeyBase64,
       deviceId,
       deviceToken,
       deviceTokenHash: tokenHash,
@@ -698,7 +772,8 @@ export function createRemoteRelayManager(deps: RemoteRelayDeps) {
   }
 
   async function handleAccountConnectRequest(msg: any) {
-    if (!state) return;
+    const identity = getActiveIdentity();
+    if (!identity) return;
     const reqId = String(msg?.reqId || "").trim();
     const deviceId = String(msg?.deviceId || "").trim();
     const deviceName = String(msg?.deviceName || "iOS 设备").trim().slice(0, 64);
@@ -706,7 +781,7 @@ export function createRemoteRelayManager(deps: RemoteRelayDeps) {
     if (!reqId || !deviceId || !devicePublicKey) return;
 
     try {
-      const key = deriveSharedKey(state.privateKeyPem, devicePublicKey);
+      const key = deriveSharedKey(identity.privateKeyPem, devicePublicKey);
       sharedKeys.set(deviceId, key);
     } catch {
       return;
@@ -722,17 +797,17 @@ export function createRemoteRelayManager(deps: RemoteRelayDeps) {
       pairedAt: new Date().toISOString(),
       lastSeenAt: new Date().toISOString(),
     };
-    state.devices = [...state.devices.filter((d) => d.deviceId !== deviceId), nextDevice];
+    identity.devices = [...identity.devices.filter((d) => d.deviceId !== deviceId), nextDevice];
     await persist();
 
     onlineDevices.add(deviceId);
     sendRaw({
       type: "account.connectAccept",
       reqId,
-      hostId: state.hostId,
+      hostId: identity.hostId,
       hostName,
       platform: deps.platform || process.platform,
-      hostPublicKey: state.publicKeyBase64,
+      hostPublicKey: identity.publicKeyBase64,
       deviceId,
       deviceToken,
       deviceTokenHash: tokenHash,
@@ -754,6 +829,7 @@ export function createRemoteRelayManager(deps: RemoteRelayDeps) {
       connecting = false;
       reconnectAttempt = 0;
       lastError = "";
+      if (activeAccountSub) ownerMismatchRetriedSubs.delete(activeAccountSub);
       onlineDevices.clear();
       if (Array.isArray(msg.onlineDevices)) {
         for (const id of msg.onlineDevices) onlineDevices.add(String(id));
@@ -797,6 +873,15 @@ export function createRemoteRelayManager(deps: RemoteRelayDeps) {
       return;
     }
     if (msg.type === "error") {
+      if (
+        msg.code === "HOST_OWNER_MISMATCH"
+        && activeAccountSub
+        && !ownerMismatchRetriedSubs.has(activeAccountSub)
+      ) {
+        ownerMismatchRetriedSubs.add(activeAccountSub);
+        void rotateActiveAccountIdentity();
+        return;
+      }
       lastError = String(msg.message || msg.code || "中继错误");
       const waiter = pendingPairRequests.get("latest");
       if (waiter) {
@@ -836,8 +921,9 @@ export function createRemoteRelayManager(deps: RemoteRelayDeps) {
   async function connect() {
     if (stopped || !enabled || !effectiveRelayUrl) return;
     if (ws && (ws.readyState === 0 || ws.readyState === 1)) return;
-    await ensureLoaded();
-    if (!state || !WS) {
+    const authSnap = readAuthSnapshot();
+    const identity = await ensureActiveIdentity(authService && authSnap?.loggedIn ? authSnap.userSub : "");
+    if (!identity || !WS) {
       lastError = "当前环境不支持 WebSocket";
       emitState();
       return;
@@ -847,7 +933,6 @@ export function createRemoteRelayManager(deps: RemoteRelayDeps) {
     emitState();
 
     let headers: Record<string, string> | undefined;
-    const authSnap = readAuthSnapshot();
     if (authService && authSnap?.loggedIn) {
       try {
         const res = await authService.getValidAccessToken();
@@ -873,16 +958,17 @@ export function createRemoteRelayManager(deps: RemoteRelayDeps) {
       ws = socket;
 
       socket.addEventListener("open", () => {
-        if (ws !== socket || !state) return;
+        const curIdentity = getActiveIdentity();
+        if (ws !== socket || !curIdentity) return;
         sendRaw({
           type: "host.register",
-          hostId: state.hostId,
-          hostSecret: state.hostSecret,
-          hostPublicKey: state.publicKeyBase64,
+          hostId: curIdentity.hostId,
+          hostSecret: curIdentity.hostSecret,
+          hostPublicKey: curIdentity.publicKeyBase64,
           name: hostName,
           platform: deps.platform || process.platform,
           appVersion: deps.appVersion,
-          devices: state.devices.map((d) => ({ deviceId: d.deviceId, tokenHash: d.tokenHash })),
+          devices: curIdentity.devices.map((d) => ({ deviceId: d.deviceId, tokenHash: d.tokenHash })),
         });
         heartbeatTimer = setInterval(() => {
           if (ws === socket && socket.readyState === 1) sendRaw({ type: "ping" });
@@ -937,6 +1023,8 @@ export function createRemoteRelayManager(deps: RemoteRelayDeps) {
     relayUrl = String(cfg.relayUrl || "").trim();
 
     const authSnap = readAuthSnapshot();
+    const nextSub = authService && authSnap?.loggedIn ? authSnap.userSub : "";
+    await ensureActiveIdentity(nextSub);
     if (authService && authSnap) {
       let resolvedIssuer = authSnap.issuer;
       if (!resolvedIssuer) {
@@ -985,8 +1073,9 @@ export function createRemoteRelayManager(deps: RemoteRelayDeps) {
   }
 
   async function createPairCode() {
-    await ensureLoaded();
-    if (!state) throw new Error("主机身份未初始化");
+    const authSnap = readAuthSnapshot();
+    const identity = await ensureActiveIdentity(authService && authSnap?.loggedIn ? authSnap.userSub : "");
+    if (!identity) throw new Error("主机身份未初始化");
     if (!enabled) throw new Error("请先开启「iOS 远程连接」");
     if (!effectiveRelayUrl) throw new Error("请先填写服务中继地址");
     if (!connected) {
@@ -1014,7 +1103,7 @@ export function createRemoteRelayManager(deps: RemoteRelayDeps) {
       pendingPairRequests.set("latest", { resolve, reject, timer });
       sendRaw({
         type: "pair.create",
-        hostPublicKey: state!.publicKeyBase64,
+        hostPublicKey: identity.publicKeyBase64,
         hostName,
         platform: deps.platform || process.platform,
       });
@@ -1042,17 +1131,18 @@ export function createRemoteRelayManager(deps: RemoteRelayDeps) {
   }
 
   async function revokeDevice(deviceId: string) {
-    await ensureLoaded();
-    if (!state) return getPublicState();
+    const authSnap = readAuthSnapshot();
+    const identity = await ensureActiveIdentity(authService && authSnap?.loggedIn ? authSnap.userSub : "");
+    if (!identity) return getPublicState();
     const target = String(deviceId || "").trim();
-    state.devices = state.devices.filter((d) => d.deviceId !== target);
+    identity.devices = identity.devices.filter((d) => d.deviceId !== target);
     sharedKeys.delete(target);
     onlineDevices.delete(target);
     await persist();
     if (connected) {
       sendRaw({
         type: "host.syncDevices",
-        devices: state.devices.map((d) => ({ deviceId: d.deviceId, tokenHash: d.tokenHash })),
+        devices: identity.devices.map((d) => ({ deviceId: d.deviceId, tokenHash: d.tokenHash })),
       });
     }
     emitState();

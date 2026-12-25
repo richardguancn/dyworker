@@ -21,20 +21,30 @@ enum RelayClientError: LocalizedError {
 final class RelayClient {
     private static let maxWebSocketMessageSize = 16 * 1024 * 1024
 
+    private enum ChannelMode {
+        case none
+        case host(PairedHost)
+        case account(String)
+    }
+
     private var wsTask: URLSessionWebSocketTask?
     private var session: URLSession
     private var host: PairedHost?
     private var sharedKey: SymmetricKey?
+    private var channelMode: ChannelMode = .none
+    private var openTask: Task<Void, Never>?
     private var heartbeatTask: Task<Void, Never>?
     private var receiveTask: Task<Void, Never>?
     private var reconnectTask: Task<Void, Never>?
     private var authRefreshTask: Task<Void, Never>?
     private var shouldStayConnected = false
+    private var hasBearerAuth = false
     private var reconnectAttempt = 0
     private var activeRelayUrl: String?
     private var pendingRpcs: [String: CheckedContinuation<[String: Any], Error>] = [:]
     private var pairContinuation: CheckedContinuation<PairedHost, Error>?
     private var pairingContext: (relayUrl: String, deviceId: String, privateKey: Curve25519.KeyAgreement.PrivateKey)?
+    private var accountHostsContinuation: CheckedContinuation<[AccountHostSummary], Error>?
     private var accountConnectContinuation: CheckedContinuation<PairedHost, Error>?
     private var accountConnectContext: (relayUrl: String, deviceId: String, privateKey: Curve25519.KeyAgreement.PrivateKey)?
 
@@ -72,18 +82,59 @@ final class RelayClient {
         return h == "127.0.0.1" || h == "localhost" || h == "::1" || h == "[::1]"
     }
 
-    private func friendlyConnectionError(_ error: Error, url: URL) -> Error {
+    private func friendlyConnectionError(_ error: Error, url: URL, task: URLSessionWebSocketTask? = nil) -> Error {
+        if let http = task?.response as? HTTPURLResponse, http.statusCode == 401 {
+            return RelayClientError.serverError("中继身份校验失败（401），请检查账号登录状态及服务端允许的 Client ID 列表")
+        }
         if let urlError = error as? URLError {
+            if urlError.code == .badServerResponse || urlError.code == .userAuthenticationRequired {
+                return RelayClientError.serverError("中继身份校验失败（401），请检查账号登录状态及服务端允许的 Client ID 列表")
+            }
             switch urlError.code {
             case .cannotConnectToHost, .timedOut, .networkConnectionLost, .cannotFindHost, .notConnectedToInternet:
                 return RelayClientError.serverError(
-                    "无法连接到 \(url.absoluteString)。请确认：1) 手机与电脑在同一 Wi-Fi；2) 已允许「本地网络」权限；3) 电脑防火墙放行端口 \(url.port ?? 4320)。"
+                    "无法连接到 \(url.absoluteString)。请确认：1) 网络连通；2) 如为局域网地址请允许「本地网络」权限；3) 服务端端口 \(url.port ?? (url.scheme == "wss" ? 443 : 4320)) 可访问。"
                 )
             default:
                 break
             }
         }
         return error
+    }
+
+    private func resetTransport(clearMode: Bool) {
+        openTask?.cancel()
+        openTask = nil
+        reconnectTask?.cancel()
+        reconnectTask = nil
+        heartbeatTask?.cancel()
+        heartbeatTask = nil
+        authRefreshTask?.cancel()
+        authRefreshTask = nil
+        receiveTask?.cancel()
+        receiveTask = nil
+        let oldTask = wsTask
+        wsTask = nil
+        hasBearerAuth = false
+        oldTask?.cancel(with: .normalClosure, reason: nil)
+        failAllPending(with: RelayClientError.notConnected)
+        if clearMode {
+            shouldStayConnected = false
+            channelMode = .none
+            activeRelayUrl = nil
+        }
+    }
+
+    private func failPendingAccountContinuations(with error: Error) {
+        if let cont = accountHostsContinuation {
+            accountHostsContinuation = nil
+            cont.resume(throwing: error)
+        }
+        if let cont = accountConnectContinuation {
+            accountConnectContinuation = nil
+            accountConnectContext = nil
+            cont.resume(throwing: error)
+        }
     }
 
     func pair(relayUrl rawUrl: String, code: String, deviceName: String) async throws -> PairedHost {
@@ -143,7 +194,9 @@ final class RelayClient {
     }
 
     func connect(to host: PairedHost) {
+        resetTransport(clearMode: false)
         self.host = host
+        self.channelMode = .host(host)
         self.shouldStayConnected = true
         self.reconnectAttempt = 0
         do {
@@ -169,21 +222,69 @@ final class RelayClient {
         return task
     }
 
-    func connectAccountChannel(relayUrl rawUrl: String) async throws {
+    private func awaitAccountHosts(task: URLSessionWebSocketTask, url: URL, timeoutSeconds: Double = 8) async throws -> [AccountHostSummary] {
+        if let stale = accountHostsContinuation {
+            accountHostsContinuation = nil
+            stale.resume(throwing: RelayClientError.notConnected)
+        }
+        return try await withCheckedThrowingContinuation { continuation in
+            self.accountHostsContinuation = continuation
+            Task { @MainActor in
+                do {
+                    try await self.sendRaw(["type": "account.listHosts"], task: task)
+                } catch {
+                    if let cont = self.accountHostsContinuation {
+                        self.accountHostsContinuation = nil
+                        cont.resume(throwing: self.friendlyConnectionError(error, url: url, task: task))
+                    }
+                }
+            }
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(timeoutSeconds))
+                if let cont = self.accountHostsContinuation {
+                    self.accountHostsContinuation = nil
+                    cont.resume(throwing: RelayClientError.timeout)
+                }
+            }
+        }
+    }
+
+    @discardableResult
+    func connectAccountChannel(relayUrl rawUrl: String) async throws -> [AccountHostSummary] {
         guard let url = normalizeRelayURL(rawUrl) else {
             throw RelayClientError.invalidURL
         }
+        // 已在同一中继上有带 Bearer 凭证的活动连接时直接复用，不踢断当前会话
+        if let existingTask = wsTask, hasBearerAuth, activeRelayUrl == url.absoluteString {
+            return try await awaitAccountHosts(task: existingTask, url: url)
+        }
+
+        let targetRelayUrl = url.absoluteString
+        resetTransport(clearMode: false)
+        self.host = nil
+        self.channelMode = .account(targetRelayUrl)
+        self.activeRelayUrl = targetRelayUrl
+        self.shouldStayConnected = true
+
         let token = try await bearerTokenProvider?(false)
-        disconnect()
-        activeRelayUrl = url.absoluteString
-        shouldStayConnected = true
+        guard case .account(let currentUrl) = self.channelMode,
+              currentUrl == targetRelayUrl,
+              self.shouldStayConnected
+        else {
+            throw RelayClientError.notConnected
+        }
+        guard let token, !token.isEmpty else {
+            throw RelayClientError.serverError("未获取到统一账号凭证，请重新登录")
+        }
+
         let task = makeWebSocketTask(url: url, bearerToken: token)
         wsTask = task
+        hasBearerAuth = true
         task.resume()
         startReceiveLoop(task: task)
         startHeartbeat(task: task)
         startAuthRefreshLoop(task: task)
-        try await sendRaw(["type": "account.listHosts"], task: task)
+        return try await awaitAccountHosts(task: task, url: url)
     }
 
     func requestAccountHosts() async throws {
@@ -197,8 +298,22 @@ final class RelayClient {
         guard let url = normalizeRelayURL(rawUrl) else {
             throw RelayClientError.invalidURL
         }
-        if wsTask == nil || activeRelayUrl != url.absoluteString {
-            try await connectAccountChannel(relayUrl: rawUrl)
+        let needsAccountChannel: Bool
+        if case .account(let currentUrl) = channelMode,
+           currentUrl == url.absoluteString,
+           wsTask != nil,
+           hasBearerAuth {
+            needsAccountChannel = false
+        } else {
+            needsAccountChannel = true
+        }
+        if needsAccountChannel {
+            // 若当前连着别的旧主机，先切到干净的 .account 通道避免残留旧 client 映射
+            if case .host = channelMode {
+                resetTransport(clearMode: false)
+                self.host = nil
+            }
+            _ = try await connectAccountChannel(relayUrl: rawUrl)
         }
         guard let task = wsTask else {
             throw RelayClientError.notConnected
@@ -224,7 +339,7 @@ final class RelayClient {
                     if let cont = self.accountConnectContinuation {
                         self.accountConnectContinuation = nil
                         self.accountConnectContext = nil
-                        cont.resume(throwing: self.friendlyConnectionError(error, url: url))
+                        cont.resume(throwing: self.friendlyConnectionError(error, url: url, task: task))
                     }
                 }
             }
@@ -240,18 +355,13 @@ final class RelayClient {
     }
 
     func disconnect() {
-        shouldStayConnected = false
-        reconnectTask?.cancel()
-        reconnectTask = nil
-        heartbeatTask?.cancel()
-        heartbeatTask = nil
-        authRefreshTask?.cancel()
-        authRefreshTask = nil
-        receiveTask?.cancel()
-        receiveTask = nil
-        wsTask?.cancel(with: .normalClosure, reason: nil)
-        wsTask = nil
-        failAllPending(with: RelayClientError.notConnected)
+        resetTransport(clearMode: true)
+        failPendingAccountContinuations(with: RelayClientError.notConnected)
+        if let cont = pairContinuation {
+            pairContinuation = nil
+            pairingContext = nil
+            cont.resume(throwing: RelayClientError.notConnected)
+        }
         onStatusChange?(.disconnected)
     }
 
@@ -293,35 +403,49 @@ final class RelayClient {
     }
 
     private func openSocket() {
-        guard let host, let url = normalizeRelayURL(host.relayUrl) else {
+        guard case .host(let targetHost) = channelMode,
+              let url = normalizeRelayURL(targetHost.relayUrl)
+        else {
             onStatusChange?(.error("中继地址无效"))
             return
         }
+        openTask?.cancel()
         receiveTask?.cancel()
         heartbeatTask?.cancel()
         authRefreshTask?.cancel()
-        wsTask?.cancel(with: .goingAway, reason: nil)
+        let oldTask = wsTask
+        wsTask = nil
+        hasBearerAuth = false
+        oldTask?.cancel(with: .goingAway, reason: nil)
         activeRelayUrl = url.absoluteString
 
         onStatusChange?(.connecting)
-        Task { @MainActor in
+        openTask = Task { @MainActor [weak self] in
+            guard let self else { return }
             let token = try? await self.bearerTokenProvider?(false)
+            guard !Task.isCancelled,
+                  case .host(let currentHost) = self.channelMode,
+                  currentHost.hostId == targetHost.hostId,
+                  self.shouldStayConnected
+            else { return }
             let task = self.makeWebSocketTask(url: url, bearerToken: token)
             self.wsTask = task
+            self.hasBearerAuth = (token != nil && !(token ?? "").isEmpty)
             task.resume()
             self.startReceiveLoop(task: task)
             do {
                 try await self.sendRaw([
                     "type": "client.auth",
-                    "hostId": host.hostId,
-                    "deviceId": host.deviceId,
-                    "deviceToken": host.deviceToken,
+                    "hostId": targetHost.hostId,
+                    "deviceId": targetHost.deviceId,
+                    "deviceToken": targetHost.deviceToken,
                 ], task: task)
                 self.startHeartbeat(task: task)
-                if token != nil {
+                if self.hasBearerAuth {
                     self.startAuthRefreshLoop(task: task)
                 }
             } catch {
+                guard self.wsTask === task else { return }
                 self.handleSocketClose(task: task, error: error)
             }
         }
@@ -434,6 +558,13 @@ final class RelayClient {
                let data = try? JSONSerialization.data(withJSONObject: rawHosts),
                let list = try? JSONDecoder().decode([AccountHostSummary].self, from: data) {
                 onAccountHosts?(list)
+                if let cont = accountHostsContinuation {
+                    accountHostsContinuation = nil
+                    cont.resume(returning: list)
+                }
+            } else if let cont = accountHostsContinuation {
+                accountHostsContinuation = nil
+                cont.resume(throwing: RelayClientError.serverError("在线电脑列表解析失败"))
             }
 
         case "account.connected":
@@ -460,6 +591,7 @@ final class RelayClient {
                 pairedAt: Date()
             )
             self.host = paired
+            self.channelMode = .host(paired)
             self.shouldStayConnected = true
             self.sharedKey = try? RelayCrypto.deriveSharedKey(
                 privateKey: ctx.privateKey,
@@ -484,6 +616,13 @@ final class RelayClient {
             reconnectAttempt = 0
             let online = (msg["hostOnline"] as? Bool) ?? false
             onStatusChange?(online ? .connected : .waitingForHost)
+            // 已认证连接顺带拉取同账号在线电脑，便于旧 hostId 失效时自动发现新主机
+            if hasBearerAuth {
+                Task { @MainActor [weak self] in
+                    guard let self, self.wsTask === task else { return }
+                    try? await self.sendRaw(["type": "account.listHosts"], task: task)
+                }
+            }
 
         case "host.status":
             let online = (msg["online"] as? Bool) ?? false
@@ -526,8 +665,18 @@ final class RelayClient {
         case "error":
             let code = (msg["code"] as? String) ?? ""
             let message = (msg["message"] as? String) ?? "中继错误"
+            if let cont = accountHostsContinuation {
+                accountHostsContinuation = nil
+                cont.resume(throwing: RelayClientError.serverError(message))
+            }
+            if let cont = accountConnectContinuation {
+                accountConnectContinuation = nil
+                accountConnectContext = nil
+                cont.resume(throwing: RelayClientError.serverError(message))
+            }
             if code == "DEVICE_REVOKED" || code == "DEVICE_UNAUTHORIZED" {
                 shouldStayConnected = false
+                channelMode = .none
                 onStatusChange?(.error("设备授权已被电脑端移除"))
             } else if pairContinuation != nil {
                 pairContinuation?.resume(throwing: RelayClientError.serverError(message))
@@ -552,14 +701,18 @@ final class RelayClient {
     private func handleSocketClose(task: URLSessionWebSocketTask, error: Error?) {
         heartbeatTask?.cancel()
         heartbeatTask = nil
+        authRefreshTask?.cancel()
+        authRefreshTask = nil
         wsTask = nil
+        hasBearerAuth = false
         failAllPending(with: RelayClientError.notConnected)
+        let targetUrl = task.originalRequest?.url
+        let wrappedError = (error.flatMap { err in targetUrl.map { friendlyConnectionError(err, url: $0, task: task) } ?? err }) ?? RelayClientError.notConnected
+        failPendingAccountContinuations(with: wrappedError)
         if let cont = pairContinuation {
             pairContinuation = nil
             pairingContext = nil
-            let targetUrl = task.originalRequest?.url
-            let wrapped = (error.flatMap { err in targetUrl.map { friendlyConnectionError(err, url: $0) } ?? err }) ?? RelayClientError.notConnected
-            cont.resume(throwing: wrapped)
+            cont.resume(throwing: wrappedError)
             return
         }
         guard shouldStayConnected else {
@@ -572,12 +725,26 @@ final class RelayClient {
 
     private func scheduleReconnect() {
         reconnectTask?.cancel()
+        let mode = channelMode
+        switch mode {
+        case .none:
+            return
+        case .host, .account:
+            break
+        }
         let delay = min(30.0, pow(2.0, Double(reconnectAttempt)))
         reconnectAttempt = min(reconnectAttempt + 1, 5)
         reconnectTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(delay))
             guard let self, self.shouldStayConnected else { return }
-            self.openSocket()
+            switch self.channelMode {
+            case .host:
+                self.openSocket()
+            case .account(let relayUrl):
+                _ = try? await self.connectAccountChannel(relayUrl: relayUrl)
+            case .none:
+                break
+            }
         }
     }
 

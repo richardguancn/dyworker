@@ -984,3 +984,164 @@ test("mobile sendAgentPrompt persists multiple image/file attachments with isIma
 
   await fs.rm(tmpDir, { recursive: true, force: true });
 });
+
+test("IAM accounts isolate hostId/devices per userSub and auto-rotate on HOST_OWNER_MISMATCH", async () => {
+  const crypto = await import("node:crypto");
+  const http = await import("node:http");
+
+  const { privateKey, publicKey } = crypto.generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const jwk = { ...publicKey.export({ format: "jwk" }), kid: "acct-iso-1", use: "sig", alg: "RS256" };
+  const jwksServer = http.createServer((req, res) => {
+    if (req.url === "/oauth2/jwks") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ keys: [jwk] }));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  await new Promise((r) => jwksServer.listen(0, "127.0.0.1", r));
+  const issuer = `http://127.0.0.1:${jwksServer.address().port}`;
+  const signJwt = (sub) => {
+    const b64u = (v) => Buffer.from(JSON.stringify(v)).toString("base64url");
+    const now = Math.floor(Date.now() / 1000);
+    const unsigned = `${b64u({ alg: "RS256", typ: "JWT", kid: "acct-iso-1" })}.${b64u({
+      sub,
+      aud: "dyw-desktop",
+      iss: issuer,
+      iat: now,
+      exp: now + 600,
+    })}`;
+    return `${unsigned}.${crypto.sign("RSA-SHA256", Buffer.from(unsigned), privateKey).toString("base64url")}`;
+  };
+
+  const relay = createRelayServer({
+    host: "127.0.0.1",
+    port: 0,
+    jwksUrl: `${issuer}/oauth2/jwks`,
+    jwtIssuer: issuer,
+    jwtAllowedAuds: ["dyw-desktop"],
+  });
+  const info = await relay.listen();
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "dyworker-acct-iso-"));
+  const stateFile = path.join(tmpDir, "remote-relay.json");
+
+  let currentSub = "user-a";
+  let authState = { status: "logged-in", issuer, user: { sub: "user-a", name: "甲" }, expiresAt: Date.now() + 300_000 };
+  const listeners = new Set();
+  const fakeAuthService = {
+    provider: "oidc",
+    getState: () => authState,
+    getConfig: async () => ({ issuer, clientId: "dyw-desktop" }),
+    getValidAccessToken: async () => ({ ok: true, accessToken: signJwt(currentSub), expiresAt: Date.now() + 300_000 }),
+    onChange: (fn) => {
+      listeners.add(fn);
+      return () => listeners.delete(fn);
+    },
+  };
+
+  const waitConnected = async (mgr) => {
+    for (let i = 0; i < 60 && !mgr.getState().connected; i++) {
+      await new Promise((r) => setTimeout(r, 40));
+    }
+    assert.equal(mgr.getState().connected, true, `expected connected, lastError=${mgr.getState().lastError}`);
+  };
+
+  const makeManager = () => createRemoteRelayManager({
+    stateFile,
+    appVersion: "0.5.0",
+    platform: "darwin",
+    authService: fakeAuthService,
+    readSettings: async () => ({
+      remoteRelay: { enabled: true, relayUrl: info.wsUrl, hostName: "共享电脑" },
+    }),
+    getHostInfo: async () => ({}),
+    listSessions: async () => [],
+    getSession: async () => null,
+    createSession: async () => ({}),
+    sendAgentPrompt: async () => ({ ok: true }),
+    cancelAgent: async () => ({ ok: true }),
+    resolveApproval: async () => ({ ok: true }),
+    resolveQuestion: async () => ({ ok: true }),
+    listInbox: async () => [],
+    resolveInbox: async () => ({ ok: true }),
+    listWorkspaceFiles: async () => [],
+    readWorkspaceFile: async () => ({ path: "", name: "", size: 0 }),
+  });
+
+  let mgr;
+  let phoneA;
+  try {
+    // 1. user-a 登录并连接，配对一台手机
+    mgr = makeManager();
+    await mgr.start();
+    await waitConnected(mgr);
+    const hostIdA = mgr.getState().hostId;
+    assert.ok(hostIdA);
+
+    phoneA = new WebSocket(info.wsUrl, { headers: { Authorization: `Bearer ${signJwt("user-a")}` } });
+    const msgsA = [];
+    await new Promise((r) => phoneA.addEventListener("open", r));
+    phoneA.addEventListener("message", (ev) => msgsA.push(JSON.parse(String(ev.data))));
+    const phoneKeys = generateX25519KeyPair();
+    phoneA.send(JSON.stringify({
+      type: "account.connect",
+      hostId: hostIdA,
+      deviceId: "ios-a",
+      deviceName: "甲的 iPhone",
+      devicePublicKey: phoneKeys.publicKeyBase64,
+    }));
+    for (let i = 0; i < 40 && mgr.getState().devices.length === 0; i++) {
+      await new Promise((r) => setTimeout(r, 30));
+    }
+    assert.equal(mgr.getState().devices.length, 1);
+
+    // 2. 同机切换到 user-b：生成独立 hostId、空设备列表，不撞 HOST_OWNER_MISMATCH
+    currentSub = "user-b";
+    authState = { status: "logged-in", issuer, user: { sub: "user-b", name: "乙" }, expiresAt: Date.now() + 300_000 };
+    for (const fn of listeners) fn(authState);
+    await new Promise((r) => setTimeout(r, 60));
+    await waitConnected(mgr);
+    const hostIdB = mgr.getState().hostId;
+    assert.notEqual(hostIdB, hostIdA);
+    assert.equal(mgr.getState().devices.length, 0);
+    assert.equal(mgr.getState().lastError, "");
+
+    // 3. 切回 user-a：恢复原先 hostId 与已配对设备
+    currentSub = "user-a";
+    authState = { status: "logged-in", issuer, user: { sub: "user-a", name: "甲" }, expiresAt: Date.now() + 300_000 };
+    for (const fn of listeners) fn(authState);
+    await new Promise((r) => setTimeout(r, 60));
+    await waitConnected(mgr);
+    assert.equal(mgr.getState().hostId, hostIdA);
+    assert.equal(mgr.getState().devices.length, 1);
+
+    // 4. 模拟跨机拷贝冲突：把 user-a 已注册的 hostId 写入 user-b 的 accountStates
+    await mgr.stop();
+    const persisted = JSON.parse(await fs.readFile(stateFile, "utf8"));
+    persisted.accountStates["user-b"] = {
+      ...persisted.accountStates["user-a"],
+      devices: [],
+    };
+    await fs.writeFile(stateFile, JSON.stringify(persisted, null, 2), "utf8");
+
+    currentSub = "user-b";
+    authState = { status: "logged-in", issuer, user: { sub: "user-b", name: "乙" }, expiresAt: Date.now() + 300_000 };
+    mgr = makeManager();
+    await mgr.start();
+    // 等待自动触发 HOST_OWNER_MISMATCH -> 轮换新 hostId -> 重连成功
+    for (let i = 0; i < 60 && !(mgr.getState().connected && mgr.getState().hostId !== hostIdA); i++) {
+      await new Promise((r) => setTimeout(r, 40));
+    }
+    assert.equal(mgr.getState().connected, true);
+    assert.notEqual(mgr.getState().hostId, hostIdA);
+    assert.equal(mgr.getState().lastError, "");
+  } finally {
+    phoneA?.close();
+    await mgr?.stop();
+    await relay.close();
+    jwksServer.closeAllConnections?.();
+    await new Promise((r) => jwksServer.close(r));
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});

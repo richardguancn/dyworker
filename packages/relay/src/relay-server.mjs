@@ -486,6 +486,21 @@ export function createRelayServer({
       }
       hostRecord.devices.set(pending.deviceId, deviceTokenHash);
       if (!pending.clientConn.closed) {
+        // 若该连接此前绑定过其他主机，先清理旧 clients 映射并通知旧主机设备离线
+        const prevMeta = connMeta.get(pending.clientConn);
+        if (
+          prevMeta?.role === "client"
+          && prevMeta.hostId
+          && prevMeta.deviceId
+          && (prevMeta.hostId !== meta.hostId || prevMeta.deviceId !== pending.deviceId)
+        ) {
+          const prevMap = clients.get(prevMeta.hostId);
+          if (prevMap && prevMap.get(prevMeta.deviceId) === pending.clientConn) {
+            prevMap.delete(prevMeta.deviceId);
+            if (prevMap.size === 0) clients.delete(prevMeta.hostId);
+            notifyHostDeviceStatus(prevMeta.hostId, prevMeta.deviceId, false);
+          }
+        }
         const clientMap = getClientMap(meta.hostId);
         const prev = clientMap.get(pending.deviceId);
         if (prev && prev !== pending.clientConn && !prev.closed) {

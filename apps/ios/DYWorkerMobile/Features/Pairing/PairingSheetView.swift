@@ -15,6 +15,7 @@ struct PairingSheetView: View {
     @State private var iamClientId = ""
     @State private var iamRelayUrl = ""
     @State private var isIamBusy = false
+    @State private var isRefreshingHosts = false
     @State private var iamError = ""
     @State private var showManualPairing = false
 
@@ -92,16 +93,31 @@ struct PairingSheetView: View {
                             .controlSize(.small)
                         }
 
+                        if !iamError.isEmpty {
+                            Text(iamError)
+                                .font(.caption)
+                                .foregroundStyle(.red)
+                        }
+
                         if store.accountHosts.isEmpty {
                             HStack {
-                                Text("当前账号下暂无在线电脑")
-                                    .font(.subheadline)
-                                    .foregroundStyle(.secondary)
+                                if isRefreshingHosts {
+                                    ProgressView()
+                                        .controlSize(.small)
+                                    Text("正在查询在线电脑…")
+                                        .font(.subheadline)
+                                        .foregroundStyle(.secondary)
+                                } else {
+                                    Text("当前账号下暂无在线电脑")
+                                        .font(.subheadline)
+                                        .foregroundStyle(.secondary)
+                                }
                                 Spacer()
-                                Button("刷新") {
-                                    Task { try? await store.refreshAccountHosts() }
+                                Button(iamError.isEmpty ? "刷新" : "重试") {
+                                    Task { await refreshHosts() }
                                 }
                                 .font(.caption)
+                                .disabled(isRefreshingHosts)
                             }
                         } else {
                             ForEach(store.accountHosts) { host in
@@ -289,7 +305,7 @@ struct PairingSheetView: View {
                 if iamClientId.isEmpty { iamClientId = store.iamAuth.clientId }
                 if iamRelayUrl.isEmpty { iamRelayUrl = store.iamAuth.relayUrl }
                 if store.iamAuth.loggedIn {
-                    Task { try? await store.refreshAccountHosts() }
+                    Task { await refreshHosts() }
                 }
             }
             .sheet(isPresented: $showScanner) {
@@ -306,6 +322,17 @@ struct PairingSheetView: View {
                     }
                 }
             }
+        }
+    }
+
+    private func refreshHosts() async {
+        isRefreshingHosts = true
+        iamError = ""
+        defer { isRefreshingHosts = false }
+        do {
+            try await store.refreshAccountHosts()
+        } catch {
+            iamError = error.localizedDescription
         }
     }
 

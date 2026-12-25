@@ -1,6 +1,6 @@
 # `@dyworker/relay`
 
-DYWorker 桌面端与原生 iOS App 之间的极简无状态 WebSocket 服务中继。
+DYWorker 桌面端与 App 之间的极简无状态 WebSocket 服务中继。
 
 - **零第三方依赖**：纯 Node.js（`>=22.18`）原生 `http` + `crypto` 实现。
 - **零明文、零数据库**：仅负责主机在线登记、6 位一次性配对码交换（5 分钟过期）和端到端加密信封（X25519 + AES-256-GCM）转发。
