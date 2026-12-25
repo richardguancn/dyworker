@@ -90,6 +90,22 @@ struct FileChangeSummary: Codable, Hashable {
     let removed: Int
 }
 
+struct MessageAttachmentItem: Codable, Identifiable, Equatable, Hashable {
+    let id: String
+    let index: Int
+    let name: String
+    let mimeType: String
+    let size: Int64
+    let isImage: Bool
+
+    var formattedSize: String {
+        guard size > 0 else { return "" }
+        if size < 1024 { return "\(size) B" }
+        if size < 1024 * 1024 { return String(format: "%.1f KB", Double(size) / 1024) }
+        return String(format: "%.1f MB", Double(size) / 1024 / 1024)
+    }
+}
+
 struct ChatMessageItem: Codable, Identifiable, Equatable {
     let id: String
     let role: String
@@ -101,6 +117,7 @@ struct ChatMessageItem: Codable, Identifiable, Equatable {
     var activities: [ActivityItem]
     var changes: [FileChangeSummary]?
     var attachmentNames: [String]?
+    var attachments: [MessageAttachmentItem]?
 
     init(
         id: String = UUID().uuidString,
@@ -112,7 +129,8 @@ struct ChatMessageItem: Codable, Identifiable, Equatable {
         totalActivities: Int? = nil,
         activities: [ActivityItem] = [],
         changes: [FileChangeSummary]? = nil,
-        attachmentNames: [String]? = nil
+        attachmentNames: [String]? = nil,
+        attachments: [MessageAttachmentItem]? = nil
     ) {
         self.id = id
         self.role = role
@@ -124,6 +142,7 @@ struct ChatMessageItem: Codable, Identifiable, Equatable {
         self.activities = activities
         self.changes = changes
         self.attachmentNames = attachmentNames
+        self.attachments = attachments
     }
 
     var effectiveActivityCount: Int {

@@ -19,6 +19,8 @@ enum RelayClientError: LocalizedError {
 
 @MainActor
 final class RelayClient {
+    private static let maxWebSocketMessageSize = 16 * 1024 * 1024
+
     private var wsTask: URLSessionWebSocketTask?
     private var session: URLSession
     private var host: PairedHost?
@@ -103,6 +105,7 @@ final class RelayClient {
         pairingContext = (relayUrl: url.absoluteString, deviceId: deviceId, privateKey: privateKey)
 
         let task = session.webSocketTask(with: url)
+        task.maximumMessageSize = Self.maxWebSocketMessageSize
         wsTask = task
         task.resume()
         startReceiveLoop(task: task)
@@ -161,7 +164,9 @@ final class RelayClient {
         if let bearerToken, !bearerToken.isEmpty {
             req.setValue("Bearer \(bearerToken)", forHTTPHeaderField: "Authorization")
         }
-        return session.webSocketTask(with: req)
+        let task = session.webSocketTask(with: req)
+        task.maximumMessageSize = Self.maxWebSocketMessageSize
+        return task
     }
 
     func connectAccountChannel(relayUrl rawUrl: String) async throws {

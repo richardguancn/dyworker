@@ -5,6 +5,7 @@ import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { MAX_REMOTE_FILE_BYTES } from "./remote-relay.mts";
+import { readLocalImageForModel } from "./local-image.mts";
 import { resolveModelContextLimit } from "./model-context.ts";
 import { settingsForSession } from "./session-model.mts";
 
@@ -53,6 +54,13 @@ function guessMime(filePath: string): string {
 function sanitizeFileName(name: string): string {
   const base = path.basename(String(name || "attachment")).replace(/[^a-zA-Z0-9._\-\u4e00-\u9fa5]/g, "_");
   return base.slice(0, 80) || "attachment";
+}
+
+function isAttachmentImage(attachment: any): boolean {
+  if (!attachment || typeof attachment !== "object") return false;
+  if (attachment.isImage === true || attachment.kind === "image") return true;
+  if (String(attachment.mimeType || "").toLowerCase().startsWith("image/")) return true;
+  return /\.(png|jpe?g|webp|gif|bmp)$/i.test(String(attachment.name || attachment.path || ""));
 }
 
 /** 统一从桌面 ChatMessage 提取展示正文：
@@ -226,12 +234,15 @@ export function createDesktopRemoteRelayHandlers(deps: {
     const pendingQuestions = pendingMeta
       .filter((m: any) => m?.kind === "question")
       .map((m: any) => m.payload);
-    const messages = (Array.isArray(session?.messages) ? session.messages : []).slice(-80).map((m: any) => {
+    const allMessages = Array.isArray(session?.messages) ? session.messages : [];
+    const startIndex = Math.max(0, allMessages.length - 80);
+    const messages = allMessages.slice(startIndex).map((m: any, offset: number) => {
+      const msgId = String(m?.id || `msg-${startIndex + offset}`);
       const activities = Array.isArray(m?.activities) ? m.activities : [];
       const changes = Array.isArray(m?.changes) ? m.changes : [];
       const attachments = Array.isArray(m?.attachments) ? m.attachments : [];
       return {
-        id: String(m?.id || crypto.randomUUID()),
+        id: msgId,
         role: String(m?.role || "assistant"),
         text: extractMessageText(m),
         createdAt: String(m?.createdAt || new Date().toISOString()),
@@ -257,6 +268,18 @@ export function createDesktopRemoteRelayHandlers(deps: {
         ...(attachments.length
           ? {
               attachmentNames: attachments.slice(0, 10).map((a: any) => String(a?.name || "附件")),
+              attachments: attachments.slice(0, 10).map((a: any, index: number) => {
+                const name = String(a?.name || (a?.path ? path.basename(String(a.path)) : "附件"));
+                const mimeType = String(a?.mimeType || (a?.path ? guessMime(String(a.path)) : "application/octet-stream"));
+                return {
+                  id: String(a?.id || `${msgId}-att-${index}`),
+                  index,
+                  name,
+                  mimeType,
+                  size: Number(a?.size || 0),
+                  isImage: isAttachmentImage(a),
+                };
+              }),
             }
           : {}),
       };
@@ -401,15 +424,22 @@ export function createDesktopRemoteRelayHandlers(deps: {
           const fullPath = path.join(attachDir, fileName);
           await fs.writeFile(fullPath, data);
           const mimeType = String(att.mimeType || guessMime(fullPath));
+          const isImage = mimeType.startsWith("image/");
+          const isVoice = mimeType.startsWith("audio/") || path.extname(fullPath).toLowerCase() === ".silk";
           savedAttachments.push({
             id: crypto.randomUUID(),
             name: String(att.name || fileName),
             path: fullPath,
             size: data.length,
             mimeType,
-            kind: mimeType.startsWith("image/") ? "image" : "file",
+            isImage,
+            isVoice,
+            kind: isImage ? "image" : "file",
           });
         }
+      }
+      if (attachments.length > 0 && savedAttachments.length === 0 && !prompt) {
+        throw new Error("附件无效或超过 8MB 大小上限，未能发送");
       }
 
       const runId = crypto.randomUUID();
@@ -688,6 +718,74 @@ export function createDesktopRemoteRelayHandlers(deps: {
         mimeType,
         isBinary,
         ...(isBinary ? { dataBase64: buffer.toString("base64") } : { contentText: buffer.toString("utf8") }),
+      };
+    },
+
+    async readSessionAttachment({ sessionId, messageId, attachmentIndex, thumbnail = true }: {
+      sessionId: string;
+      messageId: string;
+      attachmentIndex: number;
+      thumbnail?: boolean;
+    }) {
+      if (!Number.isInteger(attachmentIndex) || attachmentIndex < 0) {
+        throw new Error("附件索引无效");
+      }
+      const sessions = await readAllSessions();
+      const target = (Array.isArray(sessions) ? sessions : []).find((s: any) => String(s?.id) === String(sessionId));
+      if (!target) throw new Error("未找到指定会话");
+      const allMessages = Array.isArray(target.messages) ? target.messages : [];
+      const message = allMessages.find((m: any, idx: number) => String(m?.id || `msg-${idx}`) === String(messageId));
+      if (!message) throw new Error("未找到指定消息");
+      const attachments = Array.isArray(message.attachments) ? message.attachments : [];
+      const att = attachments[attachmentIndex];
+      if (!att) throw new Error("未找到指定附件");
+      const filePath = String(att.path || "").trim();
+      if (!filePath) throw new Error("附件文件路径为空");
+      const stat = await fs.stat(filePath);
+      if (!stat.isFile()) throw new Error("附件目标不是文件");
+
+      const name = String(att.name || path.basename(filePath));
+      const fallbackMime = String(att.mimeType || guessMime(filePath));
+
+      if (isAttachmentImage(att)) {
+        const imgOptions = thumbnail
+          ? { maxEdge: 480, targetBytes: 90_000, hardMaxBytes: 350_000 }
+          : { maxEdge: 2048, targetBytes: 1_200_000, hardMaxBytes: 4_000_000 };
+        const img = await readLocalImageForModel(filePath, imgOptions);
+        if (img.ok && img.dataUrl) {
+          const match = /^data:([^;]+);base64,(.+)$/.exec(img.dataUrl);
+          if (match) {
+            const mimeType = match[1];
+            const dataBase64 = match[2];
+            return {
+              name,
+              mimeType,
+              size: Buffer.byteLength(dataBase64, "base64"),
+              dataBase64,
+            };
+          }
+        }
+        if (stat.size <= MAX_REMOTE_FILE_BYTES) {
+          const buffer = await fs.readFile(filePath);
+          return {
+            name,
+            mimeType: fallbackMime,
+            size: buffer.length,
+            dataBase64: buffer.toString("base64"),
+          };
+        }
+        throw new Error(img.error || "图片读取失败或超过预览上限");
+      }
+
+      if (stat.size > MAX_REMOTE_FILE_BYTES) {
+        throw new Error("文件超过 8MB 预览上限");
+      }
+      const buffer = await fs.readFile(filePath);
+      return {
+        name,
+        mimeType: fallbackMime,
+        size: buffer.length,
+        dataBase64: buffer.toString("base64"),
       };
     },
   };

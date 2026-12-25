@@ -80,15 +80,21 @@ export const ConversationMessageRow = memo(function ConversationMessageRow({
     : [];
   const userVoice = message.role === "user" && isVoiceMessage(message);
   const assistantImages = message.role === 'assistant' ? assistantImageAttachments(message) : [];
+  const isImageAttachment = (attachment: Attachment) => Boolean(
+    attachment.isImage
+    || (attachment as { kind?: string }).kind === "image"
+    || String(attachment.mimeType || "").toLowerCase().startsWith("image/")
+    || /\.(png|jpe?g|webp|gif|bmp)$/i.test(String(attachment.name || attachment.path || ""))
+  );
   const userImages: Attachment[] = message.role === 'user' ? [
-    ...(message.attachments?.filter(attachment=>attachment.isImage) || []),
+    ...(message.attachments?.filter(isImageAttachment) || []),
     ...(message.dshAttachments || []).flatMap((part,index)=>part.type === 'image' ? [{
       name:part.name || message.dshAttachmentNames?.[index] || '图片附件',path:'',mimeType:part.mediaType,
       size:Math.floor(part.data.length * 3 / 4),isImage:true,previewUrl:`data:${part.mediaType};base64,${part.data}`,
     }] : []),
   ] : [];
   const userFileAttachments = message.role === "user"
-    ? (message.attachments ?? []).filter((attachment) => !attachment.isImage && !attachment.inlineRef && !isVoiceAttachment(attachment))
+    ? (message.attachments ?? []).filter((attachment) => !isImageAttachment(attachment) && !attachment.inlineRef && !isVoiceAttachment(attachment))
     : [];
   const userPresentation = message.role === "user"
     ? parseUserMessagePresentation(messageVisibleText(message), {

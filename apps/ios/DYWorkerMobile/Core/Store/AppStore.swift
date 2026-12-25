@@ -22,6 +22,11 @@ final class AppStore {
 
     let iamAuth = IAMAuthManager()
     private let client = RelayClient()
+    private let attachmentImageCache: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
+        cache.countLimit = 120
+        return cache
+    }()
 
     var activeHost: PairedHost? {
         pairedHosts.first { $0.hostId == activeHostId }
@@ -242,6 +247,14 @@ final class AppStore {
             if let raw = result["sessions"],
                let list: [SessionSummary] = decodeObject(raw) {
                 sessions = list
+                for item in list {
+                    if var detail = sessionDetails[item.id], detail.running, !item.running {
+                        detail.running = false
+                        detail.activeRunId = nil
+                        sessionDetails[item.id] = detail
+                        Task { _ = await self.fetchSessionDetail(item.id) }
+                    }
+                }
             }
         } catch {
             bannerMessage = error.localizedDescription
@@ -328,9 +341,51 @@ final class AppStore {
         return nil
     }
 
-    func sendPrompt(sessionId: String, prompt: String, attachments: [UploadAttachment] = []) async {
+    @discardableResult
+    func sendPrompt(sessionId: String, prompt: String, attachments: [UploadAttachment] = []) async -> Bool {
         let now = ISO8601DateFormatter().string(from: Date())
-        let userMsg = ChatMessageItem(role: "user", text: prompt.isEmpty ? "[已发送图片]" : prompt, createdAt: now)
+        let fallbackText: String
+        if attachments.count == 1 {
+            fallbackText = "[已发送附件：\(attachments[0].name)]"
+        } else if attachments.count > 1 {
+            fallbackText = "[已发送 \(attachments.count) 个附件]"
+        } else {
+            fallbackText = "[已发送附件]"
+        }
+        let msgId = UUID().uuidString
+        var optimisticAttachments: [MessageAttachmentItem] = []
+        for (idx, att) in attachments.enumerated() {
+            let isImg = att.mimeType.lowercased().hasPrefix("image/")
+            let decodedData = Data(base64Encoded: att.dataBase64)
+            let byteCount = Int64(decodedData?.count ?? 0)
+            optimisticAttachments.append(MessageAttachmentItem(
+                id: "\(msgId)-att-\(idx)",
+                index: idx,
+                name: att.name,
+                mimeType: att.mimeType,
+                size: byteCount,
+                isImage: isImg
+            ))
+            if isImg, let data = decodedData, let image = UIImage(data: data) {
+                attachmentImageCache.setObject(image, forKey: attachmentCacheKey(sessionId: sessionId, messageId: msgId, attachmentIndex: idx, thumbnail: true))
+                attachmentImageCache.setObject(image, forKey: attachmentCacheKey(sessionId: sessionId, messageId: msgId, attachmentIndex: idx, thumbnail: false))
+                attachmentImageCache.setObject(image, forKey: attachmentSignatureKey(sessionId: sessionId, name: att.name, size: byteCount, thumbnail: true))
+                attachmentImageCache.setObject(image, forKey: attachmentSignatureKey(sessionId: sessionId, name: att.name, size: byteCount, thumbnail: false))
+            }
+        }
+        let userMsg = ChatMessageItem(
+            id: msgId,
+            role: "user",
+            text: prompt.isEmpty ? fallbackText : prompt,
+            createdAt: now,
+            attachmentNames: attachments.isEmpty ? nil : attachments.map(\.name),
+            attachments: optimisticAttachments.isEmpty ? nil : optimisticAttachments
+        )
+        let prevTitle = sessionDetails[sessionId]?.title
+        let sessionIdx = sessions.firstIndex(where: { $0.id == sessionId })
+        let prevPreview = sessionIdx.map { sessions[$0].preview }
+        let prevUpdatedAt = sessionIdx.map { sessions[$0].updatedAt }
+
         if var detail = sessionDetails[sessionId] {
             detail.messages.append(userMsg)
             detail.running = true
@@ -339,7 +394,7 @@ final class AppStore {
             }
             sessionDetails[sessionId] = detail
         }
-        if let idx = sessions.firstIndex(where: { $0.id == sessionId }) {
+        if let idx = sessionIdx {
             sessions[idx].running = true
             sessions[idx].preview = userMsg.text
             sessions[idx].updatedAt = now
@@ -347,8 +402,8 @@ final class AppStore {
         haptic(.light)
 
         if isDemoMode {
-            await simulateDemoReply(sessionId: sessionId, prompt: prompt)
-            return
+            await simulateDemoReply(sessionId: sessionId, prompt: prompt.isEmpty ? fallbackText : prompt)
+            return true
         }
 
         do {
@@ -358,16 +413,31 @@ final class AppStore {
                     ["name": $0.name, "mimeType": $0.mimeType, "dataBase64": $0.dataBase64]
                 }
             }
-            let result = try await client.call("agent.send", params: params)
+            let result = try await client.call(
+                "agent.send",
+                params: params,
+                timeoutSeconds: attachments.isEmpty ? 20 : 60
+            )
             if let runId = result["runId"] as? String {
                 ensureStreamingAssistantMessage(sessionId: sessionId, runId: runId)
             }
+            return true
         } catch {
             bannerMessage = error.localizedDescription
             if var detail = sessionDetails[sessionId] {
+                detail.messages.removeAll { $0.id == userMsg.id }
                 detail.running = false
+                if let prevTitle {
+                    detail.title = prevTitle
+                }
                 sessionDetails[sessionId] = detail
             }
+            if let idx = sessions.firstIndex(where: { $0.id == sessionId }) {
+                sessions[idx].running = false
+                if let prevPreview { sessions[idx].preview = prevPreview }
+                if let prevUpdatedAt { sessions[idx].updatedAt = prevUpdatedAt }
+            }
+            return false
         }
     }
 
@@ -380,7 +450,18 @@ final class AppStore {
             }
             return
         }
-        _ = try? await client.call("agent.cancel", params: ["sessionId": sessionId])
+        let res = try? await client.call("agent.cancel", params: ["sessionId": sessionId])
+        if (res?["ok"] as? Bool) != true {
+            if var detail = sessionDetails[sessionId] {
+                detail.running = false
+                detail.activeRunId = nil
+                sessionDetails[sessionId] = detail
+            }
+            if let idx = sessions.firstIndex(where: { $0.id == sessionId }) {
+                sessions[idx].running = false
+            }
+            _ = await fetchSessionDetail(sessionId)
+        }
     }
 
     func resolveApproval(sessionId: String, actionId: String, approved: Bool) async {
@@ -464,6 +545,72 @@ final class AppStore {
             throw RelayClientError.serverError("文件响应解析失败")
         }
         return payload
+    }
+
+    // MARK: - 消息图片缓存与按需拉取
+
+    private func attachmentCacheKey(sessionId: String, messageId: String, attachmentIndex: Int, thumbnail: Bool) -> NSString {
+        "\(sessionId)|\(messageId)|\(attachmentIndex)|\(thumbnail ? "thumb" : "full")" as NSString
+    }
+
+    private func attachmentSignatureKey(sessionId: String, name: String, size: Int64, thumbnail: Bool) -> NSString {
+        "sig|\(sessionId)|\(name)|\(size)|\(thumbnail ? "thumb" : "full")" as NSString
+    }
+
+    func cachedAttachmentImage(
+        sessionId: String,
+        messageId: String,
+        attachment: MessageAttachmentItem,
+        thumbnail: Bool = true
+    ) -> UIImage? {
+        if let hit = attachmentImageCache.object(forKey: attachmentCacheKey(sessionId: sessionId, messageId: messageId, attachmentIndex: attachment.index, thumbnail: thumbnail)) {
+            return hit
+        }
+        if attachment.size > 0,
+           let sigHit = attachmentImageCache.object(forKey: attachmentSignatureKey(sessionId: sessionId, name: attachment.name, size: attachment.size, thumbnail: thumbnail)) {
+            return sigHit
+        }
+        return nil
+    }
+
+    func loadAttachmentImage(
+        sessionId: String,
+        messageId: String,
+        attachment: MessageAttachmentItem,
+        thumbnail: Bool = true
+    ) async -> UIImage? {
+        if let cached = cachedAttachmentImage(sessionId: sessionId, messageId: messageId, attachment: attachment, thumbnail: thumbnail) {
+            return cached
+        }
+        guard !isDemoMode else { return nil }
+        do {
+            let result = try await client.call(
+                "sessions.readAttachment",
+                params: [
+                    "sessionId": sessionId,
+                    "messageId": messageId,
+                    "attachmentIndex": attachment.index,
+                    "thumbnail": thumbnail,
+                ],
+                timeoutSeconds: thumbnail ? 20 : 45
+            )
+            guard let base64 = result["dataBase64"] as? String, !base64.isEmpty else {
+                return nil
+            }
+            let decoded = await Task.detached(priority: .userInitiated) { () -> UIImage? in
+                guard let data = Data(base64Encoded: base64) else { return nil }
+                return UIImage(data: data)
+            }.value
+            guard let image = decoded else { return nil }
+            attachmentImageCache.setObject(image, forKey: attachmentCacheKey(sessionId: sessionId, messageId: messageId, attachmentIndex: attachment.index, thumbnail: thumbnail))
+            if attachment.size > 0 {
+                attachmentImageCache.setObject(image, forKey: attachmentSignatureKey(sessionId: sessionId, name: attachment.name, size: attachment.size, thumbnail: thumbnail))
+            }
+            return image
+        } catch {
+            // 静默失败，兼容尚未升级的旧桌面端（视图层自动降级显示文件名）
+            return nil
+        }
     }
 
     // MARK: - 实时推送处理

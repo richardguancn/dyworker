@@ -835,3 +835,152 @@ test("resolveQuestion and live:question inbox emit question-withdrawn to desktop
   assert.ok(sendActionsSrc.includes('agentEvent.type === "question-withdrawn"'));
   assert.ok(streamRuntimeSrc.includes("event.type === 'question-withdrawn'"));
 });
+
+test("mobile sendAgentPrompt persists multiple image/file attachments with isImage metadata and PDF path hint", async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "dyworker-relay-attach-"));
+  let capturedPayload = null;
+  const session = {
+    id: "s-attach",
+    title: "附件测试",
+    workspacePath: tmpDir,
+    updatedAt: "2026-12-25T03:00:00.000Z",
+    messages: [],
+  };
+
+  const handlers = createDesktopRemoteRelayHandlers({
+    ctx: {
+      sessions: {
+        getActiveId: async () => "s-attach",
+        flush: async () => {},
+        upsert: async (next) => {
+          Object.assign(session, next);
+        },
+      },
+      inbox: { list: async () => [], resolve: async () => null },
+      scheduler: { cancelForSession: async () => {} },
+      remoteRelay: {
+        getState: () => ({ hostId: "h-1" }),
+        notifySessionsUpdated() {},
+        emitAgentEvent() {},
+        notifyInboxUpdated() {},
+      },
+    },
+    userDataDir: tmpDir,
+    appVersion: "0.5.0",
+    readSettings: async () => ({ endpoint: "https://api.deepseek.com", model: "deepseek-flash", apiKey: "sk-test" }),
+    readAllSessions: async () => [session],
+    readPinnedWorkspaces: async () => [],
+    activeAgents: new Map(),
+    isSessionBusy: () => false,
+    executeAgentRun: async ({ payload }) => {
+      capturedPayload = payload;
+      return { ok: true };
+    },
+    getMainWindow: () => null,
+    broadcastSessionsUpdated: () => {},
+    broadcastInboxChanged: () => {},
+  });
+
+  // 1x1 最小有效 PNG
+  const tinyPngBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+  const textBase64 = Buffer.from("hello from mobile", "utf8").toString("base64");
+  const pdfBase64 = Buffer.from("%PDF-1.4\n%fake", "utf8").toString("base64");
+
+  const res = await handlers.sendAgentPrompt({
+    sessionId: "s-attach",
+    prompt: "",
+    attachments: [
+      { name: "photo.png", mimeType: "image/png", dataBase64: tinyPngBase64 },
+      { name: "notes.txt", mimeType: "text/plain", dataBase64: textBase64 },
+      { name: "report.pdf", mimeType: "application/pdf", dataBase64: pdfBase64 },
+    ],
+  });
+  assert.equal(res.ok, true);
+  assert.ok(capturedPayload);
+  const latestUser = capturedPayload.messages.at(-1);
+  assert.equal(latestUser.attachments.length, 3);
+  const [imgAtt, txtAtt, pdfAtt] = latestUser.attachments;
+  assert.equal(imgAtt.isImage, true);
+  assert.equal(imgAtt.kind, "image");
+  assert.equal(txtAtt.isImage, false);
+  assert.equal(txtAtt.kind, "file");
+  assert.equal(pdfAtt.isImage, false);
+  assert.equal(pdfAtt.kind, "file");
+
+  // 验证 providerMessageContent 将图片转为 image_url、展开文本、为 PDF 附上本地绝对路径与 read_file 指引
+  const { providerMessageContent } = await import("../electron/desktop/attachments.mts");
+  const modelContent = await providerMessageContent(latestUser);
+  assert.ok(Array.isArray(modelContent));
+  assert.equal(modelContent[0].type, "text");
+  assert.ok(modelContent[0].text.includes("hello from mobile"));
+  assert.ok(modelContent[0].text.includes(pdfAtt.path));
+  assert.ok(modelContent[0].text.includes("read_file"));
+  assert.equal(modelContent[1].type, "image_url");
+
+  // 仅发空附件且无文字时必须显式报错，不能静默吞掉发出空消息
+  await assert.rejects(
+    () => handlers.sendAgentPrompt({
+      sessionId: "s-attach",
+      prompt: "",
+      attachments: [{ name: "empty.jpg", mimeType: "image/jpeg", dataBase64: "" }],
+    }),
+    /附件无效或超过 8MB/,
+  );
+
+  // 超限附件（> 8MB）且无文字时同样报错
+  const oversizedBase64 = Buffer.alloc(9 * 1024 * 1024, 1).toString("base64");
+  await assert.rejects(
+    () => handlers.sendAgentPrompt({
+      sessionId: "s-attach",
+      prompt: "",
+      attachments: [{ name: "huge.bin", mimeType: "application/octet-stream", dataBase64: oversizedBase64 }],
+    }),
+    /附件无效或超过 8MB/,
+  );
+
+  // 验证 getSession 保留 attachmentNames 同时返回结构化 attachments
+  const detail = await handlers.getSession("s-attach");
+  const lastMsg = detail.messages.at(-1);
+  assert.deepEqual(lastMsg.attachmentNames, ["photo.png", "notes.txt", "report.pdf"]);
+  assert.equal(lastMsg.attachments.length, 3);
+  assert.deepEqual(
+    lastMsg.attachments.map((a) => ({ index: a.index, name: a.name, isImage: a.isImage })),
+    [
+      { index: 0, name: "photo.png", isImage: true },
+      { index: 1, name: "notes.txt", isImage: false },
+      { index: 2, name: "report.pdf", isImage: false },
+    ],
+  );
+
+  // 验证 readSessionAttachment 缩略图与原图拉取
+  const thumbRes = await handlers.readSessionAttachment({
+    sessionId: "s-attach",
+    messageId: lastMsg.id,
+    attachmentIndex: 0,
+    thumbnail: true,
+  });
+  assert.equal(thumbRes.name, "photo.png");
+  assert.equal(thumbRes.mimeType, "image/png");
+  assert.ok(Buffer.from(thumbRes.dataBase64, "base64").length > 0);
+
+  const fullRes = await handlers.readSessionAttachment({
+    sessionId: "s-attach",
+    messageId: lastMsg.id,
+    attachmentIndex: 0,
+    thumbnail: false,
+  });
+  assert.equal(fullRes.name, "photo.png");
+  assert.ok(Buffer.from(fullRes.dataBase64, "base64").length > 0);
+
+  // 验证越界索引与不存在消息的错误拦截
+  await assert.rejects(
+    () => handlers.readSessionAttachment({ sessionId: "s-attach", messageId: lastMsg.id, attachmentIndex: 9, thumbnail: true }),
+    /未找到指定附件/,
+  );
+  await assert.rejects(
+    () => handlers.readSessionAttachment({ sessionId: "s-attach", messageId: "missing-msg", attachmentIndex: 0, thumbnail: true }),
+    /未找到指定消息/,
+  );
+
+  await fs.rm(tmpDir, { recursive: true, force: true });
+});

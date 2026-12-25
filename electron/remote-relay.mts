@@ -268,6 +268,17 @@ export interface RemoteRelayDeps {
     contentText?: string;
     dataBase64?: string;
   }>;
+  readSessionAttachment?: (params: {
+    sessionId: string;
+    messageId: string;
+    attachmentIndex: number;
+    thumbnail?: boolean;
+  }) => Promise<{
+    name: string;
+    mimeType: string;
+    size: number;
+    dataBase64: string;
+  }>;
 }
 
 export function createRemoteRelayManager(deps: RemoteRelayDeps) {
@@ -479,6 +490,23 @@ export function createRemoteRelayManager(deps: RemoteRelayDeps) {
         const session = await deps.getSession(sessionId);
         if (!session) throw new Error("未找到指定会话");
         return { session };
+      }
+      case "sessions.readAttachment": {
+        const sessionId = String(params?.sessionId || "").trim();
+        const messageId = String(params?.messageId || "").trim();
+        const attachmentIndex = Number(params?.attachmentIndex);
+        if (!sessionId || !messageId || !Number.isInteger(attachmentIndex) || attachmentIndex < 0) {
+          throw new Error("附件读取参数无效");
+        }
+        if (!deps.readSessionAttachment) {
+          throw new Error("当前桌面端版本不支持读取消息附件");
+        }
+        return deps.readSessionAttachment({
+          sessionId,
+          messageId,
+          attachmentIndex,
+          thumbnail: params?.thumbnail !== false,
+        });
       }
       case "sessions.create": {
         const workspacePath = String(params?.workspacePath || "").trim();

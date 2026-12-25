@@ -149,14 +149,14 @@ export function RemoteRelayCard() {
         : "自定义地址";
 
   return (
-    <section className="remote-relay-card" aria-label="iOS 原生 App 远程连接">
+    <section className="remote-relay-card" aria-label="App 远程连接">
       <div className="remote-relay-header">
         <div className="remote-relay-title-group">
           <div className="remote-relay-icon" aria-hidden="true">
             <Laptop size={16} />
           </div>
           <div>
-            <div className="remote-relay-title">iOS 原生 App 远程连接（E2EE 服务中继）</div>
+            <div className="remote-relay-title">App 远程连接（E2EE 服务中继）</div>
             <div className="remote-relay-subtitle">
               通过独立无状态中继端到端加密连接，中继不接触聊天与文件明文。
             </div>

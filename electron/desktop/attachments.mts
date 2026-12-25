@@ -92,13 +92,13 @@ export async function providerMessageContent(message) {
         imageBlocks.push({ type: "image_url", image_url: { url: image.dataUrl } });
       } else if (textExtensions.has(path.extname(filePath).toLowerCase())) {
         if (stat.size > 2 * 1024 * 1024) {
-          text += `\n\n[文本附件 ${displayName} 超过 2 MB，未展开]`;
+          text += `\n\n[文本附件 ${displayName}：${filePath}（超过 2 MB，未直接展开；请按需调用 read_file 分页读取）]`;
           continue;
         }
         const content = await fs.readFile(filePath, "utf8");
         text += `\n\n--- 附件：${displayName} ---\n${content}`;
       } else {
-        text += `\n\n[已选择附件 ${displayName}；当前通用模型接口仅直接读取文本和图片]`;
+        text += `\n\n[已附加文件 ${displayName}：${filePath}（如需读取 PDF/Word/Excel/PPT/RTF 等文档内容，请调用 read_file 读取该路径，或按需使用工具处理）]`;
       }
     } catch (error: any) {
       text += `\n\n[附件 ${displayName} 读取失败：${error instanceof Error ? error.message : String(error)}]`;

@@ -1,6 +1,8 @@
+import AVFoundation
 import PhotosUI
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 struct ChatDetailView: View {
     @Environment(AppStore.self) private var store
@@ -9,6 +11,7 @@ struct ChatDetailView: View {
     @State private var isLoading = false
     @State private var didInitialScroll = false
     @State private var inspectedProcessMessage: ChatMessageItem?
+    @State private var previewImageContext: ImagePreviewContext?
 
     private var detail: SessionDetail? {
         store.sessionDetails[sessionId]
@@ -37,9 +40,18 @@ struct ChatDetailView: View {
                             ForEach(detail.messages) { msg in
                                 let isStreaming = detail.running && msg.id == detail.messages.last?.id && msg.role == "assistant"
                                 MessageRowView(
+                                    sessionId: sessionId,
                                     message: msg,
                                     isStreaming: isStreaming,
-                                    onInspectProcess: { inspectedProcessMessage = $0 }
+                                    onInspectProcess: { inspectedProcessMessage = $0 },
+                                    onPreviewImage: { message, attachment, initialImage in
+                                        previewImageContext = ImagePreviewContext(
+                                            sessionId: sessionId,
+                                            messageId: message.id,
+                                            attachment: attachment,
+                                            initialImage: initialImage
+                                        )
+                                    }
                                 )
                                 .equatable()
                                 .id(msg.id)
@@ -114,9 +126,7 @@ struct ChatDetailView: View {
             ComposerBarView(
                 isRunning: detail?.running == true,
                 onSend: { prompt, attachments in
-                    Task {
-                        await store.sendPrompt(sessionId: sessionId, prompt: prompt, attachments: attachments)
-                    }
+                    await store.sendPrompt(sessionId: sessionId, prompt: prompt, attachments: attachments)
                 },
                 onCancel: {
                     Task {
@@ -159,6 +169,10 @@ struct ChatDetailView: View {
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
         }
+        .fullScreenCover(item: $previewImageContext) { ctx in
+            FullScreenImagePreviewView(context: ctx)
+                .environment(store)
+        }
         .task(id: sessionId) {
             isLoading = true
             _ = await store.fetchSessionDetail(sessionId)
@@ -176,53 +190,299 @@ struct ChatDetailView: View {
     }
 }
 
-/// 独立输入栏组件：隔离 inputText / selectedPhotoItem / pendingImageData 状态，
+private enum ComposerAttachmentLimits {
+    static let maxCount = 5
+    static let maxSingleFileBytes = 6 * 1024 * 1024
+    static let maxTotalBytes = 8 * 1024 * 1024
+    static let imageMaxEdge: CGFloat = 2048
+    static let imageTargetBytes = 1_200_000
+    static let thumbnailMaxEdge: CGFloat = 160
+
+    static func formatBytes(_ bytes: Int) -> String {
+        if bytes < 1024 { return "\(bytes) B" }
+        if bytes < 1024 * 1024 {
+            return String(format: "%.1f KB", Double(bytes) / 1024.0)
+        }
+        return String(format: "%.1f MB", Double(bytes) / 1024.0 / 1024.0)
+    }
+
+    static func mimeTypeForExtension(_ ext: String) -> String {
+        let lower = ext.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if let utType = UTType(filenameExtension: lower), let mime = utType.preferredMIMEType, !mime.isEmpty {
+            return mime
+        }
+        switch lower {
+        case "md", "markdown": return "text/markdown"
+        case "txt", "log": return "text/plain"
+        case "json": return "application/json"
+        case "csv": return "text/csv"
+        case "pdf": return "application/pdf"
+        case "doc": return "application/msword"
+        case "docx": return "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        case "xls": return "application/vnd.ms-excel"
+        case "xlsx": return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        case "ppt": return "application/vnd.ms-powerpoint"
+        case "pptx": return "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+        case "rtf": return "application/rtf"
+        case "png": return "image/png"
+        case "jpg", "jpeg": return "image/jpeg"
+        case "webp": return "image/webp"
+        case "gif": return "image/gif"
+        default: return "application/octet-stream"
+        }
+    }
+
+    static func normalizedJPEGFileName(from preferredName: String, fallbackIndex: Int) -> String {
+        let trimmed = preferredName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return "photo-\(fallbackIndex).jpg"
+        }
+        let stem = (trimmed as NSString).deletingPathExtension
+        let safeStem = stem.isEmpty ? "photo-\(fallbackIndex)" : stem
+        return "\(safeStem).jpg"
+    }
+
+    private static func renderResized(_ image: UIImage, maxEdge: CGFloat) -> UIImage {
+        let rawSize = image.size
+        guard rawSize.width > 0, rawSize.height > 0 else { return image }
+        let longest = max(rawSize.width, rawSize.height)
+        let targetSize: CGSize
+        if longest > maxEdge {
+            let ratio = maxEdge / longest
+            targetSize = CGSize(
+                width: max(1, (rawSize.width * ratio).rounded()),
+                height: max(1, (rawSize.height * ratio).rounded())
+            )
+        } else {
+            targetSize = CGSize(width: rawSize.width.rounded(), height: rawSize.height.rounded())
+        }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1.0
+        format.opaque = true
+        let renderer = UIGraphicsImageRenderer(size: targetSize, format: format)
+        return renderer.image { _ in
+            image.draw(in: CGRect(origin: .zero, size: targetSize))
+        }
+    }
+
+    static func normalizeImageToJPEG(
+        _ image: UIImage,
+        preferredName: String,
+        fallbackIndex: Int = 1
+    ) -> PendingComposerAttachment? {
+        let base = renderResized(image, maxEdge: imageMaxEdge)
+        let stages: [(edge: CGFloat?, quality: CGFloat)] = [
+            (nil, 0.82),
+            (nil, 0.70),
+            (1600, 0.68),
+            (1280, 0.60),
+        ]
+        var bestData: Data?
+        for stage in stages {
+            let candidateImage: UIImage
+            if let edge = stage.edge, max(base.size.width, base.size.height) > edge {
+                candidateImage = renderResized(base, maxEdge: edge)
+            } else {
+                candidateImage = base
+            }
+            guard let data = candidateImage.jpegData(compressionQuality: stage.quality) else { continue }
+            if bestData == nil || data.count < bestData!.count {
+                bestData = data
+            }
+            if data.count <= imageTargetBytes {
+                bestData = data
+                break
+            }
+        }
+        guard let finalData = bestData, !finalData.isEmpty else { return nil }
+        let thumb = renderResized(base, maxEdge: thumbnailMaxEdge)
+        return PendingComposerAttachment(
+            name: normalizedJPEGFileName(from: preferredName, fallbackIndex: fallbackIndex),
+            mimeType: "image/jpeg",
+            data: finalData,
+            isImage: true,
+            thumbnail: thumb
+        )
+    }
+
+    static func normalizeImageDataToJPEG(
+        _ rawData: Data,
+        preferredName: String,
+        fallbackIndex: Int = 1
+    ) -> PendingComposerAttachment? {
+        guard let image = UIImage(data: rawData) else { return nil }
+        return normalizeImageToJPEG(image, preferredName: preferredName, fallbackIndex: fallbackIndex)
+    }
+}
+
+private struct PendingComposerAttachment: Identifiable {
+    let id = UUID()
+    let name: String
+    let mimeType: String
+    let data: Data
+    let isImage: Bool
+    let thumbnail: UIImage?
+
+    var formattedSize: String {
+        ComposerAttachmentLimits.formatBytes(data.count)
+    }
+}
+
+private struct CameraPickerView: UIViewControllerRepresentable {
+    let onCapture: (UIImage) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onCapture: onCapture, dismiss: dismiss)
+    }
+
+    func makeUIViewController(context: Context) -> UIImagePickerController {
+        let picker = UIImagePickerController()
+        picker.sourceType = .camera
+        picker.allowsEditing = false
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    func updateUIViewController(_ uiViewController: UIImagePickerController, context: Context) {}
+
+    final class Coordinator: NSObject, UINavigationControllerDelegate, UIImagePickerControllerDelegate {
+        let onCapture: (UIImage) -> Void
+        let dismiss: DismissAction
+
+        init(onCapture: @escaping (UIImage) -> Void, dismiss: DismissAction) {
+            self.onCapture = onCapture
+            self.dismiss = dismiss
+        }
+
+        func imagePickerController(
+            _ picker: UIImagePickerController,
+            didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]
+        ) {
+            if let image = info[.originalImage] as? UIImage {
+                onCapture(image)
+            }
+            dismiss()
+        }
+
+        func imagePickerControllerDidCancel(_ picker: UIImagePickerController) {
+            dismiss()
+        }
+    }
+}
+
+/// 独立输入栏组件：隔离 inputText / 附件选择与压缩状态，
 /// 避免打字和选图触发上方 ScrollView / LazyVStack 重绘。
 private struct ComposerBarView: View {
     let isRunning: Bool
-    let onSend: (String, [UploadAttachment]) -> Void
+    let onSend: (String, [UploadAttachment]) async -> Bool
     let onCancel: () -> Void
 
     @State private var inputText = ""
-    @State private var selectedPhotoItem: PhotosPickerItem?
-    @State private var pendingImageData: Data?
+    @State private var pendingAttachments: [PendingComposerAttachment] = []
+    @State private var selectedPhotoItems: [PhotosPickerItem] = []
+    @State private var showPhotoPicker = false
+    @State private var showCamera = false
+    @State private var showFileImporter = false
+    @State private var isProcessingAttachments = false
+    @State private var isSending = false
+    @State private var localAlertMessage: String?
+    @State private var showSettingsAction = false
+    @State private var photoSequence = 1
+
+    private var totalAttachmentBytes: Int {
+        pendingAttachments.reduce(0) { $0 + $1.data.count }
+    }
+
+    private var remainingSlots: Int {
+        max(0, ComposerAttachmentLimits.maxCount - pendingAttachments.count)
+    }
 
     private var canSend: Bool {
-        !inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || pendingImageData != nil
+        let hasText = !inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return (hasText || !pendingAttachments.isEmpty) && !isProcessingAttachments && !isSending
     }
 
     var body: some View {
         VStack(spacing: 8) {
-            if let data = pendingImageData, let uiImage = UIImage(data: data) {
-                HStack {
-                    Image(uiImage: uiImage)
-                        .resizable()
-                        .scaledToFill()
-                        .frame(width: 52, height: 52)
-                        .clipShape(RoundedRectangle(cornerRadius: 10))
-                    Text("已附加 1 张图片")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    Button {
-                        pendingImageData = nil
-                        selectedPhotoItem = nil
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
+            if !pendingAttachments.isEmpty || isProcessingAttachments {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 6) {
+                        if isProcessingAttachments {
+                            ProgressView()
+                                .controlSize(.small)
+                            Text("正在处理附件…")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        } else {
+                            Text("已附加 \(pendingAttachments.count) 个附件（\(ComposerAttachmentLimits.formatBytes(totalAttachmentBytes))）")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            if isRunning {
+                                Text("· 等待当前任务完成后可发送")
+                                    .font(.caption)
+                                    .foregroundStyle(.orange)
+                            }
+                        }
+                        Spacer()
+                        if !pendingAttachments.isEmpty && !isSending {
+                            Button("清空") {
+                                pendingAttachments.removeAll()
+                            }
+                            .font(.caption.weight(.medium))
                             .foregroundStyle(.secondary)
+                        }
+                    }
+
+                    if !pendingAttachments.isEmpty {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 10) {
+                                ForEach(pendingAttachments) { item in
+                                    attachmentCard(for: item)
+                                }
+                            }
+                            .padding(.top, 4)
+                            .padding(.trailing, 4)
+                        }
                     }
                 }
                 .padding(.horizontal, 14)
-                .padding(.top, 6)
+                .padding(.top, 8)
             }
 
             HStack(alignment: .bottom, spacing: 10) {
-                PhotosPicker(selection: $selectedPhotoItem, matching: .images) {
-                    Image(systemName: "photo.badge.plus")
-                        .font(.title3)
-                        .foregroundStyle(.secondary)
+                Menu {
+                    Button {
+                        openCameraWithPermission()
+                    } label: {
+                        Label("拍照", systemImage: "camera")
+                    }
+                    Button {
+                        if remainingSlots == 0 {
+                            showAlert("单次最多附加 \(ComposerAttachmentLimits.maxCount) 个附件，请先移除后再添加。")
+                        } else {
+                            showPhotoPicker = true
+                        }
+                    } label: {
+                        Label("从相册选择", systemImage: "photo.on.rectangle")
+                    }
+                    Button {
+                        if remainingSlots == 0 {
+                            showAlert("单次最多附加 \(ComposerAttachmentLimits.maxCount) 个附件，请先移除后再添加。")
+                        } else {
+                            showFileImporter = true
+                        }
+                    } label: {
+                        Label("选择文件", systemImage: "doc")
+                    }
+                } label: {
+                    Image(systemName: "plus.circle.fill")
+                        .font(.system(size: 28))
+                        .foregroundStyle(isProcessingAttachments || isSending ? Color(.systemGray4) : .secondary)
                         .frame(width: 34, height: 36)
                 }
+                .disabled(isProcessingAttachments || isSending)
+                .accessibilityLabel("添加附件")
 
                 TextField("给电脑端发送指令…", text: $inputText, axis: .vertical)
                     .lineLimit(1...5)
@@ -230,12 +490,16 @@ private struct ComposerBarView: View {
                     .padding(.vertical, 9)
                     .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
 
-                if isRunning {
+                if isSending {
+                    ProgressView()
+                        .frame(width: 32, height: 32)
+                } else if isRunning {
                     Button(action: onCancel) {
                         Image(systemName: "stop.circle.fill")
                             .font(.system(size: 32))
                             .foregroundStyle(.red)
                     }
+                    .accessibilityLabel("停止任务")
                 } else {
                     Button(action: send) {
                         Image(systemName: "arrow.up.circle.fill")
@@ -243,34 +507,375 @@ private struct ComposerBarView: View {
                             .foregroundStyle(canSend ? Color.accentColor : Color(.systemGray4))
                     }
                     .disabled(!canSend)
+                    .accessibilityLabel("发送")
                 }
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
         }
         .background(.bar)
-        .onChange(of: selectedPhotoItem) { _, newItem in
-            guard let newItem else { return }
-            Task {
-                pendingImageData = try? await newItem.loadTransferable(type: Data.self)
+        .photosPicker(
+            isPresented: $showPhotoPicker,
+            selection: $selectedPhotoItems,
+            maxSelectionCount: max(1, remainingSlots),
+            matching: .images
+        )
+        .fullScreenCover(isPresented: $showCamera) {
+            CameraPickerView { image in
+                handleCapturedImage(image)
+            }
+            .ignoresSafeArea()
+        }
+        .fileImporter(
+            isPresented: $showFileImporter,
+            allowedContentTypes: [.item],
+            allowsMultipleSelection: true
+        ) { result in
+            handleImportedFiles(result)
+        }
+        .onChange(of: selectedPhotoItems) { _, newItems in
+            guard !newItems.isEmpty else { return }
+            let items = newItems
+            selectedPhotoItems = []
+            handleSelectedPhotos(items)
+        }
+        .alert("提示", isPresented: Binding(
+            get: { localAlertMessage != nil },
+            set: {
+                if !$0 {
+                    localAlertMessage = nil
+                    showSettingsAction = false
+                }
+            }
+        )) {
+            if showSettingsAction {
+                Button("前往设置") {
+                    localAlertMessage = nil
+                    showSettingsAction = false
+                    if let url = URL(string: UIApplication.openSettingsURLString) {
+                        UIApplication.shared.open(url)
+                    }
+                }
+            }
+            Button("好", role: .cancel) {
+                localAlertMessage = nil
+                showSettingsAction = false
+            }
+        } message: {
+            Text(localAlertMessage ?? "")
+        }
+    }
+
+    @ViewBuilder
+    private func attachmentCard(for item: PendingComposerAttachment) -> some View {
+        ZStack(alignment: .topTrailing) {
+            if item.isImage, let thumb = item.thumbnail {
+                Image(uiImage: thumb)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: 58, height: 58)
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .stroke(Color(.separator).opacity(0.3), lineWidth: 0.5)
+                    )
+            } else {
+                HStack(spacing: 8) {
+                    Image(systemName: fileIconName(for: item.name))
+                        .font(.title3)
+                        .foregroundStyle(Color.accentColor)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(item.name)
+                            .font(.caption.weight(.medium))
+                            .lineLimit(1)
+                            .foregroundStyle(.primary)
+                        Text(item.formattedSize)
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .padding(.horizontal, 10)
+                .frame(height: 58)
+                .frame(maxWidth: 168, alignment: .leading)
+                .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .stroke(Color(.separator).opacity(0.3), lineWidth: 0.5)
+                )
+            }
+
+            Button {
+                pendingAttachments.removeAll { $0.id == item.id }
+            } label: {
+                Image(systemName: "xmark.circle.fill")
+                    .font(.system(size: 17))
+                    .foregroundStyle(.white, Color.black.opacity(0.65))
+            }
+            .offset(x: 5, y: -5)
+            .disabled(isSending)
+            .accessibilityLabel("移除 \(item.name)")
+        }
+    }
+
+    private func fileIconName(for name: String) -> String {
+        let ext = (name as NSString).pathExtension.lowercased()
+        switch ext {
+        case "pdf": return "doc.richtext.fill"
+        case "xls", "xlsx", "xlsm", "csv": return "tablecells.fill"
+        case "ppt", "pptx", "pptm": return "rectangle.on.rectangle.angled"
+        case "doc", "docx", "docm", "rtf", "txt", "md", "markdown": return "doc.text.fill"
+        case "zip", "tar", "gz", "rar", "7z": return "doc.zipper"
+        default: return "doc.fill"
+        }
+    }
+
+    private func showAlert(_ message: String, openSettings: Bool = false) {
+        showSettingsAction = openSettings
+        localAlertMessage = message
+    }
+
+    private func openCameraWithPermission() {
+        guard remainingSlots > 0 else {
+            showAlert("单次最多附加 \(ComposerAttachmentLimits.maxCount) 个附件，请先移除后再添加。")
+            return
+        }
+        guard UIImagePickerController.isSourceTypeAvailable(.camera) else {
+            showAlert("当前设备不支持拍照，请改用「从相册选择」或「选择文件」。")
+            return
+        }
+        switch AVCaptureDevice.authorizationStatus(for: .video) {
+        case .authorized:
+            showCamera = true
+        case .notDetermined:
+            Task { @MainActor in
+                let granted = await AVCaptureDevice.requestAccess(for: .video)
+                if granted {
+                    showCamera = true
+                } else {
+                    showAlert("未获得相机权限，请在系统设置中开启后重试。", openSettings: true)
+                }
+            }
+        case .denied, .restricted:
+            showAlert("未获得相机权限，请在系统设置中允许 DYWorker 访问相机。", openSettings: true)
+        @unknown default:
+            showAlert("无法访问相机，请检查系统权限设置。")
+        }
+    }
+
+    private func handleCapturedImage(_ image: UIImage) {
+        guard remainingSlots > 0 else {
+            showAlert("单次最多附加 \(ComposerAttachmentLimits.maxCount) 个附件。")
+            return
+        }
+        let seq = photoSequence
+        photoSequence += 1
+        let currentTotal = totalAttachmentBytes
+        isProcessingAttachments = true
+        Task {
+            let processed = await Task.detached(priority: .userInitiated) {
+                ComposerAttachmentLimits.normalizeImageToJPEG(
+                    image,
+                    preferredName: "photo-\(seq).jpg",
+                    fallbackIndex: seq
+                )
+            }.value
+            isProcessingAttachments = false
+            guard let item = processed else {
+                showAlert("拍照图片处理失败，请重试。")
+                return
+            }
+            if pendingAttachments.count >= ComposerAttachmentLimits.maxCount {
+                showAlert("单次最多附加 \(ComposerAttachmentLimits.maxCount) 个附件。")
+                return
+            }
+            if currentTotal + item.data.count > ComposerAttachmentLimits.maxTotalBytes {
+                showAlert("附件总大小超过 8 MB 上限，请先移除部分附件后再添加。")
+                return
+            }
+            pendingAttachments.append(item)
+        }
+    }
+
+    private func handleSelectedPhotos(_ items: [PhotosPickerItem]) {
+        let slots = remainingSlots
+        guard slots > 0 else {
+            showAlert("单次最多附加 \(ComposerAttachmentLimits.maxCount) 个附件。")
+            return
+        }
+        var currentCount = pendingAttachments.count
+        var currentTotal = totalAttachmentBytes
+        var nextSeq = photoSequence
+        photoSequence += items.count
+        isProcessingAttachments = true
+        Task {
+            var added: [PendingComposerAttachment] = []
+            var notes: [String] = []
+            for pickerItem in items {
+                if currentCount >= ComposerAttachmentLimits.maxCount {
+                    notes.append("最多支持附加 \(ComposerAttachmentLimits.maxCount) 个附件，多余已跳过")
+                    break
+                }
+                let seq = nextSeq
+                nextSeq += 1
+                do {
+                    guard let rawData = try await pickerItem.loadTransferable(type: Data.self) else {
+                        notes.append("有图片读取失败，已跳过")
+                        continue
+                    }
+                    let processed = await Task.detached(priority: .userInitiated) {
+                        ComposerAttachmentLimits.normalizeImageDataToJPEG(
+                            rawData,
+                            preferredName: "photo-\(seq).jpg",
+                            fallbackIndex: seq
+                        )
+                    }.value
+                    guard let attachment = processed else {
+                        notes.append("有图片格式无法解析，已跳过")
+                        continue
+                    }
+                    if currentTotal + attachment.data.count > ComposerAttachmentLimits.maxTotalBytes {
+                        notes.append("\(attachment.name) 加入后超过 8 MB 总上限，已跳过")
+                        continue
+                    }
+                    added.append(attachment)
+                    currentCount += 1
+                    currentTotal += attachment.data.count
+                } catch {
+                    notes.append("有图片读取失败：\(error.localizedDescription)")
+                }
+            }
+            isProcessingAttachments = false
+            pendingAttachments.append(contentsOf: added)
+            if !notes.isEmpty {
+                showAlert(notes.joined(separator: "\n"))
+            }
+        }
+    }
+
+    private func handleImportedFiles(_ result: Result<[URL], Error>) {
+        let urls: [URL]
+        switch result {
+        case .success(let list):
+            urls = list
+        case .failure(let error):
+            showAlert("选择文件失败：\(error.localizedDescription)")
+            return
+        }
+        guard !urls.isEmpty else { return }
+        var currentCount = pendingAttachments.count
+        var currentTotal = totalAttachmentBytes
+        var nextSeq = photoSequence
+        photoSequence += urls.count
+        isProcessingAttachments = true
+        Task {
+            let outcome = await Task.detached(priority: .userInitiated) {
+                var added: [PendingComposerAttachment] = []
+                var notes: [String] = []
+                for url in urls {
+                    if currentCount >= ComposerAttachmentLimits.maxCount {
+                        notes.append("最多支持附加 \(ComposerAttachmentLimits.maxCount) 个附件，多余已跳过")
+                        break
+                    }
+                    let didAccess = url.startAccessingSecurityScopedResource()
+                    defer {
+                        if didAccess {
+                            url.stopAccessingSecurityScopedResource()
+                        }
+                    }
+                    let fileName = url.lastPathComponent.isEmpty ? "file-\(nextSeq)" : url.lastPathComponent
+                    let seq = nextSeq
+                    nextSeq += 1
+                    do {
+                        let values = try url.resourceValues(forKeys: [.isDirectoryKey, .contentTypeKey, .fileSizeKey])
+                        if values.isDirectory == true {
+                            notes.append("\(fileName) 是文件夹，暂不支持直接发送")
+                            continue
+                        }
+                        let ext = url.pathExtension.lowercased()
+                        let utType = values.contentType ?? UTType(filenameExtension: ext)
+                        let looksLikeImage = utType?.conforms(to: .image) == true
+
+                        if looksLikeImage {
+                            let rawData = try Data(contentsOf: url)
+                            if let imageAttachment = ComposerAttachmentLimits.normalizeImageDataToJPEG(
+                                rawData,
+                                preferredName: fileName,
+                                fallbackIndex: seq
+                            ) {
+                                if currentTotal + imageAttachment.data.count > ComposerAttachmentLimits.maxTotalBytes {
+                                    notes.append("\(imageAttachment.name) 加入后超过 8 MB 总上限，已跳过")
+                                    continue
+                                }
+                                added.append(imageAttachment)
+                                currentCount += 1
+                                currentTotal += imageAttachment.data.count
+                                continue
+                            }
+                        }
+
+                        if let fileSize = values.fileSize, fileSize > ComposerAttachmentLimits.maxSingleFileBytes {
+                            notes.append("\(fileName) 超过单文件 6 MB 上限，已跳过")
+                            continue
+                        }
+                        let data = try Data(contentsOf: url)
+                        guard !data.isEmpty else {
+                            notes.append("\(fileName) 为空文件，已跳过")
+                            continue
+                        }
+                        if data.count > ComposerAttachmentLimits.maxSingleFileBytes {
+                            notes.append("\(fileName) 超过单文件 6 MB 上限，已跳过")
+                            continue
+                        }
+                        if currentTotal + data.count > ComposerAttachmentLimits.maxTotalBytes {
+                            notes.append("\(fileName) 加入后超过 8 MB 总上限，已跳过")
+                            continue
+                        }
+                        let mime = ComposerAttachmentLimits.mimeTypeForExtension(ext)
+                        added.append(PendingComposerAttachment(
+                            name: fileName,
+                            mimeType: mime,
+                            data: data,
+                            isImage: mime.hasPrefix("image/"),
+                            thumbnail: nil
+                        ))
+                        currentCount += 1
+                        currentTotal += data.count
+                    } catch {
+                        notes.append("\(fileName) 读取失败：\(error.localizedDescription)")
+                    }
+                }
+                return (added, notes)
+            }.value
+            isProcessingAttachments = false
+            pendingAttachments.append(contentsOf: outcome.0)
+            if !outcome.1.isEmpty {
+                showAlert(outcome.1.joined(separator: "\n"))
             }
         }
     }
 
     private func send() {
+        guard canSend else { return }
         let prompt = inputText.trimmingCharacters(in: .whitespacesAndNewlines)
-        var attachments: [UploadAttachment] = []
-        if let data = pendingImageData {
-            attachments.append(UploadAttachment(
-                name: "photo.jpg",
-                mimeType: "image/jpeg",
-                dataBase64: data.base64EncodedString()
-            ))
+        let snapshot = pendingAttachments
+        isSending = true
+        Task {
+            let uploads = await Task.detached(priority: .userInitiated) {
+                snapshot.map { item in
+                    UploadAttachment(
+                        name: item.name,
+                        mimeType: item.mimeType,
+                        dataBase64: item.data.base64EncodedString()
+                    )
+                }
+            }.value
+            let ok = await onSend(prompt, uploads)
+            isSending = false
+            if ok {
+                inputText = ""
+                pendingAttachments.removeAll()
+            }
         }
-        inputText = ""
-        pendingImageData = nil
-        selectedPhotoItem = nil
-        onSend(prompt, attachments)
     }
 }
 
@@ -448,16 +1053,251 @@ private struct ProcessStepsSheet: View {
     }
 }
 
+private struct ImagePreviewContext: Identifiable {
+    let sessionId: String
+    let messageId: String
+    let attachment: MessageAttachmentItem
+    let initialImage: UIImage?
+
+    var id: String {
+        "\(sessionId)|\(messageId)|\(attachment.index)"
+    }
+}
+
+private struct FullScreenImagePreviewView: View {
+    @Environment(AppStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+    let context: ImagePreviewContext
+
+    @State private var image: UIImage?
+    @State private var isLoadingFull = false
+    @State private var zoomScale: CGFloat = 1.0
+    @State private var baseZoomScale: CGFloat = 1.0
+
+    var body: some View {
+        ZStack(alignment: .top) {
+            Color.black.ignoresSafeArea()
+
+            if let displayImage = image ?? context.initialImage {
+                GeometryReader { proxy in
+                    ScrollView([.horizontal, .vertical], showsIndicators: false) {
+                        Image(uiImage: displayImage)
+                            .resizable()
+                            .scaledToFit()
+                            .frame(
+                                width: max(proxy.size.width, proxy.size.width * zoomScale),
+                                height: max(proxy.size.height, proxy.size.height * zoomScale)
+                            )
+                            .gesture(
+                                MagnifyGesture()
+                                    .onChanged { value in
+                                        let next = baseZoomScale * value.magnification
+                                        zoomScale = min(max(next, 1.0), 4.0)
+                                    }
+                                    .onEnded { _ in
+                                        baseZoomScale = zoomScale
+                                    }
+                            )
+                            .onTapGesture(count: 2) {
+                                withAnimation(.spring(duration: 0.22)) {
+                                    if zoomScale > 1.2 {
+                                        zoomScale = 1.0
+                                        baseZoomScale = 1.0
+                                    } else {
+                                        zoomScale = 2.2
+                                        baseZoomScale = 2.2
+                                    }
+                                }
+                            }
+                    }
+                }
+                .ignoresSafeArea()
+            } else if isLoadingFull {
+                ProgressView()
+                    .tint(.white)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                VStack(spacing: 12) {
+                    Image(systemName: "photo")
+                        .font(.largeTitle)
+                        .foregroundStyle(.white.opacity(0.6))
+                    Text("暂时无法加载原图")
+                        .font(.subheadline)
+                        .foregroundStyle(.white.opacity(0.75))
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+
+            HStack(spacing: 12) {
+                Text(context.attachment.name)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                if isLoadingFull && (image != nil || context.initialImage != nil) {
+                    ProgressView()
+                        .controlSize(.small)
+                        .tint(.white)
+                }
+                Spacer()
+                Button {
+                    dismiss()
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.title2)
+                        .foregroundStyle(.white.opacity(0.9), Color.white.opacity(0.2))
+                }
+                .accessibilityLabel("关闭预览")
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            .background(
+                LinearGradient(
+                    colors: [Color.black.opacity(0.65), Color.black.opacity(0)],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+            )
+        }
+        .task(id: context.id) {
+            if let cachedFull = store.cachedAttachmentImage(
+                sessionId: context.sessionId,
+                messageId: context.messageId,
+                attachment: context.attachment,
+                thumbnail: false
+            ) {
+                image = cachedFull
+                return
+            }
+            isLoadingFull = true
+            let full = await store.loadAttachmentImage(
+                sessionId: context.sessionId,
+                messageId: context.messageId,
+                attachment: context.attachment,
+                thumbnail: false
+            )
+            isLoadingFull = false
+            if let full {
+                image = full
+            }
+        }
+    }
+}
+
+private struct MessageAttachmentThumbnailView: View {
+    @Environment(AppStore.self) private var store
+    let sessionId: String
+    let messageId: String
+    let attachment: MessageAttachmentItem
+    let isSingle: Bool
+    let onTap: (UIImage?) -> Void
+
+    @State private var image: UIImage?
+    @State private var didAttemptLoad = false
+
+    private var cached: UIImage? {
+        image ?? store.cachedAttachmentImage(
+            sessionId: sessionId,
+            messageId: messageId,
+            attachment: attachment,
+            thumbnail: true
+        )
+    }
+
+    var body: some View {
+        Group {
+            if let display = cached {
+                Button {
+                    onTap(display)
+                } label: {
+                    Image(uiImage: display)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: isSingle ? 168 : 86, height: isSingle ? 168 : 86)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .stroke(Color(.separator).opacity(0.28), lineWidth: 0.5)
+                        )
+                }
+                .buttonStyle(.plain)
+            } else if didAttemptLoad {
+                HStack(spacing: 5) {
+                    Image(systemName: "photo")
+                        .font(.caption)
+                    Text(attachment.name)
+                        .font(.caption)
+                        .lineLimit(1)
+                }
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            } else {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(Color(.secondarySystemBackground))
+                    .frame(width: isSingle ? 168 : 86, height: isSingle ? 168 : 86)
+                    .overlay {
+                        ProgressView()
+                            .controlSize(.small)
+                    }
+            }
+        }
+        .task(id: "\(sessionId)|\(messageId)|\(attachment.index)|\(attachment.size)") {
+            if let hit = store.cachedAttachmentImage(
+                sessionId: sessionId,
+                messageId: messageId,
+                attachment: attachment,
+                thumbnail: true
+            ) {
+                image = hit
+                didAttemptLoad = true
+                return
+            }
+            let loaded = await store.loadAttachmentImage(
+                sessionId: sessionId,
+                messageId: messageId,
+                attachment: attachment,
+                thumbnail: true
+            )
+            image = loaded
+            didAttemptLoad = true
+        }
+    }
+}
+
+private func attachmentFileIconName(for name: String) -> String {
+    let ext = (name as NSString).pathExtension.lowercased()
+    switch ext {
+    case "pdf": return "doc.richtext.fill"
+    case "xls", "xlsx", "xlsm", "csv": return "tablecells.fill"
+    case "ppt", "pptx", "pptm": return "rectangle.on.rectangle.angled"
+    case "doc", "docx", "docm", "rtf", "txt", "md", "markdown": return "doc.text.fill"
+    case "zip", "tar", "gz", "rar", "7z": return "doc.zipper"
+    default: return "doc.fill"
+    }
+}
+
 private struct MessageRowView: View, Equatable {
+    let sessionId: String
     let message: ChatMessageItem
     var isStreaming: Bool = false
     let onInspectProcess: (ChatMessageItem) -> Void
+    let onPreviewImage: (ChatMessageItem, MessageAttachmentItem, UIImage?) -> Void
 
     static func == (lhs: MessageRowView, rhs: MessageRowView) -> Bool {
         lhs.message == rhs.message && lhs.isStreaming == rhs.isStreaming
     }
 
     private var isUser: Bool { message.role == "user" }
+
+    private var isAutoPlaceholderText: Bool {
+        let trimmed = message.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return true }
+        if trimmed == "[已发送图片]" { return true }
+        if trimmed.hasPrefix("[附件：") || trimmed.hasPrefix("[已发送附件") { return true }
+        if trimmed.hasPrefix("[已发送 ") && trimmed.hasSuffix(" 个附件]") { return true }
+        return false
+    }
 
     private var streamingHintText: String {
         if let reasoning = message.reasoning, !reasoning.isEmpty {
@@ -479,10 +1319,71 @@ private struct MessageRowView: View, Equatable {
     }
 
     private var userView: some View {
-        HStack {
+        let structuredAttachments = message.attachments ?? []
+        let imageAttachments = structuredAttachments.filter(\.isImage)
+        let fileAttachments = structuredAttachments.filter { !$0.isImage }
+        let hasVisualAttachments = !structuredAttachments.isEmpty
+        let shouldShowTextBubble = !hasVisualAttachments || !isAutoPlaceholderText
+
+        return HStack {
             Spacer(minLength: 48)
-            VStack(alignment: .trailing, spacing: 4) {
-                if let names = message.attachmentNames, !names.isEmpty {
+            VStack(alignment: .trailing, spacing: 6) {
+                if !imageAttachments.isEmpty {
+                    if imageAttachments.count == 1, let single = imageAttachments.first {
+                        MessageAttachmentThumbnailView(
+                            sessionId: sessionId,
+                            messageId: message.id,
+                            attachment: single,
+                            isSingle: true,
+                            onTap: { img in onPreviewImage(message, single, img) }
+                        )
+                    } else {
+                        let columnCount = imageAttachments.count == 2 || imageAttachments.count == 4 ? 2 : 3
+                        let columns = Array(repeating: GridItem(.fixed(86), spacing: 6), count: columnCount)
+                        LazyVGrid(columns: columns, alignment: .trailing, spacing: 6) {
+                            ForEach(imageAttachments) { att in
+                                MessageAttachmentThumbnailView(
+                                    sessionId: sessionId,
+                                    messageId: message.id,
+                                    attachment: att,
+                                    isSingle: false,
+                                    onTap: { img in onPreviewImage(message, att, img) }
+                                )
+                            }
+                        }
+                        .frame(maxWidth: 270, alignment: .trailing)
+                    }
+                }
+
+                if !fileAttachments.isEmpty {
+                    VStack(alignment: .trailing, spacing: 6) {
+                        ForEach(fileAttachments) { att in
+                            HStack(spacing: 8) {
+                                Image(systemName: attachmentFileIconName(for: att.name))
+                                    .font(.title3)
+                                    .foregroundStyle(Color.accentColor)
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(att.name)
+                                        .font(.subheadline.weight(.medium))
+                                        .foregroundStyle(.primary)
+                                        .lineLimit(1)
+                                    if !att.formattedSize.isEmpty {
+                                        Text(att.formattedSize)
+                                            .font(.caption2.monospacedDigit())
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                            }
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 8)
+                            .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .stroke(Color(.separator).opacity(0.28), lineWidth: 0.5)
+                            )
+                        }
+                    }
+                } else if !hasVisualAttachments, let names = message.attachmentNames, !names.isEmpty {
                     HStack(spacing: 4) {
                         Image(systemName: "paperclip")
                             .font(.caption2)
@@ -492,16 +1393,19 @@ private struct MessageRowView: View, Equatable {
                     }
                     .foregroundStyle(.secondary)
                 }
-                Text(message.text)
-                    .font(.body)
-                    .textSelection(.enabled)
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 10)
-                    .background(
-                        Color(red: 0.16, green: 0.45, blue: 0.25),
-                        in: RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    )
+
+                if shouldShowTextBubble {
+                    Text(message.text)
+                        .font(.body)
+                        .textSelection(.enabled)
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+                        .background(
+                            Color(red: 0.16, green: 0.45, blue: 0.25),
+                            in: RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        )
+                }
                 let t = MessageTimeFormatter.format(message.createdAt)
                 if !t.isEmpty {
                     Text(t)

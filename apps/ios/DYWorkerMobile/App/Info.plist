@@ -41,7 +41,7 @@
 		<true/>
 	</dict>
 	<key>NSCameraUsageDescription</key>
-	<string>用于扫描桌面版 DYWorker 生成的配对二维码</string>
+	<string>用于扫描配对二维码及拍照发送图片给桌面版 DYWorker</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>用于连接同一局域网内运行的 DYWorker 中继服务</string>
 	<key>NSPhotoLibraryUsageDescription</key>
