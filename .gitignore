@@ -38,3 +38,10 @@ benchmarks/local/report.json
 # iOS 工程的用户个人状态不纳入源码
 apps/ios/DYWorkerMobile.xcodeproj/xcuserdata/
 *.xcuserstate
+
+# 个人素材与临时文件不纳入仓库
+article-wechat.md
+.trae/
+*.patch
+awesome-deepseek-agent-fork/
+tmp-fixture/

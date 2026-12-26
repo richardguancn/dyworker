@@ -7,7 +7,7 @@
 `src/App.tsx` 拆分前为 15,064 行的单体文件（基线副本保存于 `docs/verification/performance-2026-10-16/baseline/src/App.tsx`）：
 
 - `App()` 主组件本体约 7,900 行（第 6945–14853 行），文件内另有 80 余个辅助组件与函数；
-- 全文件 284 处 `useState`、129 处 `useEffect`，其中约 130 个 state 集中在 `App()` 根部，任意状态变化都会触发整个 JSX 子树重建（详见 `performance-audit-App.md`）；
+- 全文件 284 处 `useState`、129 处 `useEffect`，其中约 130 个 state 集中在 `App()` 根部，任意状态变化都会触发整个 JSX 子树重建（详见 `docs/notes/performance-audit-App.md`）；
 - 231 处 `window.dyworker.*` IPC 调用散落在组件体内，渲染、状态、副作用、业务操作四类代码互相缠绕，无法单独测试。
 
 目标：把 App.tsx 拆成「纯函数库 → 状态层 → 功能面板 → 外壳 → 组装层」五层结构，App.tsx 只保留组件组装与少量本地逻辑；每一层可独立阅读、独立测试；不改变任何外部行为。

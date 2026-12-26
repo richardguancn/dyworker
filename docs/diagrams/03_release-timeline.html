@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 960px; height: 460px;
+    background: #FFFFFF;
+    color: #111111;
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", Arial, sans-serif;
+    -webkit-font-smoothing: antialiased;
+    overflow: hidden;
+  }
+  .page { padding: 36px 48px 28px; width: 960px; height: 460px; }
+  h1 { font-size: 22px; font-weight: 600; letter-spacing: -0.01em; line-height: 1.25; }
+  .en-title { font-size: 13px; color: #575B5F; margin-top: 3px; font-weight: 400; }
+  svg { display: block; margin-top: 20px; width: 864px; height: 340px; font-variant-numeric: tabular-nums; }
+</style>
+</head>
+<body>
+<div class="page">
+  <h1>四个月发布 13 个版本，v0.4.2 占累计下载的 45%</h1>
+  <div class="en-title">13 releases in four months; v0.4.2 accounts for 45% of all downloads</div>
+  <svg id="chart" viewBox="0 0 864 340" xmlns="http://www.w3.org/2000/svg"></svg>
+</div>
+<script>
+  // Exact data from scratch/releases.json (excluding *.blockmap and latest*.yml)
+  const releases = [
+    { tag: "v0.1.19", date: "2026-08-09", dl: 16, major: false, dy: -16 },
+    { tag: "v0.1.20", date: "2026-08-10", dl: 10, major: false, dy: -36 },
+    { tag: "v0.1.21", date: "2026-08-14", dl: 16, major: false, dy: -16 },
+    { tag: "v0.1.22", date: "2026-08-25", dl: 13, major: false, dy: -16 },
+    { tag: "v0.1.23", date: "2026-09-01", dl: 27, major: false, dy: -16 },
+    { tag: "v0.1.24", date: "2026-09-16", dl: 13, major: false, dy: -16 },
+    { tag: "v0.2.1",  date: "2026-09-17", dl: 6,  major: false, dy: -38 },
+    { tag: "v0.2.2",  date: "2026-09-28", dl: 10, major: false, dy: -16 },
+    { tag: "v0.3.0",  date: "2026-10-18", dl: 14, major: true,  dy: -16 },
+    { tag: "v0.3.3",  date: "2026-10-30", dl: 24, major: false, dy: -16 },
+    { tag: "v0.4.0",  date: "2026-11-20", dl: 44, major: true,  dy: -16 },
+    { tag: "v0.4.1",  date: "2026-11-30", dl: 66, major: false, dy: -16 },
+    { tag: "v0.4.2",  date: "2026-12-10", dl: 215, major: true, peak: true, dy: -18 }
+  ];
+
+  const svg = document.getElementById("chart");
+  const ns = "http://www.w3.org/2000/svg";
+  const el = (tag, attrs, parent = svg) => {
+    const node = document.createElementNS(ns, tag);
+    for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, v);
+    parent.appendChild(node);
+    return node;
+  };
+
+  const padL = 44, padR = 38, padT = 38, padB = 56;
+  const W = 864, H = 340;
+  const plotW = W - padL - padR;
+  const plotH = H - padT - padB;
+  const baseY = padT + plotH;
+
+  const t0 = Date.parse("2026-08-01T00:00:00Z");
+  const t1 = Date.parse("2026-12-20T00:00:00Z");
+  const xOf = (d) => padL + ((Date.parse(d + "T00:00:00Z") - t0) / (t1 - t0)) * plotW;
+  const maxY = 240;
+  const yOf = (v) => baseY - (v / maxY) * plotH;
+
+  // Horizontal grid lines (uniform ticks: 0, 50, 100, 150, 200)
+  for (const tick of [0, 50, 100, 150, 200]) {
+    const y = yOf(tick);
+    el("line", {
+      x1: padL, y1: y, x2: W - padR, y2: y,
+      stroke: tick === 0 ? "#111111" : "#E6E9EC",
+      "stroke-width": tick === 0 ? 1.1 : 1
+    });
+    const t = el("text", {
+      x: padL - 10, y: y + 4, "text-anchor": "end",
+      "font-size": 11, fill: "#575B5F"
+    });
+    t.textContent = tick;
+  }
+
+  // Y axis unit label
+  const yUnit = el("text", { x: padL - 10, y: padT - 16, "text-anchor": "end", "font-size": 10.5, fill: "#575B5F" });
+  yUnit.textContent = "下载次";
+
+  // Month ticks
+  const months = [
+    ["2026-08-01", "8 月 Aug"],
+    ["2026-09-01", "9 月 Sep"],
+    ["2026-10-01", "10 月 Oct"],
+    ["2026-11-01", "11 月 Nov"],
+    ["2026-12-01", "12 月 Dec"]
+  ];
+  for (const [d, lbl] of months) {
+    const x = xOf(d);
+    el("line", { x1: x, y1: baseY, x2: x, y2: baseY + 5, stroke: "#111111", "stroke-width": 1 });
+    const t = el("text", { x, y: baseY + 20, "text-anchor": "middle", "font-size": 11, fill: "#575B5F" });
+    t.textContent = lbl;
+  }
+
+  // Subtle connecting line for download progression
+  let pathD = "";
+  releases.forEach((r, i) => {
+    const x = xOf(r.date), y = yOf(r.dl);
+    pathD += (i === 0 ? "M" : "L") + x.toFixed(1) + "," + y.toFixed(1);
+  });
+  el("path", { d: pathD, fill: "none", stroke: "#CBD5E1", "stroke-width": 1.2 });
+
+  // Lollipop stems and points
+  for (const r of releases) {
+    const x = xOf(r.date);
+    const y = yOf(r.dl);
+    const isAccent = r.major;
+
+    el("line", {
+      x1: x, y1: baseY, x2: x, y2: y,
+      stroke: isAccent ? "#2563EB" : "#CBD5E1",
+      "stroke-width": isAccent ? 2 : 1.4
+    });
+
+    el("circle", {
+      cx: x, cy: y, r: r.peak ? 6 : (isAccent ? 4.8 : 3.5),
+      fill: isAccent ? "#2563EB" : "#64748B",
+      stroke: "#FFFFFF", "stroke-width": 1.2
+    });
+
+    // Show tag & download count directly for major / notable releases, count-only or clean offset for crowded ones
+    if (isAccent || r.tag === "v0.4.1" || r.tag === "v0.1.23") {
+      const labelY = r.peak ? y - 12 : y - 11;
+      const lbl = el("text", {
+        x: r.peak ? x - 6 : x, y: labelY,
+        "text-anchor": r.peak ? "end" : "middle",
+        "font-size": r.peak ? 12 : 10.5,
+        "font-weight": r.peak ? 700 : 600,
+        fill: isAccent ? "#2563EB" : "#111111"
+      });
+      lbl.textContent = `${r.tag} (${r.dl})`;
+    }
+  }
+
+  // Subtle inline key in open bottom margin
+  const note = el("text", { x: W - padR, y: H - 10, "text-anchor": "end", "font-size": 10.5, fill: "#575B5F" });
+  note.textContent = "蓝色为主要版本 (x.y.0) 与 v0.4.2 峰值";
+</script>
+</body>
+</html>

@@ -41,7 +41,7 @@
 - `electron/host/dsh-runtime/trace.mts`：请求、回复和工具结果记录。
 - `electron/local-reviewer.mts`、`electron/local-asr-server.mts`：闲置释放。
 
-旧的 `performance-audit-App.md` 已注明属于历史审计。本方案不沿用它的旧行号和未重新证实的结论。尤其是：文字清理缓存清空会造成重新清理，但同值字符串不会自动让已完成消息重新解析；不能宣称每 20 秒一定出现全量正文重解析。
+旧的 `docs/notes/performance-audit-App.md` 已注明属于历史审计。本方案不沿用它的旧行号和未重新证实的结论。尤其是：文字清理缓存清空会造成重新清理，但同值字符串不会自动让已完成消息重新解析；不能宣称每 20 秒一定出现全量正文重解析。
 
 ### 本机模拟检查
 

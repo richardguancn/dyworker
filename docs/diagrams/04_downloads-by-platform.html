@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 960px; height: 390px;
+    background: #FFFFFF;
+    color: #111111;
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", Arial, sans-serif;
+    -webkit-font-smoothing: antialiased;
+    overflow: hidden;
+  }
+  .page { padding: 36px 48px 32px; width: 960px; height: 390px; }
+  h1 { font-size: 22px; font-weight: 600; letter-spacing: -0.01em; line-height: 1.25; }
+  .en-title { font-size: 13px; color: #575B5F; margin-top: 3px; font-weight: 400; }
+  svg { display: block; margin-top: 26px; width: 864px; height: 245px; font-variant-numeric: tabular-nums; }
+</style>
+</head>
+<body>
+<div class="page">
+  <h1>Linux ARM64 占累计下载量的 56%</h1>
+  <div class="en-title">Linux ARM64 accounts for 56% of total downloads</div>
+  <svg id="chart" viewBox="0 0 864 245" xmlns="http://www.w3.org/2000/svg"></svg>
+</div>
+<script>
+  const rows = [
+    { label: "Linux ARM64",        sub: "AppImage · deb",     count: 266, accent: true },
+    { label: "Windows x64",        sub: "setup.exe (NSIS)",   count: 113, accent: false },
+    { label: "macOS Apple 芯片",   sub: "arm64 dmg · zip",    count: 67,  accent: false },
+    { label: "macOS Intel",        sub: "x64 dmg · zip",      count: 28,  accent: false }
+  ];
+  const total = 474;
+
+  const svg = document.getElementById("chart");
+  const ns = "http://www.w3.org/2000/svg";
+  const el = (tag, attrs) => {
+    const node = document.createElementNS(ns, tag);
+    for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, v);
+    svg.appendChild(node);
+    return node;
+  };
+
+  const labelX = 166;
+  const barX = 186;
+  const maxBarW = 540;
+  const maxCount = 266;
+  const rowH = 58;
+  const barH = 28;
+
+  // Baseline at x = barX
+  el("line", { x1: barX, y1: 4, x2: barX, y2: rowH * rows.length - 8, stroke: "#D8DCE0", "stroke-width": 1 });
+
+  rows.forEach((r, i) => {
+    const y = i * rowH + 16;
+    const w = (r.count / maxCount) * maxBarW;
+    const pct = ((r.count / total) * 100).toFixed(1) + "%";
+
+    const lbl = el("text", {
+      x: labelX, y: y + 12, "text-anchor": "end",
+      "font-size": 13.5, "font-weight": r.accent ? 600 : 500, fill: "#111111"
+    });
+    lbl.textContent = r.label;
+
+    const sub = el("text", {
+      x: labelX, y: y + 27, "text-anchor": "end",
+      "font-size": 10.5, fill: "#575B5F"
+    });
+    sub.textContent = r.sub;
+
+    el("rect", {
+      x: barX, y, width: w, height: barH, rx: 2,
+      fill: r.accent ? "#2563EB" : "#94A3B8"
+    });
+
+    const val = el("text", {
+      x: barX + w + 12, y: y + 19,
+      "font-size": 13, "font-weight": r.accent ? 700 : 500,
+      fill: r.accent ? "#2563EB" : "#111111"
+    });
+    val.textContent = `${r.count} 次  (${pct})`;
+  });
+</script>
+</body>
+</html>
