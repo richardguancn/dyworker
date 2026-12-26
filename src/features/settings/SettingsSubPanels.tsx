@@ -1,7 +1,7 @@
 import { AlertTriangle, Check, ChevronRight, Download, FolderOpen, Globe, Landmark, LoaderCircle, RefreshCw, ShieldAlert, Sparkles, SquareTerminal, Trash2, UserRound, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { MarkdownSnippet } from "../../InteractiveMessage";
-import { RemoteRelayCard } from "./RemoteRelayCard";
+import { PluginSlotView } from "../../PluginSlotView";
 import { defaultSettings } from "../../lib/settings";
 import { getLocale, t } from "../../i18n";
 import type { AppUpdateStatus, ChannelConnectionStatus, ChannelsConfig, ChannelsStatusMap, DyworkerBridge, HookRule, ProviderSettings, StandingRule, TelemetrySettings, TelemetryStatus, UserIdentity } from "../../types";
@@ -863,7 +863,7 @@ export function ChannelsPanel({ value, onSave }: {
 
   return (
     <>
-      <RemoteRelayCard />
+      <PluginSlotView slot="settings.channels.top" hideEmpty />
       <div className="dialog-section-title">{t("channels.modelSection", "协作模型")}</div>
       <div className="mcp-server-row">
         <span className="mcp-server-name">

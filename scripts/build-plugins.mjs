@@ -42,6 +42,7 @@ const HOST_EXTERNALS = [
 ];
 
 const CLIENT_SOURCES = ["src/client.tsx", "src/client.ts", "src/client.jsx", "src/client.js"];
+const HOST_SOURCES = ["host/index.mts", "host/index.ts", "host/index.mjs", "host/index.js"];
 
 async function packages() {
   const found = [];
@@ -98,9 +99,38 @@ for (const dir of await packages()) {
   } catch {
     continue;
   }
+  const hostSource = HOST_SOURCES.map((relative) => path.join(dir, relative)).find((file) => existsSync(file));
+  if (hostSource && manifest?.name) {
+    const hostResult = await build({
+      entryPoints: [hostSource],
+      bundle: true,
+      write: false,
+      format: "esm",
+      platform: "node",
+      target: ["node22"],
+      packages: "external",
+      logLevel: "silent",
+      legalComments: "none",
+      banner: { js: "// 生成物：由 scripts/build-plugins.mjs 从 host/index.* 打包而来，请勿手改。" },
+    });
+    const hostOutput = hostResult.outputFiles[0].text.trimEnd() + "\n";
+    const hostTarget = path.join(dir, "index.js");
+    const hostPrevious = existsSync(hostTarget) ? await readFile(hostTarget, "utf8") : null;
+    if (hostPrevious === hostOutput) {
+      console.log(`[plugins] ${manifest.name} 主机半边已是最新（${path.relative(root, hostTarget)}）`);
+    } else if (checkOnly) {
+      console.error(`[plugins] ${manifest.name} 的主机 bundle 与源码不一致，请运行 node scripts/build-plugins.mjs`);
+      process.exitCode = 1;
+    } else {
+      await writeFile(hostTarget, hostOutput, "utf8");
+      built += 1;
+      const size = (Buffer.byteLength(hostOutput) / 1024).toFixed(1);
+      console.log(`[plugins] ${manifest.name} 主机半边 → ${path.relative(root, hostTarget)}（${size} kB）`);
+    }
+  }
   const source = CLIENT_SOURCES.map((relative) => path.join(dir, relative)).find((file) => existsSync(file));
   if (!source || !manifest?.name) {
-    skipped += 1;
+    if (!hostSource) skipped += 1;
     continue;
   }
   const result = await build({

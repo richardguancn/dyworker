@@ -90,6 +90,7 @@ export const HOST_SLOTS = [
   "sidebar.right.pane.tab.title",
   // 设置页分区
   "settings.section",
+  "settings.channels.top",
   "plugins.bundle.config",
   "rail.footer.action",
   "sidebar.footer.action",
@@ -394,6 +395,20 @@ export class ClientPluginHost {
         const target = String(tabId || "").trim();
         if (target) options.onOpenSettings?.(target);
       },
+      listSettingsSections: () => this.contributionsFor("settings.section").map((contribution) => {
+        const meta = contribution.meta as Record<string, unknown>;
+        const id = String(meta.key ?? meta.id ?? "").trim();
+        const label = typeof meta.label === "function"
+          ? String((meta.label as () => unknown)())
+          : String(meta.label ?? id);
+        return {
+          id,
+          label,
+          icon: typeof meta.icon === "string" ? meta.icon : "",
+          group: typeof meta.group === "string" ? meta.group : "",
+          pluginId: contribution.pluginId || "",
+        };
+      }).filter((item) => item.id),
     });
     new BrowserFileUpload(this.ctx, input => {
       const bridge = (globalThis as any).dyworker ?? (globalThis as any).window?.dyworker;

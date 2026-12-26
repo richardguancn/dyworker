@@ -70,11 +70,13 @@ export class AgentService extends Service {
       listener => this.ctx.settings.onApprovalModeChange(listener), options.requestApproval, signal);
     let onExtraTool;
     try {
-      // MCP 工具由服务统一装配；入口通过 extraTools 追加渠道媒体等额外工具
-      const extraTools = [
-        ...this.resolvers.agentExtraTools(await this.resolvers.mcpExtraTools(settings)),
-        ...(options.extraTools || []),
-      ];
+      // 远程任务默认不加载桌面端已登录的个人 MCP 工具，防止借助外部插件或个人网盘扩大权限
+      const extraTools = options.remoteRun
+        ? [...(options.extraTools || [])]
+        : [
+            ...this.resolvers.agentExtraTools(await this.resolvers.mcpExtraTools(settings)),
+            ...(options.extraTools || []),
+          ];
       // 外部工具路由：入口可传入定制路由（渠道媒体接管/工作区切换重建），否则按
       // routerOptions 自建；dispose 统一在收尾执行（含入口定制路由的 .dispose）
       onExtraTool = options.onExtraTool
@@ -115,7 +117,9 @@ export class AgentService extends Service {
           hooks: await this.resolvers.readHooks(workspacePath),
           ...(options.goal !== undefined ? { goal: options.goal } : {}),
           conversation: iterationMessages,
+          // 会话记忆读取（若为远程任务，则由 main.mts 在 resolvers 层或下述 filterMemoryPages 按授权目录收紧）
           memoryPages: await this.resolvers.readMemoryPages(sessionId),
+          ...(Array.isArray(options.remoteMemoryScope) ? { remoteMemoryScope: options.remoteMemoryScope } : {}),
           memoryReviewDue: options.memoryReviewDue ?? !options.nonInteractive,
           skills: await this.resolvers.readSkills(workspacePath),
           skillStore: {

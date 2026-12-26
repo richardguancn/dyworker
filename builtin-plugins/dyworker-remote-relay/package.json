@@ -1,0 +1,25 @@
+{
+  "name": "dyworker-remote-relay",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "通过独立无状态中继与移动端 App 建立端到端加密连接，支持远程查看会话、审批任务与安全预览文件。",
+  "main": "index.js",
+  "exports": {
+    ".": { "default": "./index.js" },
+    "./client": "./client.js"
+  },
+  "dsh": {
+    "client": {
+      "platform": "web",
+      "inject": []
+    }
+  },
+  "dyworker": {
+    "builtin": true,
+    "defaultEnabled": true,
+    "displayName": "App 远程连接",
+    "icon": "smartphone"
+  },
+  "license": "MIT"
+}

@@ -145,6 +145,7 @@ export async function runAgent({
   audit = null,
   sleepGuard = null,
   sessionId = "",
+  remoteMemoryScope = null,
   startBackgroundTask = null,
   skillAuthEnv = null,
 }) {
@@ -221,7 +222,14 @@ export async function runAgent({
   }
   // 个人记忆知识库：按当前任务选取最相关的 wiki 页面整页注入（页面内部已合并/去重）。
   // 查询词合并会话首条与最新用户消息：同一会话追问时选中的页面更稳定，减少前缀抖动。
-  const allMemoryPages = memoryPages.length ? memoryPages : memoriesAsPagesFallback(memories);
+  const rawMemoryPages = memoryPages.length ? memoryPages : memoriesAsPagesFallback(memories);
+  // 远程任务严格按授权工作区筛选记忆页，防止带入全局或其他项目记忆
+  const allMemoryPages = Array.isArray(remoteMemoryScope)
+    ? rawMemoryPages.filter((p: any) => {
+        const ws = String(p?.workspacePath || p?.workspace || "").trim();
+        return Boolean(ws && remoteMemoryScope.some((allowed: string) => ws === allowed || ws.startsWith(`${allowed}/`) || ws.startsWith(`${allowed}\\`)));
+      })
+    : rawMemoryPages;
   const firstQuery = conversation.find((message) => message.role === "user")?.content || "";
   const memoryQuery = firstQuery === latestQuery
     ? messageText({ content: latestQuery })

@@ -215,7 +215,13 @@ export class DshRuntimeService extends Service {
     const nativeToolNames = [...nativeSkills.tools, ...memoryTools].map(tool => tool.function.name);
     const approval = createDshApproval({ ...options, hooks, nativeToolNames, nativeToolAliases: { read_attachment: 'read_file' },
       standingRules,
-      beforeToolExecute: ({ name, args }: any) => this.ctx.waterfall('tools/pre-execute', name, args, null, () => null),
+      beforeToolExecute: async ({ name, args }: any) => {
+        if (typeof options.extraBeforeToolExecute === 'function') {
+          const guarded = await options.extraBeforeToolExecute({ name, args });
+          if (guarded) return guarded;
+        }
+        return this.ctx.waterfall('tools/pre-execute', name, args, null, () => null);
+      },
       audit: (item: any) => options.resolvers.auditRecord({ ...item, sessionId, approvalMode: options.getApprovalMode?.() || options.approvalMode }),
       onUsage: (usage: any) => emit({ type: 'token-usage', model: usage.model || settings.model,
         prompt: Number(usage.prompt_tokens) || 0, completion: Number(usage.completion_tokens) || 0,
@@ -381,7 +387,13 @@ export class DshRuntimeService extends Service {
         await runtime.request('inject', { text: `以下是此会话导入的历史记录：\n${imported}` }, { signal });
       }
       const instructions = await loadProjectInstructions(options.workspacePath);
-      const memoryPages = await options.resolvers.readMemoryPages?.(sessionId) ?? [];
+      const rawMemoryPages = await options.resolvers.readMemoryPages?.(sessionId) ?? [];
+      const memoryPages = Array.isArray(options.remoteMemoryScope)
+        ? rawMemoryPages.filter((p: any) => {
+            const ws = String(p?.workspacePath || p?.workspace || '').trim();
+            return Boolean(ws && options.remoteMemoryScope.some((allowed: string) => ws === allowed || ws.startsWith(`${allowed}/`) || ws.startsWith(`${allowed}\\`)));
+          })
+        : rawMemoryPages;
       const pages = selectWikiPages(memoryPages, { workspacePath: options.workspacePath, query: prompt, limit: 2 });
       const sessionMemory = memoryPages.find((page: any) => page.relPath === 'pages/session.md');
       if (sessionMemory && !pages.includes(sessionMemory)) pages.unshift(sessionMemory);

@@ -356,16 +356,6 @@ contextBridge.exposeInMainWorld("dyworker", {
     ipcRenderer.on("channels:status", listener);
     return () => ipcRenderer.removeListener("channels:status", listener);
   },
-  // iOS 远程连接（服务中继）
-  getRemoteRelayState: () => ipcRenderer.invoke("remote-relay:get-state"),
-  updateRemoteRelayConfig: (payload) => ipcRenderer.invoke("remote-relay:update-config", payload),
-  createRemoteRelayPairCode: () => ipcRenderer.invoke("remote-relay:create-pair-code"),
-  revokeRemoteRelayDevice: (deviceId) => ipcRenderer.invoke("remote-relay:revoke-device", { deviceId }),
-  onRemoteRelayStateChanged: (callback) => {
-    const listener = (_event, state) => callback(state);
-    ipcRenderer.on("remote-relay:state-changed", listener);
-    return () => ipcRenderer.removeListener("remote-relay:state-changed", listener);
-  },
   onRemoteSessionsUpdated: (callback) => {
     const listener = (_event, payload) => callback(payload);
     ipcRenderer.on("sessions:remote-updated", listener);

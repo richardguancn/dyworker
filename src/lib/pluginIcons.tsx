@@ -29,6 +29,7 @@ import {
   Send,
   Share2,
   SlidersHorizontal,
+  Smartphone,
   Sparkles,
   Star,
   Table2,
@@ -85,6 +86,7 @@ export const PLUGIN_ICON_PRESETS: PluginIconPreset[] = [
   { id: "share-2", label: "分享协作", category: "协作连接", keywords: "share export lan 分享 导出 协同", icon: Share2 },
   { id: "cloud", label: "云端同步", category: "协作连接", keywords: "cloud sync feishu 云文档 飞书 同步", icon: Cloud },
   { id: "send", label: "分发推送", category: "协作连接", keywords: "send push publish 发送 推送 发布", icon: Send },
+  { id: "smartphone", label: "移动连接", category: "协作连接", keywords: "phone mobile app remote 手机 移动 远程 中继", icon: Smartphone },
 
   { id: "terminal", label: "终端命令", category: "研发拓展", keywords: "cli shell command 终端 命令 脚本", icon: Terminal },
   { id: "code-2", label: "开发扩展", category: "研发拓展", keywords: "code dev script 代码 脚本 开发", icon: Code2 },

@@ -54,9 +54,10 @@ function extractBearerHeader(req) {
   return "";
 }
 
-function extractAccessToken(req, reqUrl) {
+function extractAccessToken(req, reqUrl, allowQueryToken = true) {
   const bearer = extractBearerHeader(req);
   if (bearer) return bearer;
+  if (!allowQueryToken) return "";
   return String(reqUrl.searchParams.get("token") || "").trim();
 }
 
@@ -96,6 +97,7 @@ export function createRelayServer({
   pairTtlMs = PAIR_CODE_TTL_MS,
   trustProxy = false,
   accessToken = "",
+  allowQueryToken = true,
   jwksUrl = "",
   jwtIssuer = "",
   jwtAllowedAuds = [],
@@ -452,7 +454,7 @@ export function createRelayServer({
         hostId: targetHostId,
         deviceId,
         clientConn: conn,
-        expiresAt: Date.now() + 60_000,
+        expiresAt: Date.now() + 120_000,
       });
       hostRecord.conn.sendJson({
         type: "account.connectRequest",
@@ -462,6 +464,49 @@ export function createRelayServer({
         devicePublicKey,
         userSub: st.authSub,
       });
+      return;
+    }
+
+    if (msg.type === "account.connectPending") {
+      const meta = connMeta.get(conn);
+      if (meta?.role !== "host") {
+        conn.sendJson({ type: "error", code: "UNAUTHORIZED", message: "仅主机可通知待核准状态" });
+        return;
+      }
+      const reqId = String(msg.reqId || "").trim();
+      const pending = pendingPairs.get(reqId);
+      if (!pending || pending.hostId !== meta.hostId || pending.mode !== "account") return;
+      if (!pending.clientConn.closed) {
+        pending.clientConn.sendJson({
+          type: "account.connectPending",
+          reqId,
+          hostId: meta.hostId,
+          deviceId: pending.deviceId,
+          code: String(msg.code || "PENDING_APPROVAL"),
+          message: String(msg.message || "等待电脑端核准此设备访问"),
+          ...(msg.deviceFingerprint ? { deviceFingerprint: String(msg.deviceFingerprint).slice(0, 32) } : {}),
+        });
+      }
+      return;
+    }
+
+    if (msg.type === "account.connectReject") {
+      const meta = connMeta.get(conn);
+      if (meta?.role !== "host") {
+        conn.sendJson({ type: "error", code: "UNAUTHORIZED", message: "仅主机可拒绝连接" });
+        return;
+      }
+      const reqId = String(msg.reqId || "").trim();
+      const pending = pendingPairs.get(reqId);
+      if (!pending || pending.hostId !== meta.hostId || pending.mode !== "account") return;
+      pendingPairs.delete(reqId);
+      if (!pending.clientConn.closed) {
+        pending.clientConn.sendJson({
+          type: "account.error",
+          code: String(msg.code || "DEVICE_REJECTED"),
+          message: String(msg.message || "电脑端已拒绝此设备的连接请求"),
+        });
+      }
       return;
     }
 
@@ -504,9 +549,6 @@ export function createRelayServer({
         }
         const clientMap = getClientMap(meta.hostId);
         const prev = clientMap.get(pending.deviceId);
-        if (prev && prev !== pending.clientConn && !prev.closed) {
-          prev.close(4000, "replaced by new connection");
-        }
         clientMap.set(pending.deviceId, pending.clientConn);
         connMeta.set(pending.clientConn, {
           role: "client",
@@ -515,6 +557,9 @@ export function createRelayServer({
           tokenHash: deviceTokenHash,
           authSub: connState.get(pending.clientConn)?.authSub,
         });
+        if (prev && prev !== pending.clientConn && !prev.closed) {
+          prev.close(4000, "replaced by new connection");
+        }
         const hostFingerprint = String(msg.hostFingerprint || hostRecord.hostFingerprint || "").trim().slice(0, 64);
         pending.clientConn.sendJson({
           type: "account.connected",
@@ -636,6 +681,26 @@ export function createRelayServer({
       return;
     }
 
+    if (msg.type === "host.disconnectDevice") {
+      const meta = connMeta.get(conn);
+      if (meta?.role !== "host") {
+        conn.sendJson({ type: "error", code: "UNAUTHORIZED", message: "未注册主机" });
+        return;
+      }
+      const deviceId = String(msg.deviceId || "").trim();
+      const reason = String(msg.reason || "电脑端已中断此设备连接").slice(0, 120);
+      const clientMap = clients.get(meta.hostId);
+      const clientConn = clientMap?.get(deviceId);
+      if (clientConn && !clientConn.closed) {
+        clientConn.sendJson({ type: "error", code: "DEVICE_DISCONNECTED", message: reason });
+        clientConn.close(4004, "disconnected by host");
+        clientMap.delete(deviceId);
+        if (clientMap.size === 0) clients.delete(meta.hostId);
+        notifyHostDeviceStatus(meta.hostId, deviceId, false);
+      }
+      return;
+    }
+
     if (msg.type === "pair.create") {
       const meta = connMeta.get(conn);
       if (meta?.role !== "host") {
@@ -711,10 +776,11 @@ export function createRelayServer({
       pendingPairs.set(pairId, {
         pairId,
         code,
+        mode: "pair",
         hostId: entry.hostId,
         deviceId,
         clientConn: conn,
-        expiresAt: Date.now() + 60_000,
+        expiresAt: Date.now() + 120_000,
       });
       connMeta.set(conn, { role: "pairing", hostId: entry.hostId, deviceId });
       hostRecord.conn.sendJson({
@@ -724,6 +790,43 @@ export function createRelayServer({
         deviceName,
         devicePublicKey,
       });
+      return;
+    }
+
+    if (msg.type === "pair.pending") {
+      const meta = connMeta.get(conn);
+      if (meta?.role !== "host") return;
+      const pairId = String(msg.pairId || "").trim();
+      const pending = pendingPairs.get(pairId);
+      if (!pending || pending.hostId !== meta.hostId) return;
+      if (!pending.clientConn.closed) {
+        pending.clientConn.sendJson({
+          type: "pair.pending",
+          pairId,
+          hostId: meta.hostId,
+          deviceId: pending.deviceId,
+          code: String(msg.code || "PENDING_APPROVAL"),
+          message: String(msg.message || "等待电脑端核准此设备访问"),
+          ...(msg.deviceFingerprint ? { deviceFingerprint: String(msg.deviceFingerprint).slice(0, 32) } : {}),
+        });
+      }
+      return;
+    }
+
+    if (msg.type === "pair.reject") {
+      const meta = connMeta.get(conn);
+      if (meta?.role !== "host") return;
+      const pairId = String(msg.pairId || "").trim();
+      const pending = pendingPairs.get(pairId);
+      if (!pending || pending.hostId !== meta.hostId) return;
+      pendingPairs.delete(pairId);
+      if (!pending.clientConn.closed) {
+        pending.clientConn.sendJson({
+          type: "pair.error",
+          code: String(msg.code || "PAIR_REJECTED"),
+          message: String(msg.message || "电脑端已拒绝此设备的配对请求"),
+        });
+      }
       return;
     }
 
@@ -753,9 +856,6 @@ export function createRelayServer({
         // 配对成功后直接把该连接提升为已认证客户端
         const clientMap = getClientMap(meta.hostId);
         const prev = clientMap.get(pending.deviceId);
-        if (prev && prev !== pending.clientConn && !prev.closed) {
-          prev.close(4000, "replaced by new connection");
-        }
         clientMap.set(pending.deviceId, pending.clientConn);
         connMeta.set(pending.clientConn, {
           role: "client",
@@ -763,6 +863,9 @@ export function createRelayServer({
           deviceId: pending.deviceId,
           tokenHash: deviceTokenHash,
         });
+        if (prev && prev !== pending.clientConn && !prev.closed) {
+          prev.close(4000, "replaced by new connection");
+        }
         const hostFingerprint = String(msg.hostFingerprint || hostRecord.hostFingerprint || "").trim().slice(0, 64);
         pending.clientConn.sendJson({
           type: "pair.completed",
@@ -787,8 +890,14 @@ export function createRelayServer({
         return;
       }
       const tokenHash = sha256Hex(deviceToken);
+      const authSub = connState.get(conn)?.authSub || "";
       const hostRecord = hosts.get(hostId);
       if (hostRecord) {
+        if (iamAuthEnabled && hostRecord.ownerSub && hostRecord.ownerSub !== authSub) {
+          conn.sendJson({ type: "error", code: "FORBIDDEN", message: "无权访问其他账号的主机" });
+          conn.close(4003, "forbidden");
+          return;
+        }
         const expectedHash = hostRecord.devices.get(deviceId);
         if (!expectedHash || !safeEqualHex(expectedHash, tokenHash)) {
           conn.sendJson({ type: "error", code: "DEVICE_UNAUTHORIZED", message: "设备未授权或已被桌面端移除" });
@@ -798,11 +907,11 @@ export function createRelayServer({
       }
       const clientMap = getClientMap(hostId);
       const prev = clientMap.get(deviceId);
+      clientMap.set(deviceId, conn);
+      connMeta.set(conn, { role: "client", hostId, deviceId, tokenHash, ...(iamAuthEnabled && authSub ? { authSub } : {}) });
       if (prev && prev !== conn && !prev.closed) {
         prev.close(4000, "replaced by new connection");
       }
-      clientMap.set(deviceId, conn);
-      connMeta.set(conn, { role: "client", hostId, deviceId, tokenHash });
       const hostOnline = Boolean(hostRecord?.conn && !hostRecord.conn.closed);
       conn.sendJson({
         type: "client.ready",
@@ -917,7 +1026,7 @@ export function createRelayServer({
           return;
         }
       } else if (normalizedAccessToken) {
-        const provided = extractAccessToken(req, reqUrl);
+        const provided = extractAccessToken(req, reqUrl, allowQueryToken);
         if (!provided || !safeEqualText(provided, normalizedAccessToken)) {
           rejectedConnections += 1;
           rejectUpgrade(socket, 401, "Unauthorized", "中继接入令牌无效");

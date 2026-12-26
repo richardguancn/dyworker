@@ -255,40 +255,6 @@ export interface UsageRecord {
 // allow-writes 仅作为旧版本数据的兼容值，新的界面和设置不再提供该模式。
 export type ApprovalMode = "interactive" | "reviewer" | "allow-writes" | "full-access" | "deny-changes";
 
-export interface RemoteRelayAuthStatus {
-  available: boolean;
-  loggedIn: boolean;
-  userSub: string;
-  userName: string;
-}
-
-export interface RemoteRelayPublicState {
-  enabled: boolean;
-  relayUrl: string;
-  effectiveRelayUrl: string;
-  relayUrlSource?: "custom" | "auth" | "telemetry" | "default" | "none";
-  hostId: string;
-  hostName: string;
-  connected: boolean;
-  connecting: boolean;
-  lastError: string;
-  auth?: RemoteRelayAuthStatus;
-  pairCode: {
-    code: string;
-    expiresAt: number;
-    qrPayload: string;
-    qrRelayUrl?: string;
-    qrDataUrl?: string;
-  } | null;
-  devices: Array<{
-    deviceId: string;
-    deviceName: string;
-    pairedAt: string;
-    lastSeenAt?: string;
-    online: boolean;
-  }>;
-}
-
 // 设置面板页签。原定义在 features/settings/SettingsDialog，因设置状态迁入 state 层而
 // 上移到共享类型，SettingsDialog 继续 re-export 以保持既有引用路径不变。
 export type BuiltinSettingsTab = "model" | "voice" | "search" | "network" | "power" | "plugins" | "updates" | "telemetry" | "channels" | "identity" | "appearance" | "memories" | "knowledge" | "skills" | "skill-libraries" | "plans" | "usage" | "hooks" | "about";
@@ -1520,11 +1486,6 @@ export interface DyworkerBridge {
   resumeWakeNow?(sessionId: string): Promise<{ ok: boolean; error?: string }>;
   getChannelsStatus(): Promise<ChannelsStatusMap>;
   onChannelsStatus(callback: (statusMap: ChannelsStatusMap) => void): () => void;
-  getRemoteRelayState?(): Promise<RemoteRelayPublicState>;
-  updateRemoteRelayConfig?(payload: { enabled: boolean; relayUrl: string; hostName: string }): Promise<RemoteRelayPublicState>;
-  createRemoteRelayPairCode?(): Promise<{ ok: boolean; state?: RemoteRelayPublicState; error?: string }>;
-  revokeRemoteRelayDevice?(deviceId: string): Promise<{ ok: boolean; state?: RemoteRelayPublicState; error?: string }>;
-  onRemoteRelayStateChanged?(callback: (state: RemoteRelayPublicState) => void): () => void;
   onRemoteSessionsUpdated?(callback: (payload: { sessionId?: string; userMessage?: ChatMessage; title?: string }) => void): () => void;
   transcribeAudio(payload: {
     settings: ProviderSettings;

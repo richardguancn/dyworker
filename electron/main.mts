@@ -76,16 +76,15 @@ import { telemetryIpcPlugin } from "./host/plugins/telemetry-ipc.mts";
 import { tracesIpcPlugin } from "./host/plugins/traces-ipc.mts";
 import { transferIpcPlugin } from "./host/plugins/transfer-ipc.mts";
 import { lanShareIpcPlugin } from "./host/plugins/lan-share-ipc.mts";
-import { remoteRelayIpcPlugin } from "./host/plugins/remote-relay-ipc.mts";
 import { usageHooksIpcPlugin } from "./host/plugins/usage-hooks-ipc.mts";
 import { windowIpcPlugin } from "./host/plugins/window-ipc.mts";
 import { workspaceIpcPlugin } from "./host/plugins/workspace-ipc.mts";
-import { backgroundTasksPlugin,channelsPlugin,remoteMessagesPlugin,remoteRelayPlugin,telemetryPlugin } from "./host/services/runtime-domains.mts";
+import { backgroundTasksPlugin,channelsPlugin,remoteMessagesPlugin,remoteRelayBridgePlugin,telemetryPlugin } from "./host/services/runtime-domains.mts";
 import { pluginToolResult } from "./host/services/tools.mts";
 import { importLegacyData } from "./legacy-data.mts";
 import { stopLocalAsrServer } from "./local-asr-server.mts";
 import { configureLocalAsr } from "./local-asr.mts";
-import { localImagePathFromSource,registerLocalImageIpc } from "./local-image.mts";
+import { localImagePathFromSource,readLocalImageForModel,registerLocalImageIpc } from "./local-image.mts";
 import { configureLocalReviewer,resetLocalReviewerEngine } from "./local-reviewer.mts";
 import { configureLocalTts,normalizeTtsModelId } from "./local-tts.mts";
 import { configureLocalDecision,localDecisionModelStatus,normalizeDecisionModelId } from "./local-decision.mts";
@@ -94,11 +93,10 @@ import { enforceDirTotalSize,halveFileIfOversized } from "./log-rotation.mts";
 import { importMcpBundle } from "./mcp-bundle.mts";
 import { extractExplicitMemoryInstructions } from "./memory.mts";
 import { createRemoteMessagesManager } from "./remote-messages.mts";
-import { createRemoteRelayManager } from "./remote-relay.mts";
-import { createDesktopRemoteRelayHandlers } from "./remote-relay-desktop.mts";
 import qrcode from "qrcode";
 import { isTrustedAppRendererUrl } from "./renderer-origin.mts";
 import { restoredConversation } from "./session-archive.mts";
+import { settingsForSession } from "./session-model.mts";
 import { SessionQueue } from "./session-queue.mts";
 import { handleSessionTool,SESSION_TOOL_NAMES,sessionToolDefinitions } from "./session-tools.mts";
 import { countUndecryptableSecrets,decryptChannelSecret,encryptChannelSecret,normalizeApprovalMode,normalizeDecisionService,normalizePreventSleep } from "./settings.mts";
@@ -1458,9 +1456,13 @@ async function executeAgentRun({ payload: initialPayload, sender }) {
   // workspacePath 让渠道任务能按「同一工作区」判忙（见 workspaceBlockers），
   // 不同工作区的任务不再互相阻塞。
   const isRemoteRun = Boolean(payload?.remoteRun);
+  const remoteAllowedWorkspaces: string[] = Array.isArray(payload?.remoteAllowedWorkspaces)
+    ? payload.remoteAllowedWorkspaces.map((w: any) => String(w || "").trim()).filter(Boolean)
+    : (payload?.workspacePath ? [String(payload.workspacePath).trim()] : []);
   const envelopeExtra = isRemoteRun ? { remoteRun: true } : undefined;
   const agentState = { cancelled: false, pending: new Map(), pendingMeta: new Map(), sessionId, runId, abortController, sender,
     remoteRun: isRemoteRun,
+    remoteDeviceId: isRemoteRun ? String(payload?.remoteDeviceId || "") : "",
     workspacePath: String(payload?.workspacePath || "") };
   // 统一轨迹事件流（trace-console）：本 run 内所有 trace 记录先攒在内存，
   // 运行中分批追加到 userData/traces/<sessionId>.jsonl（append-only，可回放）
@@ -1630,7 +1632,12 @@ async function executeAgentRun({ payload: initialPayload, sender }) {
         : await providerMessageContent(message);
       agentConversation.push(...prepareAgentConversationEntries(message, recovered, resolvedContent));
     }
-    const approvalMode = normalizeApprovalMode(payload?.approvalMode);
+    const approvalMode = isRemoteRun
+      ? (payload?.approvalMode === "deny-changes" ? "deny-changes" : "interactive")
+      : normalizeApprovalMode(payload?.approvalMode);
+    const remoteToolGuard = isRemoteRun && typeof payload?.remoteToolGuard === "function"
+      ? payload.remoteToolGuard
+      : null;
     // 服务器自报的实际上限（vLLM 等在 /models 里带 max_model_len）：本地/自建模型常远小于
     // 渲染端静态表的 128k 默认值，按默认值累积上下文会把超限请求发出去，甚至打垮引擎。
     // 探测失败（端点不支持/网络异常）返回 null，回退为渲染端报上来的值。
@@ -1653,6 +1660,8 @@ async function executeAgentRun({ payload: initialPayload, sender }) {
       approvalMode,
       creationMode,
       ...(creationMode ? { managedPluginsRoot, trustedWriteRoots: [managedPluginsRoot] } : {}),
+      ...(remoteToolGuard ? { extraBeforeToolExecute: remoteToolGuard } : {}),
+      ...(isRemoteRun ? { remoteRun: true, remoteMemoryScope: remoteAllowedWorkspaces } : {}),
       prompt: latestUserText,
       contextLimit: (() => {
         const explicit = explicitModelContextLimit({
@@ -1679,19 +1688,22 @@ async function executeAgentRun({ payload: initialPayload, sender }) {
       loopStateEvents: true,
       routerOptions: { signal: abortController.signal, renderer: sender, sessionId, runId, creationMode },
       requestApproval: (action, approvalSignal?: AbortSignal) => new Promise<any>((resolve) => {
+        const enrichedAction = isRemoteRun && typeof payload?.formatRemoteApprovalAction === "function"
+          ? payload.formatRemoteApprovalAction(action, { sessionId, runId })
+          : action;
         const abort = () => {
           agentState.pending.delete(action.id);
           agentState.pendingMeta.delete(action.id);
           emit({ type: "approval-withdrawn", actionId: action.id });
           resolve(false);
         };
-        agentState.pendingMeta.set(action.id, { kind: "approval", payload: action, createdAt: new Date().toISOString() });
+        agentState.pendingMeta.set(action.id, { kind: "approval", payload: enrichedAction, createdAt: new Date().toISOString() });
         agentState.pending.set(action.id, value => {
           agentState.pendingMeta.delete(action.id);
           approvalSignal?.removeEventListener('abort', abort);
           resolve(value);
         });
-        emit({ type: "approval-request", action });
+        emit({ type: "approval-request", action: enrichedAction });
         approvalSignal?.addEventListener('abort', abort, { once: true });
         if (approvalSignal?.aborted) abort();
       }),
@@ -2566,12 +2578,16 @@ app.whenReady().then(async () => {
   ctx.remoteMessages.start();
   // 两个服务都就绪后再挂 IPC 插件（inject 满足即注册通道，早于窗口创建）
   await ctx.plugin(telemetryIpcPlugin({ trustedHandle }));
-  // iOS 远程连接（服务中继 + E2EE）：主动出站连中继，早于窗口创建注册 IPC
-  const remoteRelayHandlers = createDesktopRemoteRelayHandlers({
-    ctx,
+  // App 远程连接已插件化（builtin-plugins/dyworker-remote-relay）：
+  // 此处仅注入最小桥接能力，触发等待 remoteRelayBridge 的内置插件自动激活并管理完整生命周期。
+  await ctx.plugin(remoteRelayBridgePlugin(() => ({
     userDataDir: app.getPath("userData"),
     appVersion: app.getVersion(),
+    platform: process.platform,
+    secretStorage: safeStorageForHost,
+    qrToDataUrl: (text: string) => qrcode.toDataURL(text, { errorCorrectionLevel: "M", margin: 1, width: 260 }),
     readSettings,
+    saveSettings,
     readAllSessions,
     readPinnedWorkspaces: async () => {
       const raw = await readJson(dataFile("workspace-pins.json"), []);
@@ -2590,22 +2606,11 @@ app.whenReady().then(async () => {
       }
     },
     broadcastInboxChanged,
-  });
-  await ctx.plugin(remoteRelayPlugin(() => createRemoteRelayManager({
-    stateFile: dataFile("remote-relay.json"),
-    appVersion: app.getVersion(),
-    platform: process.platform,
-    qrToDataUrl: (text) => qrcode.toDataURL(text, { errorCorrectionLevel: "M", margin: 1, width: 260 }),
-    readSettings,
-    onStateChanged: (nextState) => {
-      for (const win of BrowserWindow.getAllWindows()) {
-        if (!win.isDestroyed()) win.webContents.send("remote-relay:state-changed", nextState);
-      }
-    },
-    ...remoteRelayHandlers,
+    readLocalImageForModel,
+    resolveModelContextLimit,
+    settingsForSession,
   })));
-  void ctx.remoteRelay.start().catch(() => {});
-  await ctx.plugin(remoteRelayIpcPlugin({ trustedHandle, readSettings, saveSettings }));
+  await ctx.loader?.await?.();
   await ctx.plugin(lanShareIpcPlugin({
     trustedHandle,
     ...shellDeps,

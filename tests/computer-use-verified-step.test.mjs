@@ -395,7 +395,7 @@ test("设置 → 安全授权：关闭和开启时分别渲染控件读回开关
   const local = createRequire(import.meta.url);
   const exports = {};
   runInNewContext(js, { exports, require: name => name === "../../i18n" ? { t: (_, text) => text }
-    : name === "./RemoteRelayCard" ? { RemoteRelayCard: () => null }
+    : name === "../../PluginSlotView" ? { PluginSlotView: () => null }
     : name.startsWith("../../") ? {} : local(name) });
   for (const on of [false, true]) {
     const value = deserializeSettings(serializeSettings({ verifiedDesktopSteps: on, fullCdpAccess: !on }));

@@ -32,7 +32,7 @@ import { createHost, disposeHost } from "../electron/host/context.mts";
 const require = createRequire(import.meta.url);
 const repoRoot = fileURLToPath(new URL("..", import.meta.url));
 const builtinRoot = path.join(repoRoot, "builtin-plugins");
-const PLUGINS = ["dyworker-context", "dyworker-terminal", "ds-bot"];
+const PLUGINS = ["dyworker-context", "dyworker-terminal", "ds-bot", "dyworker-remote-relay"];
 const OFFICIAL_TRAJECTORY = "@deepseek-ai/dsh-client-ui-trajectory";
 
 async function readManifest(name) {
@@ -149,6 +149,12 @@ test("内置插件：客户端 bundle 在插槽表里留下轨迹 / 上下文的
   assert.deepEqual(panels, ["context-dashboard"], "机器人团队不再登记右侧标签");
   assert.equal(host.contributionsFor("workspace.page")[0]?.meta.key, "bot-team");
   assert.equal(host.contributionsFor("workspace.terminal")[0]?.meta.key, "terminal");
+  assert.equal(host.contributionsFor("settings.channels.top")[0]?.meta.key, "remote-relay");
+  assert.equal(await host.unload("dyworker-remote-relay"), true);
+  assert.deepEqual(host.contributionsFor("settings.channels.top"), [], "停用远程连接插件收回设置卡片");
+  const reloadedRelay = await host.load((await loadRealBundle("dyworker-remote-relay")).exports, "dyworker-remote-relay");
+  assert.equal(reloadedRelay.ok, true, reloadedRelay.error);
+  assert.equal(host.contributionsFor("settings.channels.top")[0]?.meta.key, "remote-relay");
   // 标签文案来自插件自己（壳层直接渲染 meta.label()）
   const trajectory = host.contributionsFor("conversation.view").find((item) => String(item.meta.key ?? item.meta.id) === "trajectory");
   assert.equal(trajectory.meta.label(), "轨迹");
@@ -431,4 +437,112 @@ test("客户端宿主：停用插件要把它登记的贡献一并收回（不�
   assert.deepEqual(host.contributionsFor("conversation.view"), [], "停用后贡献要清空");
   assert.deepEqual(host.pluginIdsWithContributions(), []);
   assert.equal(await host.unload("not-loaded"), false, "没加载过的插件卸载返回 false");
+});
+
+test("远程连接内置插件：随宿主等待 remoteRelayBridge 自动激活，支持动态注入 ctx.auth 与启停切换", async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "dyw-relay-plugin-"));
+  const host = await createHost({ userDataDir: root, builtinPluginsDir: builtinRoot, mountPlugins: true });
+  t.after(async () => { await disposeHost(host); await fs.rm(root, { recursive: true, force: true }); });
+
+  const beforeBridge = host.plugins.entries().find((item) => item.id === "dyworker-remote-relay");
+  assert.ok(beforeBridge, "dyworker-remote-relay 应被扫描为内置插件");
+  assert.equal(beforeBridge.builtin, true);
+  assert.equal(beforeBridge.disabled, false);
+  assert.equal(beforeBridge.active, false, "未注入 remoteRelayBridge 前应保持等待");
+
+  let settings = { remoteRelay: { enabled: false, relayUrl: "", hostName: "测试主机" } };
+  await host.plugin({
+    name: "test-remote-relay-bridge",
+    apply(ctx) {
+      ctx.provide("remoteRelayBridge", {
+        userDataDir: root,
+        appVersion: "0.5.0-test",
+        platform: process.platform,
+        allowPlaintextSecretsForTests: true,
+        readSettings: async () => settings,
+        saveSettings: async (next) => { settings = next; },
+        readAllSessions: async () => [],
+        readPinnedWorkspaces: async () => [],
+        activeAgents: new Map(),
+        isSessionBusy: () => false,
+        executeAgentRun: async () => ({ ok: true }),
+        getMainWindow: () => null,
+        broadcastSessionsUpdated: () => {},
+        broadcastInboxChanged: () => {},
+      });
+    },
+  });
+  await host.loader.await();
+  await new Promise((resolve) => setTimeout(resolve, 30));
+
+  const activeEntry = host.plugins.entries().find((item) => item.id === "dyworker-remote-relay");
+  assert.equal(activeEntry.active, true, activeEntry.error || "注入桥接服务后应自动激活");
+  assert.ok(host.get("remoteRelay"), "激活后应提供 ctx.remoteRelay");
+
+  const registeredRoutes = host.connection.list();
+  for (const expected of [
+    "GET /api/dyworker-remote-relay/state",
+    "POST /api/dyworker-remote-relay/config",
+    "POST /api/dyworker-remote-relay/pair-code",
+    "POST /api/dyworker-remote-relay/pending/approve",
+    "POST /api/dyworker-remote-relay/pending/reject",
+    "POST /api/dyworker-remote-relay/devices/grant",
+    "POST /api/dyworker-remote-relay/devices/disconnect",
+    "POST /api/dyworker-remote-relay/devices/revoke",
+  ]) {
+    assert.ok(registeredRoutes.includes(expected), `缺少插件路由：${expected}`);
+  }
+
+  const initialRes = await host.connection.dispatch({ path: "/api/dyworker-remote-relay/state", method: "GET" });
+  assert.equal(initialRes.status, 200);
+  const initialState = JSON.parse(initialRes.body);
+  assert.equal(initialState.hostName, "测试主机");
+  assert.equal(initialState.auth, undefined);
+
+  // 动态注入统一身份认证服务
+  const authFiber = host.plugin({
+    name: "test-auth-provider",
+    apply(ctx) {
+      ctx.provide("auth", {
+        getState: () => ({ status: "logged-in", user: { sub: "sub-1", name: "管灯余" }, issuer: "https://auth.example.com" }),
+        getConfig: async () => ({ issuer: "https://auth.example.com" }),
+        getValidAccessToken: async () => ({ ok: true, accessToken: "tok" }),
+        onChange: () => () => {},
+      });
+    },
+  });
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  const withAuthRes = await host.connection.dispatch({ path: "/api/dyworker-remote-relay/state", method: "GET" });
+  const withAuthState = JSON.parse(withAuthRes.body);
+  assert.equal(withAuthState.auth?.available, true);
+  assert.equal(withAuthState.auth?.loggedIn, true);
+  assert.equal(withAuthState.auth?.userName, "管灯余");
+
+  // 保存配置路由
+  const updateRes = await host.connection.dispatch({
+    path: "/api/dyworker-remote-relay/config",
+    method: "POST",
+    body: JSON.stringify({ enabled: false, relayUrl: "", hostName: "新主机名" }),
+  });
+  assert.equal(updateRes.status, 200);
+  assert.equal(JSON.parse(updateRes.body).hostName, "新主机名");
+  assert.equal(settings.remoteRelay.hostName, "新主机名");
+
+  // 停用后路由应返回 404 且 ctx.remoteRelay 失效
+  const disabled = await host.plugins.setEnabled("dyworker-remote-relay", false);
+  assert.equal(disabled.ok, true);
+  assert.equal(host.get("remoteRelay"), undefined);
+  const afterDisable = await host.connection.dispatch({ path: "/api/dyworker-remote-relay/state", method: "GET" });
+  assert.equal(afterDisable.status, 404);
+
+  // 重新启用后恢复
+  const reenabled = await host.plugins.setEnabled("dyworker-remote-relay", true);
+  assert.equal(reenabled.ok, true);
+  assert.ok(host.get("remoteRelay"));
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  const afterReenable = await host.connection.dispatch({ path: "/api/dyworker-remote-relay/state", method: "GET" });
+  assert.equal(afterReenable.status, 200);
+  assert.equal(JSON.parse(afterReenable.body).hostName, "新主机名");
+
+  await authFiber.dispose();
 });

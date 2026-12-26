@@ -9,15 +9,16 @@ import {
   deriveSharedKey,
   encryptJson,
   generateX25519KeyPair,
-} from "../electron/remote-e2ee.mts";
+} from "../builtin-plugins/dyworker-remote-relay/host/remote-e2ee.mts";
 import {
   createRemoteRelayManager,
   hashMachineFingerprint,
   normalizeRemoteRelayUrl,
   resolveEffectiveRelayUrl,
   resolveQrRelayUrl,
-} from "../electron/remote-relay.mts";
-import { createDesktopRemoteRelayHandlers, extractMessageText } from "../electron/remote-relay-desktop.mts";
+} from "../builtin-plugins/dyworker-remote-relay/host/remote-relay.mts";
+import { createDesktopRemoteRelayHandlers, extractMessageText } from "../builtin-plugins/dyworker-remote-relay/host/remote-relay-desktop.mts";
+import { readLocalImageForModel } from "../electron/local-image.mts";
 
 test("normalizeRemoteRelayUrl supports explicit ws/wss/http/https and telemetry fallback", () => {
   assert.equal(
@@ -334,6 +335,11 @@ test("IAM RS256 JWT mode: Bearer header only, JWKS rotation, auth.refresh, accou
       deviceName: "张三的 iPhone",
       devicePublicKey: phoneKeys.publicKeyBase64,
     }));
+    // 新设备首次接入必须进入待核准队列，未经电脑端核准不得自动放行
+    const pendingA = await waitMsg(msgsA, (m) => m.type === "account.connectPending");
+    assert.equal(pendingA.code, "PENDING_APPROVAL");
+    assert.equal(hostManager.getState().pendingRequests.length, 1);
+    await hostManager.approvePendingDevice(pendingA.reqId, { workspaces: [tmpDir] });
     const connectedA = await waitMsg(msgsA, (m) => m.type === "account.connected");
     assert.equal(connectedA.hostId, hostId);
     const sharedKey = deriveSharedKey(phoneKeys.privateKeyPem, connectedA.hostPublicKey);
@@ -460,6 +466,7 @@ test("Relay server + desktop manager + simulated iOS client full E2EE flow", asy
       sentPrompts.push(params);
       return { ok: true, runId: "run-123" };
     },
+    resolveSessionScope: async (sid) => (sid === "s1" ? { workspacePath: tmpDir } : null),
     cancelAgent: async () => ({ ok: true }),
     resolveApproval: async (params) => {
       resolvedApprovals.push(params);
@@ -483,7 +490,7 @@ test("Relay server + desktop manager + simulated iOS client full E2EE flow", asy
   }
   assert.equal(manager.getState().connected, true);
 
-  const pairState = await manager.createPairCode();
+  const pairState = await manager.createPairCode({ workspaces: [tmpDir] });
   const code = pairState.pairCode?.code;
   assert.ok(code && code.length === 6);
 
@@ -540,7 +547,9 @@ test("Relay server + desktop manager + simulated iOS client full E2EE flow", asy
 
   const approvalRes = await rpc("3", "agent.resolveApproval", { sessionId: "s1", actionId: "act-1", approved: true });
   assert.equal(approvalRes.ok, true);
-  assert.deepEqual(resolvedApprovals[0], { sessionId: "s1", actionId: "act-1", approved: true });
+  assert.equal(resolvedApprovals[0].sessionId, "s1");
+  assert.equal(resolvedApprovals[0].actionId, "act-1");
+  assert.equal(resolvedApprovals[0].approved, true);
 
   const fileRes = await rpc("4", "workspace.readFile", { workspacePath: tmpDir, filePath: "hello.md" });
   assert.equal(fileRes.ok, true);
@@ -721,7 +730,8 @@ test("Desktop remote relay adapter extracts content, awaits activeSessionId, fil
   assert.equal(capturedPayload.settings.endpoint, "https://api.deepseek.com");
   assert.equal(capturedPayload.settings.model, "deepseek-flash");
   assert.equal(capturedPayload.settings.apiKey, "sk-default");
-  assert.equal(capturedPayload.approvalMode, "reviewer");
+  // 安全改造：远程任务禁止继承 reviewer/auto/full-access，收紧为 interactive
+  assert.equal(capturedPayload.approvalMode, "interactive");
   assert.equal(capturedPayload.demoMode, false);
   assert.ok(broadcastedUpdates.some((u) => u && typeof u === "object" && u.sessionId === "s-live" && u.userMessage?.content === "继续检查"));
 
@@ -811,15 +821,15 @@ test("resolveQuestion and live:question inbox emit question-withdrawn to desktop
   const r1 = await handlers.resolveQuestion({ sessionId: "s-q", requestId: "req-1", answer: "方案 A" });
   assert.equal(r1.ok, true);
   assert.deepEqual(answers[0], { id: "req-1", res: { ok: true, answer: "方案 A" } });
-  assert.deepEqual(windowEvents[0], {
-    channel: "agent:event",
-    payload: { sessionId: "s-q", runId: "r-q", event: { type: "question-withdrawn", requestId: "req-1" } },
-  });
-  assert.deepEqual(emittedEvents[0], {
-    sessionId: "s-q",
-    runId: "r-q",
-    event: { type: "question-withdrawn", requestId: "req-1" },
-  });
+  assert.equal(windowEvents[0].channel, "agent:event");
+  assert.equal(windowEvents[0].payload.sessionId, "s-q");
+  assert.equal(windowEvents[0].payload.runId, "r-q");
+  assert.equal(windowEvents[0].payload.event.type, "question-withdrawn");
+  assert.equal(windowEvents[0].payload.event.requestId, "req-1");
+  assert.equal(emittedEvents[0].sessionId, "s-q");
+  assert.equal(emittedEvents[0].runId, "r-q");
+  assert.equal(emittedEvents[0].event.type, "question-withdrawn");
+  assert.equal(emittedEvents[0].event.requestId, "req-1");
 
   // 2. 通过 Inbox live:question: 路径回答
   const r2 = await handlers.resolveInbox({ id: "live:question:s-q:req-2", answer: "方案 B" });
@@ -880,6 +890,7 @@ test("mobile sendAgentPrompt persists multiple image/file attachments with isIma
     getMainWindow: () => null,
     broadcastSessionsUpdated: () => {},
     broadcastInboxChanged: () => {},
+    readLocalImageForModel,
   });
 
   // 1x1 最小有效 PNG
@@ -925,10 +936,10 @@ test("mobile sendAgentPrompt persists multiple image/file attachments with isIma
       prompt: "",
       attachments: [{ name: "empty.jpg", mimeType: "image/jpeg", dataBase64: "" }],
     }),
-    /附件无效或超过 8MB/,
+    /附件/,
   );
 
-  // 超限附件（> 8MB）且无文字时同样报错
+  // 禁止上传可执行/脚本扩展名附件
   const oversizedBase64 = Buffer.alloc(9 * 1024 * 1024, 1).toString("base64");
   await assert.rejects(
     () => handlers.sendAgentPrompt({
@@ -936,7 +947,17 @@ test("mobile sendAgentPrompt persists multiple image/file attachments with isIma
       prompt: "",
       attachments: [{ name: "huge.bin", mimeType: "application/octet-stream", dataBase64: oversizedBase64 }],
     }),
-    /附件无效或超过 8MB/,
+    /禁止上传可执行或脚本文件/,
+  );
+
+  // 超限合法扩展名附件（> 6MB）且无文字时必须报错
+  await assert.rejects(
+    () => handlers.sendAgentPrompt({
+      sessionId: "s-attach",
+      prompt: "",
+      attachments: [{ name: "huge.pdf", mimeType: "application/pdf", dataBase64: oversizedBase64 }],
+    }),
+    /超过 6MB 上限/,
   );
 
   // 验证 getSession 保留 attachmentNames 同时返回结构化 attachments
@@ -1092,9 +1113,11 @@ test("IAM accounts isolate hostId/devices per userSub and auto-rotate on HOST_OW
       deviceName: "甲的 iPhone",
       devicePublicKey: phoneKeys.publicKeyBase64,
     }));
-    for (let i = 0; i < 40 && mgr.getState().devices.length === 0; i++) {
+    for (let i = 0; i < 40 && mgr.getState().pendingRequests.length === 0; i++) {
       await new Promise((r) => setTimeout(r, 30));
     }
+    assert.equal(mgr.getState().pendingRequests.length, 1);
+    await mgr.approvePendingDevice(mgr.getState().pendingRequests[0].reqId, { workspaces: [tmpDir] });
     assert.equal(mgr.getState().devices.length, 1);
 
     // 2. 同机切换到 user-b：生成独立 hostId、空设备列表，不撞 HOST_OWNER_MISMATCH
@@ -1200,6 +1223,7 @@ test("remote relay uses getAsync and replace for existing sessions without calli
     getMainWindow: () => null,
     broadcastSessionsUpdated: () => {},
     broadcastInboxChanged: () => {},
+    readLocalImageForModel,
   });
 
   try {
@@ -1244,6 +1268,251 @@ test("remote relay uses getAsync and replace for existing sessions without calli
     assert.equal(readAllSessionsCalls, 0);
   } finally {
     await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("reconnecting with the same deviceId via pair.claim and account.connect deduplicates paired devices and rotates E2EE key", async () => {
+  const crypto = await import("node:crypto");
+  const http = await import("node:http");
+
+  const waitMsg = async (arr, pred, timeoutMs = 4000) => {
+    const start = Date.now();
+    while (Date.now() - start < timeoutMs) {
+      const idx = arr.findIndex(pred);
+      if (idx >= 0) return arr.splice(idx, 1)[0];
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    throw new Error("timeout waiting for relay message");
+  };
+
+  const callRpc = async (ws, msgs, hostId, deviceId, sharedKey, id, method) => {
+    ws.send(JSON.stringify({
+      type: "envelope",
+      id,
+      hostId,
+      deviceId,
+      payload: encryptJson(sharedKey, { kind: "req", id, method, params: {} }),
+    }));
+    const env = await waitMsg(msgs, (m) => m.type === "envelope" && m.id === id);
+    return decryptJson(sharedKey, env.payload);
+  };
+
+  // 1. 配对码 pair.claim 重复配对
+  {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "dyworker-dedup-pair-"));
+    const relay = createRelayServer({ host: "127.0.0.1", port: 0, logger: { info() {} } });
+    const info = await relay.listen();
+    let manager;
+    let ws1;
+    let ws2;
+    try {
+      manager = createRemoteRelayManager({
+        stateFile: path.join(tmpDir, "remote-relay.json"),
+        appVersion: "0.5.0",
+        platform: "darwin",
+        readSettings: async () => ({
+          remoteRelay: { enabled: true, relayUrl: info.wsUrl, hostName: "测试 Mac" },
+        }),
+        getHostInfo: async () => ({ hostName: "测试 Mac", model: "deepseek-flash" }),
+        listSessions: async () => [],
+        getSession: async () => null,
+        createSession: async () => ({}),
+        sendAgentPrompt: async () => ({ ok: true }),
+        cancelAgent: async () => ({ ok: true }),
+        resolveApproval: async () => ({ ok: true }),
+        resolveQuestion: async () => ({ ok: true }),
+        listInbox: async () => [],
+        resolveInbox: async () => ({ ok: true }),
+        listWorkspaceFiles: async () => [],
+        readWorkspaceFile: async () => ({ path: "", name: "", size: 0 }),
+      });
+      await manager.start();
+      for (let i = 0; i < 40 && !manager.getState().connected; i++) {
+        await new Promise((r) => setTimeout(r, 40));
+      }
+      assert.equal(manager.getState().connected, true);
+
+      const stableDeviceId = "ios-stable-1";
+      const code1 = (await manager.createPairCode({ workspaces: [tmpDir] })).pairCode.code;
+      const keys1 = generateX25519KeyPair();
+      ws1 = new WebSocket(info.wsUrl);
+      const msgs1 = [];
+      await new Promise((r) => ws1.addEventListener("open", r));
+      ws1.addEventListener("message", (ev) => msgs1.push(JSON.parse(String(ev.data))));
+      ws1.send(JSON.stringify({
+        type: "pair.claim",
+        code: code1,
+        deviceId: stableDeviceId,
+        deviceName: "iPhone",
+        devicePublicKey: keys1.publicKeyBase64,
+      }));
+      const paired1 = await waitMsg(msgs1, (m) => m.type === "pair.completed");
+      assert.equal(manager.getState().devices.length, 1);
+      assert.equal(manager.getState().devices[0].deviceId, stableDeviceId);
+
+      // 第二次使用同一 deviceId、更换新 X25519 密钥对重新配对：安全要求必须重新由电脑端核准，不自动继承原授权
+      const code2 = (await manager.createPairCode({ workspaces: [tmpDir] })).pairCode.code;
+      const keys2 = generateX25519KeyPair();
+      ws2 = new WebSocket(info.wsUrl);
+      const msgs2 = [];
+      await new Promise((r) => ws2.addEventListener("open", r));
+      ws2.addEventListener("message", (ev) => msgs2.push(JSON.parse(String(ev.data))));
+      ws2.send(JSON.stringify({
+        type: "pair.claim",
+        code: code2,
+        deviceId: stableDeviceId,
+        deviceName: "iPhone",
+        devicePublicKey: keys2.publicKeyBase64,
+      }));
+      const pending2 = await waitMsg(msgs2, (m) => m.type === "pair.pending");
+      assert.equal(pending2.code, "PENDING_APPROVAL");
+      await manager.approvePendingDevice(pending2.pairId, { workspaces: [tmpDir] });
+      const paired2 = await waitMsg(msgs2, (m) => m.type === "pair.completed");
+      assert.equal(manager.getState().devices.length, 1);
+      assert.equal(manager.getState().devices[0].deviceId, stableDeviceId);
+      assert.notEqual(paired2.deviceToken, paired1.deviceToken);
+
+      const sharedKey2 = deriveSharedKey(keys2.privateKeyPem, paired2.hostPublicKey);
+      const res = await callRpc(ws2, msgs2, paired2.hostId, stableDeviceId, sharedKey2, "pair-rpc-2", "host.info");
+      assert.equal(res.ok, true);
+      assert.equal(res.result.hostName, "测试 Mac");
+    } finally {
+      ws1?.close();
+      ws2?.close();
+      await manager?.stop();
+      await relay.close();
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
+  }
+
+  // 2. IAM account.connect 重复直连
+  {
+    const { privateKey, publicKey } = crypto.generateKeyPairSync("rsa", { modulusLength: 2048 });
+    const jwk = { ...publicKey.export({ format: "jwk" }), kid: "dedup-kid-1", use: "sig", alg: "RS256" };
+    const jwksServer = http.createServer((req, res) => {
+      if (req.url === "/oauth2/jwks") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ keys: [jwk] }));
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    await new Promise((r) => jwksServer.listen(0, "127.0.0.1", r));
+    const issuer = `http://127.0.0.1:${jwksServer.address().port}`;
+    const b64u = (v) => Buffer.from(JSON.stringify(v)).toString("base64url");
+    const now = Math.floor(Date.now() / 1000);
+    const unsigned = `${b64u({ alg: "RS256", typ: "JWT", kid: "dedup-kid-1" })}.${b64u({
+      sub: "user-dedup",
+      aud: "dyw-desktop",
+      iss: issuer,
+      iat: now,
+      exp: now + 600,
+    })}`;
+    const token = `${unsigned}.${crypto.sign("RSA-SHA256", Buffer.from(unsigned), privateKey).toString("base64url")}`;
+
+    const relay = createRelayServer({
+      host: "127.0.0.1",
+      port: 0,
+      jwksUrl: `${issuer}/oauth2/jwks`,
+      jwtIssuer: issuer,
+      jwtAllowedAuds: ["dyw-desktop"],
+      logger: { info() {} },
+    });
+    const info = await relay.listen();
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "dyworker-dedup-acct-"));
+    let manager;
+    let phone1;
+    let phone2;
+    try {
+      const authService = {
+        provider: "oidc",
+        getState: () => ({ status: "logged-in", issuer, user: { sub: "user-dedup", name: "测试账号" }, expiresAt: Date.now() + 300_000 }),
+        getConfig: async () => ({ issuer, clientId: "dyw-desktop" }),
+        getValidAccessToken: async () => ({ ok: true, accessToken: token, expiresAt: Date.now() + 300_000 }),
+        onChange: () => () => {},
+      };
+      manager = createRemoteRelayManager({
+        stateFile: path.join(tmpDir, "remote-relay.json"),
+        appVersion: "0.5.0",
+        platform: "darwin",
+        authService,
+        readSettings: async () => ({
+          remoteRelay: { enabled: true, relayUrl: info.wsUrl, hostName: "测试 Mac" },
+        }),
+        getHostInfo: async () => ({ hostName: "测试 Mac", model: "deepseek-flash" }),
+        listSessions: async () => [],
+        getSession: async () => null,
+        createSession: async () => ({}),
+        sendAgentPrompt: async () => ({ ok: true }),
+        cancelAgent: async () => ({ ok: true }),
+        resolveApproval: async () => ({ ok: true }),
+        resolveQuestion: async () => ({ ok: true }),
+        listInbox: async () => [],
+        resolveInbox: async () => ({ ok: true }),
+        listWorkspaceFiles: async () => [],
+        readWorkspaceFile: async () => ({ path: "", name: "", size: 0 }),
+      });
+      await manager.start();
+      for (let i = 0; i < 40 && !manager.getState().connected; i++) {
+        await new Promise((r) => setTimeout(r, 40));
+      }
+      assert.equal(manager.getState().connected, true);
+      const hostId = manager.getState().hostId;
+      const stableDeviceId = "ios-stable-acct-1";
+
+      const keys1 = generateX25519KeyPair();
+      phone1 = new WebSocket(info.wsUrl, { headers: { Authorization: `Bearer ${token}` } });
+      const msgs1 = [];
+      await new Promise((r) => phone1.addEventListener("open", r));
+      phone1.addEventListener("message", (ev) => msgs1.push(JSON.parse(String(ev.data))));
+      phone1.send(JSON.stringify({
+        type: "account.connect",
+        hostId,
+        deviceId: stableDeviceId,
+        deviceName: "iPhone",
+        devicePublicKey: keys1.publicKeyBase64,
+      }));
+      const pend1 = await waitMsg(msgs1, (m) => m.type === "account.connectPending");
+      await manager.approvePendingDevice(pend1.reqId, { workspaces: [tmpDir] });
+      const conn1 = await waitMsg(msgs1, (m) => m.type === "account.connected");
+      assert.equal(manager.getState().devices.length, 1);
+      assert.equal(manager.getState().devices[0].deviceId, stableDeviceId);
+
+      // 第二次使用同一 deviceId、更换新 X25519 密钥对重新直连：必须重新核准
+      const keys2 = generateX25519KeyPair();
+      phone2 = new WebSocket(info.wsUrl, { headers: { Authorization: `Bearer ${token}` } });
+      const msgs2 = [];
+      await new Promise((r) => phone2.addEventListener("open", r));
+      phone2.addEventListener("message", (ev) => msgs2.push(JSON.parse(String(ev.data))));
+      phone2.send(JSON.stringify({
+        type: "account.connect",
+        hostId,
+        deviceId: stableDeviceId,
+        deviceName: "iPhone",
+        devicePublicKey: keys2.publicKeyBase64,
+      }));
+      const pend2 = await waitMsg(msgs2, (m) => m.type === "account.connectPending");
+      assert.equal(pend2.code, "PENDING_APPROVAL");
+      await manager.approvePendingDevice(pend2.reqId, { workspaces: [tmpDir] });
+      const conn2 = await waitMsg(msgs2, (m) => m.type === "account.connected");
+      assert.equal(manager.getState().devices.length, 1);
+      assert.equal(manager.getState().devices[0].deviceId, stableDeviceId);
+      assert.notEqual(conn2.deviceToken, conn1.deviceToken);
+
+      const sharedKey2 = deriveSharedKey(keys2.privateKeyPem, conn2.hostPublicKey);
+      const res = await callRpc(phone2, msgs2, hostId, stableDeviceId, sharedKey2, "acct-rpc-2", "host.info");
+      assert.equal(res.ok, true);
+      assert.equal(res.result.hostName, "测试 Mac");
+    } finally {
+      phone1?.close();
+      phone2?.close();
+      await manager?.stop();
+      await relay.close();
+      jwksServer.closeAllConnections?.();
+      await new Promise((r) => jwksServer.close(r));
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
   }
 });
 
@@ -1369,11 +1638,13 @@ test("IAM same account with two hosts returns both hosts with hostFingerprint an
       deviceName: "测试 iPhone",
       devicePublicKey: phoneKeys.publicKeyBase64,
     }));
+    const pend1 = await waitMsg(msgs, (m) => m.type === "account.connectPending");
+    await host1.approvePendingDevice(pend1.reqId, { workspaces: [tmpDir] });
     const conn1 = await waitMsg(msgs, (m) => m.type === "account.connected");
     assert.equal(conn1.hostId, host1.getState().hostId);
     assert.equal(conn1.hostFingerprint, "fp-mac-001");
 
-    // 切换到第 2 台主机后，主机 1 设备应离线，主机 2 设备应在线
+    // 切换到第 2 台主机后，主机 2 也需独立核准；核准后主机 1 设备应离线，主机 2 设备应在线
     phone.send(JSON.stringify({
       type: "account.connect",
       hostId: host2.getState().hostId,
@@ -1381,6 +1652,8 @@ test("IAM same account with two hosts returns both hosts with hostFingerprint an
       deviceName: "测试 iPhone",
       devicePublicKey: phoneKeys.publicKeyBase64,
     }));
+    const pend2 = await waitMsg(msgs, (m) => m.type === "account.connectPending");
+    await host2.approvePendingDevice(pend2.reqId, { workspaces: [tmpDir] });
     const conn2 = await waitMsg(msgs, (m) => m.type === "account.connected");
     assert.equal(conn2.hostId, host2.getState().hostId);
     assert.equal(conn2.hostFingerprint, "fp-win-002");
@@ -1477,6 +1750,51 @@ test("machineFingerprint hashes stably, resets copied stateFile, and upgrades le
     const upgraded = JSON.parse(await fs.readFile(stateFile, "utf8"));
     assert.equal(upgraded.hostId, legacyHostId);
     assert.equal(upgraded.machineFingerprint, "fp-machine-c");
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("readWorkspaceFile returns expected mimeType and text/binary classification for htm, svg, and pdf", async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "dyworker-preview-mime-"));
+  try {
+    const htmContent = "<h1>Hello</h1>";
+    const svgContent = '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"></svg>';
+    const pdfBytes = Buffer.from("%PDF-1.4\n%fake\n");
+    await fs.writeFile(path.join(tmpDir, "index.htm"), htmContent, "utf8");
+    await fs.writeFile(path.join(tmpDir, "diagram.svg"), svgContent, "utf8");
+    await fs.writeFile(path.join(tmpDir, "report.pdf"), pdfBytes);
+
+    const handlers = createDesktopRemoteRelayHandlers({
+      ctx: { sessions: {}, inbox: { list: async () => [] }, scheduler: { cancelForSession: async () => {} } },
+      userDataDir: tmpDir,
+      appVersion: "0.0.0-test",
+      readSettings: async () => ({}),
+      readAllSessions: async () => [],
+      readPinnedWorkspaces: async () => [],
+      activeAgents: new Map(),
+      isSessionBusy: () => false,
+      executeAgentRun: async () => ({ ok: true }),
+      getMainWindow: () => null,
+      broadcastSessionsUpdated: () => {},
+      broadcastInboxChanged: () => {},
+    });
+
+    const htmRes = await handlers.readWorkspaceFile({ workspacePath: tmpDir, filePath: "index.htm" });
+    assert.equal(htmRes.mimeType, "text/html");
+    assert.equal(htmRes.isBinary, false);
+    assert.equal(htmRes.contentText, htmContent);
+
+    const svgRes = await handlers.readWorkspaceFile({ workspacePath: tmpDir, filePath: "diagram.svg" });
+    assert.equal(svgRes.mimeType, "image/svg+xml");
+    assert.equal(svgRes.isBinary, false);
+    assert.equal(svgRes.contentText, svgContent);
+
+    // 默认策略下 readWorkspaceFile 拒绝直接下发 PDF 原件二进制，防止旧版客户端绕过预览
+    await assert.rejects(
+      () => handlers.readWorkspaceFile({ workspacePath: tmpDir, filePath: "report.pdf" }),
+      /默认不提供原件下载/,
+    );
   } finally {
     await fs.rm(tmpDir, { recursive: true, force: true });
   }

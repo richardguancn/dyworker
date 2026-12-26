@@ -44,6 +44,7 @@ export const HOST_SERVICES = [
   "scheduler",
   "agent",
   "plugins",
+  "remoteRelayBridge",
   // 插件工具服务：插件通过它注册自己的工具（统一走 plugin__<plugin>__<tool> 命名与审批）
   "tools",
   "connection", "sessionProjections", "sessionProjectionCache",

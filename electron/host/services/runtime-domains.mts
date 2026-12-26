@@ -12,8 +12,16 @@ import { Service } from "@deepseek-ai/cordis";
 import type { createBackgroundTasksManager } from "../../background-tasks.mts";
 import type { createChannelManager } from "../../channels/manager.mts";
 import type { createRemoteMessagesManager } from "../../remote-messages.mts";
-import type { createRemoteRelayManager } from "../../remote-relay.mts";
 import type { createTelemetryController } from "../../telemetry.mts";
+
+// 远程中继插件对外暴露的最小可选契约（核心实现已迁入 builtin-plugins/dyworker-remote-relay）。
+export interface RemoteRelayServiceLike {
+  getState?: () => any;
+  emitAgentEvent: (sessionId: string, runId: string, event: any) => void;
+  notifySessionsUpdated: (sessionId?: string) => void;
+  notifyInboxUpdated: (pendingCount?: number) => void;
+  stop?: () => Promise<void> | void;
+}
 
 // 运行期域实例的 ctx 类型：实例由各域模块的工厂创建（域模块保持不 import cordis），
 // 这里用 ReturnType 引用其形状（import type 会被完全擦除，不引入运行期耦合）。
@@ -22,7 +30,8 @@ declare module "@deepseek-ai/cordis" {
     channelManager: ReturnType<typeof createChannelManager>;
     telemetryController: ReturnType<typeof createTelemetryController>;
     remoteMessages: ReturnType<typeof createRemoteMessagesManager>;
-    remoteRelay: ReturnType<typeof createRemoteRelayManager>;
+    remoteRelay?: RemoteRelayServiceLike;
+    remoteRelayBridge: any;
     backgroundTasksManager: ReturnType<typeof createBackgroundTasksManager>;
   }
 }
@@ -109,21 +118,13 @@ export function backgroundTasksPlugin(createManager) {
   });
 }
 
-// 远程中继域（ctx.remoteRelay）：主动出站连接服务中继，供 App 远程协同。
-// 按 Cordis 可选依赖注入消费 ctx.auth（若宿主安装了统一身份认证插件则自动复用，否则走纯中继配对模式）。
-export function remoteRelayPlugin(createManager) {
-  return {
-    name: "remote-relay",
-    apply(ctx: any) {
-      const instance = createManager();
-      new ManagedLifecycleService(ctx, "remote-relay", () => instance?.stop?.());
-      ctx.provide("remoteRelay", instance);
-      ctx.inject(["auth"], (authCtx: any) => {
-        instance?.setAuthService?.(authCtx.auth);
-        authCtx.effect(() => () => {
-          instance?.setAuthService?.(null);
-        });
-      });
-    },
-  };
+// 远程中继桥接服务（ctx.remoteRelayBridge）：在 app.whenReady() 后向内置插件注入最小宿主能力。
+// 插件自身通过 inject: ["remoteRelayBridge", ...] 自动延迟激活并管理完整生命周期。
+export function remoteRelayBridgePlugin(createBridge) {
+  return runtimeDomainPlugin({
+    name: "remote-relay-bridge",
+    serviceName: "remoteRelayBridge",
+    create: () => createBridge(),
+    stop: () => {},
+  });
 }
