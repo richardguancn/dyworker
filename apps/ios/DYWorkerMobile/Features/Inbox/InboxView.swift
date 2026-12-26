@@ -159,6 +159,33 @@ private struct PendingInboxRow: View {
                     .disabled(replyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             } else {
+                let subState = store.approvalSubmissionStates[item.id] ?? .idle
+                let isSubmitting: Bool = {
+                    if case .submitting = subState { return true }
+                    return false
+                }()
+                switch subState {
+                case .idle:
+                    EmptyView()
+                case .submitting:
+                    HStack(spacing: 6) {
+                        ProgressView().controlSize(.small)
+                        Text("正在等待电脑端确认…")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                case .confirmed(let msg):
+                    Text(msg).font(.caption).foregroundStyle(.green)
+                case .unconfirmed(let msg):
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("未确认：\(msg)").font(.caption).foregroundStyle(.red)
+                        Button("核对结果") {
+                            Task { await store.fetchInbox() }
+                        }
+                        .font(.caption.weight(.semibold))
+                        .buttonStyle(.bordered)
+                    }
+                }
                 HStack(spacing: 10) {
                     Button(role: .destructive) {
                         Task { await store.resolveInbox(id: item.id, approved: false) }
@@ -168,6 +195,7 @@ private struct PendingInboxRow: View {
                             .fontWeight(.semibold)
                     }
                     .buttonStyle(.bordered)
+                    .disabled(isSubmitting)
 
                     Button {
                         Task { await store.resolveInbox(id: item.id, approved: true) }
@@ -177,6 +205,7 @@ private struct PendingInboxRow: View {
                             .fontWeight(.semibold)
                     }
                     .buttonStyle(.borderedProminent)
+                    .disabled(isSubmitting)
                 }
             }
         }

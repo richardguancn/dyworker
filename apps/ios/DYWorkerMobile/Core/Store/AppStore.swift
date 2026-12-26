@@ -7,6 +7,7 @@ import UIKit
 final class AppStore {
     private static let hostsKey = "dyworker.pairedHosts.v1"
     private static let activeHostKey = "dyworker.activeHostId.v1"
+    private static let deviceIdKey = "dyworker.deviceId.v1"
 
     var pairedHosts: [PairedHost] = []
     var accountHosts: [AccountHostSummary] = []
@@ -19,17 +20,48 @@ final class AppStore {
     var isDemoMode = false
     var showPairingSheet = false
     var bannerMessage: String?
+    var pendingApprovalMessage: String = ""
+    var pendingDeviceFingerprint: String?
+    var reauthRequired = false
+    var reauthReason = ""
+    var approvalSubmissionStates: [String: ApprovalSubmissionState] = [:]
 
     let iamAuth = IAMAuthManager()
+    let securityManager = DeviceSecurityManager()
     private let client = RelayClient()
-    @ObservationIgnored private var attemptedAutoRebindHostIds: Set<String> = []
-    @ObservationIgnored private var isAutoRebinding = false
     @ObservationIgnored private var inFlightOptimisticMessages: [String: [ChatMessageItem]] = [:]
     private let attachmentImageCache: NSCache<NSString, UIImage> = {
         let cache = NSCache<NSString, UIImage>()
         cache.countLimit = 120
         return cache
     }()
+
+    var allowCopyContent: Bool {
+        if isDemoMode { return false }
+        return hostInfo?.security?.allowCopyPreview == true
+    }
+
+    var allowDownloadOriginal: Bool {
+        if isDemoMode { return false }
+        return hostInfo?.security?.allowDownloadOriginal == true
+    }
+
+    var allowShareOrExport: Bool {
+        if isDemoMode { return false }
+        return hostInfo?.security?.allowShareOrExport == true
+    }
+
+    var watermarkText: String? {
+        if isDemoMode {
+            return "演示用户 · 本机 · 仅限预览"
+        }
+        guard hostInfo?.security?.watermarkEnabled == true else { return nil }
+        return hostInfo?.security?.watermarkText ?? "受控预览"
+    }
+
+    var needsScopeUpgrade: Bool {
+        hostInfo?.security?.needsScopeUpgrade == true
+    }
 
     var activeHost: PairedHost? {
         pairedHosts.first { $0.hostId == activeHostId }
@@ -72,7 +104,7 @@ final class AppStore {
         client.onAccountHosts = { [weak self] list in
             guard let self else { return }
             self.accountHosts = list
-            // 静默回填在线主机的设备指纹，并清理同中继同指纹的离线重复记录
+            // 仅回填已绑定同 hostId 的设备指纹，绝不按 hostName 或“仅一台在线电脑”自动重绑或继承授权
             var didMutateHosts = false
             for summary in list {
                 guard let fp = summary.hostFingerprint?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -80,56 +112,29 @@ final class AppStore {
                       let idx = self.pairedHosts.firstIndex(where: { $0.hostId == summary.hostId }),
                       self.pairedHosts[idx].hostFingerprint != fp
                 else { continue }
-                let relayUrl = self.pairedHosts[idx].relayUrl
                 self.pairedHosts[idx].hostFingerprint = fp
                 didMutateHosts = true
-                let onlineIds = Set(list.map(\.hostId))
-                let beforeCount = self.pairedHosts.count
-                self.pairedHosts.removeAll {
-                    $0.hostId != summary.hostId
-                        && $0.relayUrl == relayUrl
-                        && $0.hostFingerprint == fp
-                        && !onlineIds.contains($0.hostId)
-                }
-                if self.pairedHosts.count != beforeCount {
-                    didMutateHosts = true
-                }
             }
             if didMutateHosts {
                 self.saveHosts()
             }
-            // 旧配对 hostId 已离线且同账号下发现新在线主机时，自动无缝重绑
-            guard !self.isDemoMode,
-                  self.iamAuth.loggedIn,
-                  !self.isAutoRebinding,
-                  self.status == .waitingForHost,
-                  let current = self.activeHost,
-                  !list.contains(where: { $0.hostId == current.hostId })
-            else { return }
-            let candidate = (current.hostFingerprint.flatMap { fp in
-                list.first { $0.hostFingerprint == fp }
-            }) ?? list.first { $0.hostName == current.hostName }
-              ?? (list.count == 1 ? list.first : nil)
-            guard let candidate, !self.attemptedAutoRebindHostIds.contains(candidate.hostId) else { return }
-            self.attemptedAutoRebindHostIds.insert(candidate.hostId)
-            self.isAutoRebinding = true
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                defer { self.isAutoRebinding = false }
-                do {
-                    try await self.connectAccountHost(candidate)
-                    // 清理同名或同指纹的旧失效记录
-                    self.pairedHosts.removeAll { $0.hostId == current.hostId && $0.hostId != candidate.hostId }
-                    self.saveHosts()
-                } catch {
-                    // 失败时留给用户在配对页手动点击连接或查看错误
-                }
-            }
+        }
+        client.onPendingApproval = { [weak self] message, fingerprint in
+            guard let self else { return }
+            self.pendingApprovalMessage = message
+            self.pendingDeviceFingerprint = fingerprint
+        }
+        client.onRevoked = { [weak self] reason in
+            guard let self else { return }
+            self.wipeLocalCachedData(removeActiveHost: true)
+            self.bannerMessage = reason.isEmpty ? "设备授权已被电脑端撤销，本机缓存已清除" : reason
         }
         client.onStatusChange = { [weak self] newStatus in
             guard let self, !self.isDemoMode else { return }
             self.status = newStatus
             if newStatus.isOnline {
+                self.pendingApprovalMessage = ""
+                self.pendingDeviceFingerprint = nil
                 Task { await self.refreshAll() }
             }
         }
@@ -137,7 +142,10 @@ final class AppStore {
             guard let self, !self.isDemoMode else { return }
             self.handleRemoteEvent(eventName, data: data)
         }
+        // 启动时清理旧版或异常退出留下的本应用预览临时副本（绝不触碰用户原件）
+        cleanupPreviewArtifacts()
         loadHosts()
+        _ = persistentDeviceId()
         if let active = activeHost {
             client.connect(to: active)
         } else if iamAuth.loggedIn, !iamAuth.effectiveRelayUrl.isEmpty {
@@ -178,7 +186,8 @@ final class AppStore {
         var paired = try await client.connectAccountHost(
             relayUrl: targetRelay,
             hostId: summary.hostId,
-            deviceName: deviceName
+            deviceName: deviceName,
+            deviceId: persistentDeviceId()
         )
         if paired.hostFingerprint == nil,
            let fp = summary.hostFingerprint?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -187,6 +196,7 @@ final class AppStore {
         }
         isDemoMode = false
         upsertPairedHost(paired)
+        bannerMessage = nil
         status = .connected
         haptic(.success)
         await refreshAll()
@@ -195,17 +205,80 @@ final class AppStore {
     func logoutIam() async {
         await iamAuth.logout()
         accountHosts = []
-        attemptedAutoRebindHostIds.removeAll()
-        if !pairedHosts.isEmpty {
-            pairedHosts = []
-            activeHostId = nil
-            saveHosts()
-        }
+        wipeLocalCachedData(removeActiveHost: true)
+        pairedHosts = []
+        activeHostId = nil
+        saveHosts()
         client.disconnect()
         enterDemoMode()
     }
 
+    func cleanupPreviewArtifacts() {
+        let fm = FileManager.default
+        let previewDir = fm.temporaryDirectory.appendingPathComponent("dyworker-preview", isDirectory: true)
+        if fm.fileExists(atPath: previewDir.path) {
+            try? fm.removeItem(at: previewDir)
+        }
+    }
+
+    func wipeLocalCachedData(removeActiveHost: Bool) {
+        cleanupPreviewArtifacts()
+        attachmentImageCache.removeAllObjects()
+        hostInfo = nil
+        sessions = []
+        sessionDetails = [:]
+        inboxItems = []
+        approvalSubmissionStates = [:]
+        reauthRequired = false
+        reauthReason = ""
+        pendingApprovalMessage = ""
+        pendingDeviceFingerprint = nil
+        securityManager.invalidateAuthentication()
+        if removeActiveHost, let aid = activeHostId {
+            pairedHosts.removeAll { $0.hostId == aid }
+            activeHostId = pairedHosts.first?.hostId
+            saveHosts()
+        }
+    }
+
+    func confirmReauth() async -> Bool {
+        let ok = await securityManager.verifyOwner(reason: "验证本人身份以恢复远程访问", force: true)
+        guard ok else { return false }
+        if isDemoMode {
+            reauthRequired = false
+            reauthReason = ""
+            return true
+        }
+        do {
+            let res = try await client.call("security.confirmReauth", params: ["verified": true])
+            if (res["ok"] as? Bool) == true {
+                reauthRequired = false
+                reauthReason = ""
+                await refreshAll()
+                return true
+            }
+        } catch {
+            bannerMessage = error.localizedDescription
+        }
+        return false
+    }
+
     // MARK: - 持久化与主机管理
+
+    private func persistentDeviceId() -> String {
+        if let data = KeychainStore.load(account: Self.deviceIdKey),
+           let existing = String(data: data, encoding: .utf8)?
+               .trimmingCharacters(in: .whitespacesAndNewlines),
+           !existing.isEmpty {
+            return existing
+        }
+        let seed = pairedHosts.first?.deviceId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolved = (seed?.isEmpty == false ? seed! : UUID().uuidString.lowercased())
+        if let data = resolved.data(using: .utf8) {
+            KeychainStore.save(data, account: Self.deviceIdKey)
+        }
+        return resolved
+    }
 
     private func loadHosts() {
         if let data = KeychainStore.load(account: Self.hostsKey),
@@ -230,27 +303,8 @@ final class AppStore {
     }
 
     private func upsertPairedHost(_ paired: PairedHost) {
-        let normalizedFp = paired.hostFingerprint?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let validFp = (normalizedFp?.isEmpty == false) ? normalizedFp : nil
-        let onlineHostIds = Set(accountHosts.map(\.hostId))
-        let canPruneStaleByName = iamAuth.loggedIn && !accountHosts.isEmpty
-
-        pairedHosts.removeAll { existing in
-            if existing.hostId == paired.hostId {
-                return true
-            }
-            if let fp = validFp, existing.relayUrl == paired.relayUrl, existing.hostFingerprint == fp {
-                return true
-            }
-            if canPruneStaleByName,
-               existing.relayUrl == paired.relayUrl,
-               existing.hostName == paired.hostName,
-               (existing.hostFingerprint == nil || validFp == nil),
-               !onlineHostIds.contains(existing.hostId) {
-                return true
-            }
-            return false
-        }
+        // 仅按精确 hostId 去重，绝不按 hostName 删除或合并不同主机记录
+        pairedHosts.removeAll { $0.hostId == paired.hostId }
         pairedHosts.insert(paired, at: 0)
         activeHostId = paired.hostId
         saveHosts()
@@ -258,7 +312,12 @@ final class AppStore {
 
     func pair(relayUrl: String, code: String) async throws {
         let deviceName = UIDevice.current.name
-        let paired = try await client.pair(relayUrl: relayUrl, code: code, deviceName: deviceName)
+        let paired = try await client.pair(
+            relayUrl: relayUrl,
+            code: code,
+            deviceName: deviceName,
+            deviceId: persistentDeviceId()
+        )
         isDemoMode = false
         upsertPairedHost(paired)
         status = .connected
@@ -270,10 +329,8 @@ final class AppStore {
         isDemoMode = false
         activeHostId = host.hostId
         saveHosts()
-        hostInfo = nil
-        sessions = []
-        sessionDetails = [:]
-        inboxItems = []
+        bannerMessage = nil
+        wipeLocalCachedData(removeActiveHost: false)
         client.connect(to: host)
     }
 
@@ -281,6 +338,7 @@ final class AppStore {
         pairedHosts.removeAll { $0.hostId == host.hostId }
         if activeHostId == host.hostId {
             activeHostId = pairedHosts.first?.hostId
+            wipeLocalCachedData(removeActiveHost: false)
             client.disconnect()
             if let next = activeHost {
                 client.connect(to: next)
@@ -300,6 +358,11 @@ final class AppStore {
         }
     }
 
+    func handleAppBecameActive() {
+        guard !isDemoMode, activeHost != nil else { return }
+        client.ensureConnectedIfNeeded()
+    }
+
     // MARK: - 数据拉取
 
     func refreshAll() async {
@@ -314,6 +377,7 @@ final class AppStore {
 
     func fetchHostInfo() async {
         guard !isDemoMode else { return }
+        let requestHostId = activeHostId
         do {
             let result = try await client.call("host.info")
             if let info: HostInfo = decodeDict(result) {
@@ -322,12 +386,14 @@ final class AppStore {
                 bannerMessage = "主机信息格式异常，请更新桌面版 DYWorker 后重试"
             }
         } catch {
+            guard activeHostId == requestHostId else { return }
             bannerMessage = error.localizedDescription
         }
     }
 
     func fetchSessions() async {
         guard !isDemoMode else { return }
+        let requestHostId = activeHostId
         do {
             let result = try await client.call("sessions.list")
             if let raw = result["sessions"],
@@ -343,12 +409,14 @@ final class AppStore {
                 }
             }
         } catch {
+            guard activeHostId == requestHostId else { return }
             bannerMessage = error.localizedDescription
         }
     }
 
     func fetchSessionDetail(_ sessionId: String) async -> SessionDetail? {
         if isDemoMode { return sessionDetails[sessionId] }
+        let requestHostId = activeHostId
         do {
             let result = try await client.call("sessions.get", params: ["sessionId": sessionId])
             if let raw = result["session"],
@@ -396,6 +464,7 @@ final class AppStore {
                 return serverDetail
             }
         } catch {
+            guard activeHostId == requestHostId else { return sessionDetails[sessionId] }
             bannerMessage = error.localizedDescription
         }
         return sessionDetails[sessionId]
@@ -535,7 +604,11 @@ final class AppStore {
         }
 
         do {
-            var params: [String: Any] = ["sessionId": sessionId, "prompt": prompt]
+            var params: [String: Any] = [
+                "sessionId": sessionId,
+                "prompt": prompt,
+                "clientRequestId": msgId,
+            ]
             if !attachments.isEmpty {
                 let rawAttachments = attachments.map { ($0.name, $0.mimeType, $0.data) }
                 let encoded = await Task.detached(priority: .userInitiated) {
@@ -606,16 +679,78 @@ final class AppStore {
 
     func resolveApproval(sessionId: String, actionId: String, approved: Bool) async {
         haptic(approved ? .success : .warning)
-        if var detail = sessionDetails[sessionId] {
-            detail.pendingApprovals.removeAll { $0.id == actionId }
-            sessionDetails[sessionId] = detail
+        if approved, hostInfo?.security?.requireReauthForSensitive != false {
+            let verified = await securityManager.verifyOwner(reason: "确认允许执行此操作", force: false)
+            guard verified else {
+                approvalSubmissionStates[actionId] = .unconfirmed("未通过本人身份验证，操作尚未提交")
+                return
+            }
         }
-        if isDemoMode { return }
-        _ = try? await client.call("agent.resolveApproval", params: [
+        // 绝不在收到电脑端确认前提前删除审批卡
+        approvalSubmissionStates[actionId] = .submitting
+        if isDemoMode {
+            if var detail = sessionDetails[sessionId] {
+                detail.pendingApprovals.removeAll { $0.id == actionId }
+                sessionDetails[sessionId] = detail
+            }
+            approvalSubmissionStates[actionId] = .confirmed("已完成（演示）")
+            return
+        }
+        let expectedHash = sessionDetails[sessionId]?.pendingApprovals.first(where: { $0.id == actionId })?.binding?.contentHash
+        var params: [String: Any] = [
             "sessionId": sessionId,
             "actionId": actionId,
             "approved": approved,
-        ])
+        ]
+        if let expectedHash, !expectedHash.isEmpty {
+            params["expectedContentHash"] = expectedHash
+        }
+        do {
+            let res = try await client.call("agent.resolveApproval", params: params, timeoutSeconds: 15)
+            let ok = (res["ok"] as? Bool) == true
+            let confirmed = (res["confirmed"] as? Bool) == true
+            if ok && confirmed {
+                if var detail = sessionDetails[sessionId] {
+                    detail.pendingApprovals.removeAll { $0.id == actionId }
+                    sessionDetails[sessionId] = detail
+                }
+                approvalSubmissionStates[actionId] = .confirmed(approved ? "电脑端已确认允许" : "电脑端已确认拒绝")
+                await fetchInbox()
+            } else {
+                let errMsg = (res["error"] as? String) ?? "未收到电脑端确认，请核对结果"
+                approvalSubmissionStates[actionId] = .unconfirmed(errMsg)
+            }
+        } catch {
+            approvalSubmissionStates[actionId] = .unconfirmed("提交结果未确认：\(error.localizedDescription)")
+        }
+    }
+
+    func verifyApprovalResult(sessionId: String, actionId: String) async {
+        _ = await fetchSessionDetail(sessionId)
+        await fetchInbox()
+        let stillPending = sessionDetails[sessionId]?.pendingApprovals.contains(where: { $0.id == actionId }) == true
+            || inboxItems.contains(where: { $0.id == actionId && $0.status == "pending" })
+        if stillPending {
+            approvalSubmissionStates[actionId] = .unconfirmed("核对结果：电脑端仍处于待处理状态")
+        } else {
+            approvalSubmissionStates[actionId] = .confirmed("核对结果：电脑端已处理")
+        }
+    }
+
+    func forkSafeSession(sessionId: String) async -> SessionDetail? {
+        if isDemoMode { return sessionDetails[sessionId] }
+        do {
+            let result = try await client.call("sessions.forkSafe", params: ["sessionId": sessionId])
+            if let raw = result["session"],
+               let detail: SessionDetail = decodeObject(raw) {
+                sessionDetails[detail.id] = detail
+                await fetchSessions()
+                return detail
+            }
+        } catch {
+            bannerMessage = error.localizedDescription
+        }
+        return nil
     }
 
     func resolveQuestion(sessionId: String, requestId: String, answer: String) async {
@@ -634,6 +769,7 @@ final class AppStore {
 
     func fetchInbox() async {
         guard !isDemoMode else { return }
+        let requestHostId = activeHostId
         do {
             let result = try await client.call("inbox.list")
             if let raw = result["items"],
@@ -641,22 +777,182 @@ final class AppStore {
                 inboxItems = list
             }
         } catch {
+            guard activeHostId == requestHostId else { return }
             bannerMessage = error.localizedDescription
         }
     }
 
     func resolveInbox(id: String, approved: Bool? = nil, answer: String? = nil) async {
         haptic((approved ?? true) ? .success : .warning)
-        if let idx = inboxItems.firstIndex(where: { $0.id == id }) {
-            inboxItems[idx].status = "resolved"
-            inboxItems[idx].resolution = answer ?? ((approved ?? true) ? "已在手机上允许" : "已在手机上拒绝")
+        if approved == true, hostInfo?.security?.requireReauthForSensitive != false {
+            let verified = await securityManager.verifyOwner(reason: "确认允许执行此待处理事项", force: false)
+            guard verified else {
+                approvalSubmissionStates[id] = .unconfirmed("未通过本人身份验证，尚未提交")
+                return
+            }
         }
-        if isDemoMode { return }
+        approvalSubmissionStates[id] = .submitting
+        if isDemoMode {
+            if let idx = inboxItems.firstIndex(where: { $0.id == id }) {
+                inboxItems[idx].status = "resolved"
+                inboxItems[idx].resolution = answer ?? ((approved ?? true) ? "已在手机上允许" : "已在手机上拒绝")
+            }
+            approvalSubmissionStates[id] = .confirmed("已完成（演示）")
+            return
+        }
         var params: [String: Any] = ["id": id]
         if let approved { params["approved"] = approved }
         if let answer { params["answer"] = answer }
-        _ = try? await client.call("inbox.resolve", params: params)
-        await fetchInbox()
+        do {
+            let res = try await client.call("inbox.resolve", params: params, timeoutSeconds: 15)
+            let ok = (res["ok"] as? Bool) == true
+            let confirmed = (res["confirmed"] as? Bool) ?? ok
+            if ok && confirmed {
+                approvalSubmissionStates[id] = .confirmed("电脑端已确认处理")
+                await fetchInbox()
+            } else {
+                let errMsg = (res["error"] as? String) ?? "未收到电脑端确认，请核对结果"
+                approvalSubmissionStates[id] = .unconfirmed(errMsg)
+            }
+        } catch {
+            approvalSubmissionStates[id] = .unconfirmed("提交结果未确认：\(error.localizedDescription)")
+        }
+    }
+
+    func searchWorkspaceFiles(workspacePath: String, query: String) async throws -> [WorkspaceFileEntry] {
+        if isDemoMode {
+            let all = demoFiles(relativePath: "")
+            let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            return q.isEmpty ? all : all.filter { $0.name.lowercased().contains(q) }
+        }
+        let result = try await client.call("workspace.searchFiles", params: [
+            "workspacePath": workspacePath,
+            "query": query,
+        ])
+        guard let raw = result["entries"],
+              let list: [WorkspaceFileEntry] = decodeObject(raw)
+        else { return [] }
+        return list
+    }
+
+    func previewWorkspaceFile(
+        workspacePath: String,
+        filePath: String,
+        page: Int = 1,
+        sheetIndex: Int = 0,
+        rowOffset: Int = 0,
+        rowLimit: Int = 50,
+        search: String? = nil
+    ) async throws -> SafeFilePreviewPayload {
+        if isDemoMode {
+            return demoSafePreview(filePath: filePath, page: page)
+        }
+        var params: [String: Any] = [
+            "workspacePath": workspacePath,
+            "filePath": filePath,
+            "page": page,
+            "sheetIndex": sheetIndex,
+            "rowOffset": rowOffset,
+            "rowLimit": rowLimit,
+        ]
+        if let search, !search.isEmpty { params["search"] = search }
+        let result = try await client.call("workspace.previewFile", params: params, timeoutSeconds: 45)
+        guard let payload: SafeFilePreviewPayload = decodeDict(result) else {
+            throw RelayClientError.serverError("安全预览响应解析失败")
+        }
+        return payload
+    }
+
+    func previewSessionAttachment(
+        sessionId: String,
+        messageId: String,
+        attachment: MessageAttachmentItem,
+        page: Int = 1,
+        sheetIndex: Int = 0,
+        rowOffset: Int = 0,
+        rowLimit: Int = 50,
+        search: String? = nil
+    ) async throws -> SafeFilePreviewPayload {
+        if isDemoMode {
+            return demoSafePreview(filePath: attachment.name, page: page)
+        }
+        var params: [String: Any] = [
+            "sessionId": sessionId,
+            "messageId": messageId,
+            "attachmentIndex": attachment.index,
+            "page": page,
+            "sheetIndex": sheetIndex,
+            "rowOffset": rowOffset,
+            "rowLimit": rowLimit,
+        ]
+        if let search, !search.isEmpty { params["search"] = search }
+        let result = try await client.call("sessions.previewAttachment", params: params, timeoutSeconds: 45)
+        guard let payload: SafeFilePreviewPayload = decodeDict(result) else {
+            throw RelayClientError.serverError("附件安全预览解析失败")
+        }
+        return payload
+    }
+
+    private func demoSafePreview(filePath: String, page: Int) -> SafeFilePreviewPayload {
+        let lower = filePath.lowercased()
+        let name = URL(fileURLWithPath: filePath).lastPathComponent
+        let wm = SafePreviewWatermark(enabled: true, text: "演示用户 · 本机 · 仅限预览")
+        if lower.hasSuffix(".pdf") {
+            let pages = [
+                "第 1 页（演示安全预览）\n本次共抽查 12 家重点企业，发现隐患 18 项。\n电脑端按页提取文本，不向手机传输 PDF 原件。",
+                "第 2 页（演示安全预览）\n1. 消防通道杂物清理：周五前复核。\n2. 危化品防静电接地：补充检测记录。",
+            ]
+            let idx = max(1, min(pages.count, page))
+            return SafeFilePreviewPayload(
+                path: filePath, name: name, size: 184_320, mimeType: "application/pdf",
+                previewMode: "pdf-page", classification: "internal", summaryOnly: false,
+                page: idx, totalPages: pages.count, content: pages[idx - 1], language: nil,
+                sheets: nil, activeSheetIndex: nil, headers: nil, rows: nil, rowOffset: nil, rowLimit: nil, totalRows: nil,
+                redactedColumns: nil, searchMatches: nil, dataBase64: nil, isSVG: nil, reason: nil,
+                allowDownload: false, allowShare: false, allowCopy: false, previewOnly: true,
+                fileVersionHash: "demo-hash", watermark: wm
+            )
+        }
+        if lower.hasSuffix(".csv") {
+            return SafeFilePreviewPayload(
+                path: filePath, name: name, size: 1420, mimeType: "text/csv",
+                previewMode: "spreadsheet-table", classification: "internal", summaryOnly: false,
+                page: 1, totalPages: 1, content: nil, language: nil,
+                sheets: [SafeSheetSummary(index: 0, name: name, rowCount: 3, columnCount: 4)],
+                activeSheetIndex: 0,
+                headers: ["编号", "企业名称", "隐患类别", "当前状态"],
+                rows: [
+                    ["YH-001", "华新化工有限公司", "危化品存储", "整改中"],
+                    ["YH-002", "东海物流园区", "消防通道", "待复核"],
+                    ["YH-003", "星辰精密制造", "电气线路", "已完成"],
+                ],
+                rowOffset: 0, rowLimit: 50, totalRows: 3, redactedColumns: ["身份证号"],
+                searchMatches: nil, dataBase64: nil, isSVG: nil, reason: nil,
+                allowDownload: false, allowShare: false, allowCopy: false, previewOnly: true,
+                fileVersionHash: "demo-hash", watermark: wm
+            )
+        }
+        let legacy = demoFileContent(filePath: filePath)
+        if lower.hasSuffix(".html") || lower.hasSuffix(".htm") || lower.hasSuffix(".svg") {
+            return SafeFilePreviewPayload(
+                path: filePath, name: name, size: legacy.size, mimeType: legacy.mimeType,
+                previewMode: "static-html", classification: "internal", summaryOnly: false,
+                page: 1, totalPages: 1, content: legacy.contentText, language: nil,
+                sheets: nil, activeSheetIndex: nil, headers: nil, rows: nil, rowOffset: nil, rowLimit: nil, totalRows: nil,
+                redactedColumns: nil, searchMatches: nil, dataBase64: nil, isSVG: lower.hasSuffix(".svg"), reason: nil,
+                allowDownload: false, allowShare: false, allowCopy: false, previewOnly: true,
+                fileVersionHash: "demo-hash", watermark: wm
+            )
+        }
+        return SafeFilePreviewPayload(
+            path: filePath, name: name, size: legacy.size, mimeType: legacy.mimeType,
+            previewMode: "text-segments", classification: "internal", summaryOnly: false,
+            page: 1, totalPages: 1, content: legacy.contentText, language: (name as NSString).pathExtension.lowercased(),
+            sheets: nil, activeSheetIndex: nil, headers: nil, rows: nil, rowOffset: nil, rowLimit: nil, totalRows: nil,
+            redactedColumns: nil, searchMatches: nil, dataBase64: nil, isSVG: nil, reason: nil,
+            allowDownload: false, allowShare: false, allowCopy: false, previewOnly: true,
+            fileVersionHash: "demo-hash", watermark: wm
+        )
     }
 
     func listWorkspaceFiles(workspacePath: String, relativePath: String = "") async throws -> [WorkspaceFileEntry] {
@@ -685,6 +981,62 @@ final class AppStore {
             throw RelayClientError.serverError("文件响应解析失败")
         }
         return payload
+    }
+
+    func readSessionAttachmentFile(
+        sessionId: String,
+        messageId: String,
+        attachment: MessageAttachmentItem
+    ) async throws -> RemoteFilePayload {
+        if isDemoMode {
+            return demoFileContent(filePath: attachment.name)
+        }
+        let result = try await client.call(
+            "sessions.readAttachment",
+            params: [
+                "sessionId": sessionId,
+                "messageId": messageId,
+                "attachmentIndex": attachment.index,
+                "thumbnail": false,
+            ],
+            timeoutSeconds: 45
+        )
+        guard let dataBase64 = result["dataBase64"] as? String, !dataBase64.isEmpty else {
+            throw RelayClientError.serverError("附件内容为空或无法读取")
+        }
+        let name = (result["name"] as? String) ?? attachment.name
+        let mimeType = (result["mimeType"] as? String) ?? attachment.mimeType
+        let size = (result["size"] as? NSNumber)?.int64Value ?? attachment.size
+        let category = FilePreviewCategory.detect(fileName: name, mimeType: mimeType, isBinary: false)
+        let isTextBased: Bool
+        switch category {
+        case .markdown, .html, .svg, .spreadsheetText, .json, .code, .plainText:
+            isTextBased = true
+        default:
+            isTextBased = false
+        }
+        if isTextBased,
+           let decoded = Data(base64Encoded: dataBase64),
+           let text = String(data: decoded, encoding: .utf8) {
+            return RemoteFilePayload(
+                path: name,
+                name: name,
+                mimeType: mimeType,
+                isBinary: false,
+                contentText: text,
+                dataBase64: dataBase64,
+                size: size > 0 ? size : Int64(decoded.count)
+            )
+        }
+        return RemoteFilePayload(
+            path: name,
+            name: name,
+            mimeType: mimeType,
+            isBinary: true,
+            contentText: nil,
+            dataBase64: dataBase64,
+            size: size
+        )
     }
 
     // MARK: - 消息图片缓存与按需拉取
@@ -773,6 +1125,20 @@ final class AppStore {
                   let type = event["type"] as? String
             else { return }
             applyAgentEvent(sessionId: sessionId, runId: runId, type: type, event: event)
+        case "security.reauthRequired":
+            reauthRequired = true
+            reauthReason = (data["message"] as? String) ?? "检测到异常访问，请先验证本人身份"
+            securityManager.invalidateAuthentication()
+        case "security.wipeCache":
+            let reason = (data["reason"] as? String) ?? "设备授权已撤销，本机预览缓存已清除"
+            wipeLocalCachedData(removeActiveHost: true)
+            bannerMessage = reason
+        case "security.grantUpdated":
+            Task { await refreshAll() }
+        case "security.disconnected":
+            let reason = (data["reason"] as? String) ?? "电脑端已中断此设备连接"
+            bannerMessage = reason
+            status = .disconnected
         default:
             break
         }
@@ -956,26 +1322,89 @@ final class AppStore {
             platform: "darwin",
             appVersion: "0.5.0",
             model: "deepseek-flash",
-            approvalMode: "reviewer",
+            approvalMode: "interactive",
             workspaces: [
                 WorkspaceInfo(path: "/Users/demo/工作区-季度报告", name: "季度报告", pinned: true, sessionCount: 1),
                 WorkspaceInfo(path: "/Users/demo/工作区-safety平台", name: "safety 平台文档", pinned: true, sessionCount: 1),
             ],
             activeSessionId: "demo-s1",
-            runningSessionIds: ["demo-s1"]
+            runningSessionIds: ["demo-s1"],
+            security: HostSecurityInfo(
+                managementMode: "personal",
+                orgName: nil,
+                policyVersion: nil,
+                allowDownloadOriginal: false,
+                allowShareOrExport: false,
+                allowCopyPreview: false,
+                watermarkEnabled: true,
+                watermarkText: "演示用户 · 本机 · 仅限预览",
+                requireReauthForSensitive: false,
+                deviceTrust: "personal-phone",
+                needsScopeUpgrade: false,
+                approvalAuthorityTrusted: false,
+                message: nil
+            )
         )
         let now = ISO8601DateFormatter().string(from: Date())
-        let msg1 = ChatMessageItem(role: "user", text: "整理本周安全巡检的隐患台账，并导出汇总表。", createdAt: now)
+        let msg1 = ChatMessageItem(
+            role: "user",
+            text: "整理本周安全巡检的隐患台账，并生成汇总报告和静态看板。",
+            createdAt: now,
+            attachmentNames: ["安全巡检报告.pdf"],
+            attachments: [
+                MessageAttachmentItem(
+                    id: "demo-att-pdf",
+                    index: 0,
+                    name: "安全巡检报告.pdf",
+                    mimeType: "application/pdf",
+                    size: 184_320,
+                    isImage: false
+                ),
+            ]
+        )
         let msg2 = ChatMessageItem(
             role: "assistant",
-            text: "已完成 12 份巡检记录的读取和去重，共归档 **18 项隐患**（其中重大隐患 2 项、一般隐患 16 项）。\n\n已生成：\n- `本周隐患汇总表.xlsx`\n- `整改建议摘要.md`\n\n下一步需要向企业联络群发送提醒，请确认下方审批。",
+            text: """
+            已完成 12 份巡检记录的读取和去重，共归档 **18 项隐患**（其中重大隐患 2 项、一般隐患 16 项）。
+
+            ## 隐患分类统计
+
+            | 类别 | 数量 | 重大 | 建议完成时限 |
+            | :--- | :---: | :---: | ---: |
+            | 消防通道与器材 | 7 | 1 | 周五 17:00 |
+            | 危化品存储规范 | 5 | 1 | 周四 18:00 |
+            | 电气线路老化 | 6 | 0 | 下周二 |
+
+            ## 本次产出与待办
+
+            - [x] 导出 `隐患台账明细.csv`
+            - [x] 生成 `整改建议摘要.md` 与 `季度数据看板.html`
+            - [ ] 复核重大隐患闭环照片
+
+            ```swift
+            struct InspectionSummary {
+                let totalRecords = 12
+                let criticalIssues = 2
+                let generalIssues = 16
+            }
+            ```
+
+            ---
+
+            > 点击下方变更文件胶囊或用户消息中的 PDF 附件，可直接体验全格式原生预览。
+            """,
             createdAt: now,
             runId: "demo-r1",
-            reasoning: "先按企业名称与日期去重，再依据风险等级分类统计，最后生成 Excel 和 Markdown 摘要。",
+            reasoning: "先按企业名称与日期去重，再依据风险等级分类统计，最后生成 CSV、Markdown 摘要和静态 HTML 看板。",
             activities: [
                 ActivityItem(id: "a1", kind: "list_files", title: "扫描巡检目录（12 份记录）", detail: "找到 12 个 docx/xlsx 文件", status: "success"),
-                ActivityItem(id: "a2", kind: "export_excel_workbook", title: "导出 本周隐患汇总表.xlsx", detail: "共 3 个工作表", status: "success"),
-                ActivityItem(id: "a3", kind: "write_file", title: "写入 整改建议摘要.md", detail: "1,420 字", status: "success"),
+                ActivityItem(id: "a2", kind: "write_file", title: "写入 整改建议摘要.md", detail: "1,420 字", status: "success"),
+                ActivityItem(id: "a3", kind: "write_file", title: "生成 季度数据看板.html", detail: "纯静态无脚本 HTML", status: "success"),
+            ],
+            changes: [
+                FileChangeSummary(path: "整改建议摘要.md", added: 38, removed: 4),
+                FileChangeSummary(path: "季度数据看板.html", added: 96, removed: 0),
+                FileChangeSummary(path: "隐患台账明细.csv", added: 19, removed: 0),
             ]
         )
         let detail1 = SessionDetail(
@@ -1084,12 +1513,135 @@ final class AppStore {
         return [
             WorkspaceFileEntry(name: "归档", path: "归档", isDirectory: true, size: 0, updatedAt: now),
             WorkspaceFileEntry(name: "整改建议摘要.md", path: "整改建议摘要.md", isDirectory: false, size: 2840, updatedAt: now),
+            WorkspaceFileEntry(name: "季度数据看板.html", path: "季度数据看板.html", isDirectory: false, size: 3260, updatedAt: now),
+            WorkspaceFileEntry(name: "安全巡检报告.pdf", path: "安全巡检报告.pdf", isDirectory: false, size: 184_320, updatedAt: now),
+            WorkspaceFileEntry(name: "隐患台账明细.csv", path: "隐患台账明细.csv", isDirectory: false, size: 1420, updatedAt: now),
+            WorkspaceFileEntry(name: "deploy-config.json", path: "deploy-config.json", isDirectory: false, size: 512, updatedAt: now),
+            WorkspaceFileEntry(name: "architecture.svg", path: "architecture.svg", isDirectory: false, size: 1240, updatedAt: now),
             WorkspaceFileEntry(name: "safety-nginx-relay.conf", path: "safety-nginx-relay.conf", isDirectory: false, size: 860, updatedAt: now),
         ]
     }
 
+    private func makeDemoPDFData() -> Data {
+        let pageRect = CGRect(x: 0, y: 0, width: 595, height: 842)
+        let renderer = UIGraphicsPDFRenderer(bounds: pageRect)
+        return renderer.pdfData { ctx in
+            let titleAttrs: [NSAttributedString.Key: Any] = [
+                .font: UIFont.boldSystemFont(ofSize: 22),
+                .foregroundColor: UIColor.label,
+            ]
+            let subAttrs: [NSAttributedString.Key: Any] = [
+                .font: UIFont.boldSystemFont(ofSize: 15),
+                .foregroundColor: UIColor.systemBlue,
+            ]
+            let bodyAttrs: [NSAttributedString.Key: Any] = [
+                .font: UIFont.systemFont(ofSize: 13),
+                .foregroundColor: UIColor.darkGray,
+            ]
+
+            ctx.beginPage()
+            ("2026 年安全生产巡检报告（演示 PDF）" as NSString).draw(at: CGPoint(x: 44, y: 56), withAttributes: titleAttrs)
+            ("一、巡检概览" as NSString).draw(at: CGPoint(x: 44, y: 112), withAttributes: subAttrs)
+            let p1 = "本次共抽查 12 家重点企业，发现隐患 18 项，其中重大隐患 2 项、一般隐患 16 项。支持使用 PDFKit 原生缩放、目录/页码跳转、缩略图栏与文内关键词搜索（例如搜索「隐患」或「消防」）。"
+            (p1 as NSString).draw(in: CGRect(x: 44, y: 142, width: 507, height: 120), withAttributes: bodyAttrs)
+
+            ctx.beginPage()
+            ("二、重点整改建议" as NSString).draw(at: CGPoint(x: 44, y: 56), withAttributes: subAttrs)
+            let p2 = "1. 消防通道杂物清理：限期于周五 17:00 前完成复核。\n2. 危化品防静电接地：补充检测记录并留存现场照片。\n3. 电气线路规范化：更换老化配电箱标识与漏电保护开关。"
+            (p2 as NSString).draw(in: CGRect(x: 44, y: 88, width: 507, height: 220), withAttributes: bodyAttrs)
+        }
+    }
+
     private func demoFileContent(filePath: String) -> RemoteFilePayload {
-        if filePath.hasSuffix(".conf") {
+        let lower = filePath.lowercased()
+        if lower.hasSuffix(".pdf") {
+            let pdfData = makeDemoPDFData()
+            return RemoteFilePayload(
+                path: filePath,
+                name: URL(fileURLWithPath: filePath).lastPathComponent,
+                mimeType: "application/pdf",
+                isBinary: true,
+                contentText: nil,
+                dataBase64: pdfData.base64EncodedString(),
+                size: Int64(pdfData.count)
+            )
+        }
+        if lower.hasSuffix(".html") || lower.hasSuffix(".htm") {
+            let html = """
+            <!doctype html>
+            <html>
+            <head>
+              <meta charset="utf-8">
+              <style>
+                body { font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; margin: 20px; color: #1f2421; background: #fafaf7; }
+                .hero { padding: 18px; border-radius: 14px; background: linear-gradient(135deg, #256f3d, #3a8b56); color: #fff; margin-bottom: 16px; }
+                .hero h1 { margin: 0 0 6px; font-size: 20px; }
+                .hero p { margin: 0; font-size: 13px; opacity: 0.9; }
+                .grid { display: flex; gap: 10px; margin-bottom: 16px; }
+                .card { flex: 1; background: #fff; border: 1px solid #e4e5df; border-radius: 12px; padding: 12px; text-align: center; }
+                .card .num { font-size: 24px; font-weight: 700; color: #256f3d; }
+                .card .num.warn { color: #d97706; }
+                .card .label { font-size: 12px; color: #6b7280; margin-top: 2px; }
+                table { width: 100%; border-collapse: collapse; background: #fff; border-radius: 12px; overflow: hidden; border: 1px solid #e4e5df; }
+                th, td { padding: 10px 12px; font-size: 13px; border-bottom: 1px solid #efefea; text-align: left; }
+                th { background: #f3f4ef; }
+              </style>
+            </head>
+            <body>
+              <div class="hero">
+                <h1>季度安全数据看板</h1>
+                <p>纯静态 HTML 沙箱渲染演示（脚本与外部资源已拦截）</p>
+              </div>
+              <div class="grid">
+                <div class="card"><div class="num">12</div><div class="label">巡检企业</div></div>
+                <div class="card"><div class="num warn">18</div><div class="label">发现隐患</div></div>
+                <div class="card"><div class="num">89%</div><div class="label">按期闭环</div></div>
+              </div>
+              <table>
+                <tr><th>隐患类型</th><th>数量</th><th>状态</th></tr>
+                <tr><td>消防通道与器材</td><td>7</td><td>整改中</td></tr>
+                <tr><td>危化品存储规范</td><td>5</td><td>重点督办</td></tr>
+                <tr><td>电气线路老化</td><td>6</td><td>已完成</td></tr>
+              </table>
+              <script>alert('安全沙箱下不应执行此脚本')</script>
+            </body>
+            </html>
+            """
+            return RemoteFilePayload(path: filePath, name: URL(fileURLWithPath: filePath).lastPathComponent, mimeType: "text/html", isBinary: false, contentText: html, dataBase64: nil, size: Int64(html.utf8.count))
+        }
+        if lower.hasSuffix(".csv") {
+            let csv = """
+            编号,企业名称,隐患类别,风险等级,整改期限,当前状态
+            YH-001,华新化工有限公司,危化品存储,重大,2026-12-26,整改中
+            YH-002,东海物流园区,消防通道,重大,2026-12-26,待复核
+            YH-003,星辰精密制造,电气线路,一般,2026-12-29,已完成
+            YH-004,滨海食品加工,"包装车间, 应急照明",一般,2026-12-30,整改中
+            """
+            return RemoteFilePayload(path: filePath, name: URL(fileURLWithPath: filePath).lastPathComponent, mimeType: "text/csv", isBinary: false, contentText: csv, dataBase64: nil, size: Int64(csv.utf8.count))
+        }
+        if lower.hasSuffix(".json") {
+            let json = #"{"relay":{"port":4320,"path":"/api/v1/dyworker/relay","maxFileBytes":8388608,"e2ee":true},"preview":{"htmlSandbox":"strict","markdown":"gfm"}}"#
+            return RemoteFilePayload(path: filePath, name: URL(fileURLWithPath: filePath).lastPathComponent, mimeType: "application/json", isBinary: false, contentText: json, dataBase64: nil, size: Int64(json.utf8.count))
+        }
+        if lower.hasSuffix(".svg") {
+            let svg = """
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 150" width="360" height="150">
+              <rect x="12" y="38" width="94" height="68" rx="12" fill="#e8f3ec" stroke="#256f3d" stroke-width="2"/>
+              <text x="59" y="69" text-anchor="middle" font-size="13" font-family="sans-serif" fill="#1b4d2a">iOS App</text>
+              <text x="59" y="88" text-anchor="middle" font-size="11" font-family="sans-serif" fill="#4b6b55">原生预览</text>
+              <line x1="106" y1="72" x2="136" y2="72" stroke="#256f3d" stroke-width="2"/>
+              <rect x="136" y="38" width="88" height="68" rx="12" fill="#eff6ff" stroke="#2563eb" stroke-width="2"/>
+              <text x="180" y="69" text-anchor="middle" font-size="13" font-family="sans-serif" fill="#1e40af">Relay</text>
+              <text x="180" y="88" text-anchor="middle" font-size="11" font-family="sans-serif" fill="#4f6d9e">E2EE 密文</text>
+              <line x1="224" y1="72" x2="254" y2="72" stroke="#2563eb" stroke-width="2"/>
+              <rect x="254" y="38" width="94" height="68" rx="12" fill="#fff7ed" stroke="#ea580c" stroke-width="2"/>
+              <text x="301" y="69" text-anchor="middle" font-size="13" font-family="sans-serif" fill="#9a3412">桌面端</text>
+              <text x="301" y="88" text-anchor="middle" font-size="11" font-family="sans-serif" fill="#a8633e">工作区文件</text>
+            </svg>
+            """
+            return RemoteFilePayload(path: filePath, name: URL(fileURLWithPath: filePath).lastPathComponent, mimeType: "image/svg+xml", isBinary: false, contentText: svg, dataBase64: nil, size: Int64(svg.utf8.count))
+        }
+        if lower.hasSuffix(".conf") {
             let text = """
             location /api/v1/dyworker/relay {
                 proxy_pass http://127.0.0.1:4320;
@@ -1103,13 +1655,29 @@ final class AppStore {
             return RemoteFilePayload(path: filePath, name: filePath, mimeType: "text/plain", isBinary: false, contentText: text, dataBase64: nil, size: Int64(text.utf8.count))
         }
         let text = """
+        ---
+        标题: 整改建议摘要
+        日期: 2026-12-25
+        来源: 巡检汇总（演示）
+        ---
+
         # 整改建议摘要（演示文件）
 
         - **巡检总数**：12 份记录
         - **发现隐患**：18 项（重大 2 项、一般 16 项）
-        - **建议动作**：优先闭环 2 项重大隐患，于周五 17:00 前复核。
+        - **建议动作**：优先闭环 2 项重大隐患，于周五 `17:00` 前复核。
 
-        > 连接真实桌面版 DYWorker 后，这里可以直接预览电脑工作区里的 Word、Excel、PDF、图片和代码文件。
+        ## 关键进度
+
+        | 项目 | 责任人 | 状态 |
+        | :--- | :---: | ---: |
+        | 消防通道清理 | 张工 | 进行中 |
+        | 危化品接地检测 | 李工 | 待复核 |
+
+        - [x] 已完成台账去重
+        - [ ] 待回传整改后复查照片
+
+        > 连接真实桌面版 DYWorker 后，这里可以直接预览电脑工作区里的 HTML、Markdown、PDF、Word、Excel、CSV、JSON、图片、音视频和代码文件。
         """
         return RemoteFilePayload(path: filePath, name: filePath, mimeType: "text/markdown", isBinary: false, contentText: text, dataBase64: nil, size: Int64(text.utf8.count))
     }

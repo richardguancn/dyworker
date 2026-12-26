@@ -454,3 +454,12 @@
   accent-color: #454842;
 }
 
+.button-secondary.danger {
+  color: #b1574e;
+}
+
+.button-secondary.danger:hover {
+  border-color: rgba(177, 87, 78, 0.45);
+  background: rgba(177, 87, 78, 0.07);
+}
+

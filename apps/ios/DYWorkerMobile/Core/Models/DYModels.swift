@@ -34,6 +34,22 @@ struct WorkspaceInfo: Codable, Identifiable, Hashable {
     let sessionCount: Int?
 }
 
+struct HostSecurityInfo: Codable, Equatable {
+    let managementMode: String?
+    let orgName: String?
+    let policyVersion: String?
+    let allowDownloadOriginal: Bool?
+    let allowShareOrExport: Bool?
+    let allowCopyPreview: Bool?
+    let watermarkEnabled: Bool?
+    let watermarkText: String?
+    let requireReauthForSensitive: Bool?
+    let deviceTrust: String?
+    let needsScopeUpgrade: Bool?
+    let approvalAuthorityTrusted: Bool?
+    let message: String?
+}
+
 struct HostInfo: Codable {
     let hostId: String
     let hostName: String
@@ -44,6 +60,7 @@ struct HostInfo: Codable {
     let workspaces: [WorkspaceInfo]
     let activeSessionId: String?
     let runningSessionIds: [String]?
+    let security: HostSecurityInfo?
 }
 
 struct SessionSummary: Codable, Identifiable, Equatable {
@@ -71,12 +88,40 @@ struct ActivityItem: Codable, Identifiable, Equatable {
     var status: String
 }
 
+struct ApprovalBindingInfo: Codable, Equatable, Hashable {
+    let actionId: String?
+    let operationKind: String?
+    let targetPath: String?
+    let contentHash: String?
+    let recipient: String?
+    let expiresAt: String?
+    let diffPreview: String?
+    let recoveryPath: String?
+}
+
 struct ApprovalAction: Codable, Identifiable, Equatable {
     let id: String
     let kind: String?
     let title: String
     let details: String
     let impact: String?
+    let binding: ApprovalBindingInfo?
+
+    init(id: String, kind: String?, title: String, details: String, impact: String?, binding: ApprovalBindingInfo? = nil) {
+        self.id = id
+        self.kind = kind
+        self.title = title
+        self.details = details
+        self.impact = impact
+        self.binding = binding
+    }
+}
+
+enum ApprovalSubmissionState: Equatable {
+    case idle
+    case submitting
+    case confirmed(String)
+    case unconfirmed(String)
 }
 
 struct QuestionRequest: Codable, Identifiable, Equatable {
@@ -160,6 +205,8 @@ struct SessionDetail: Codable, Identifiable {
     var updatedAt: String
     var running: Bool
     var activeRunId: String?
+    var isMixedSession: Bool?
+    var filteredMessageCount: Int?
     var messages: [ChatMessageItem]
     var pendingApprovals: [ApprovalAction]
     var pendingQuestions: [QuestionRequest]
@@ -208,9 +255,61 @@ struct RemoteFilePayload: Codable {
     let size: Int64
 }
 
+struct SafeSheetSummary: Codable, Identifiable, Equatable {
+    var id: Int { index }
+    let index: Int
+    let name: String
+    let rowCount: Int
+    let columnCount: Int
+}
+
+struct SafePreviewSearchMatch: Codable, Identifiable, Equatable {
+    var id: String { "\(page)-\(snippet.prefix(16))" }
+    let page: Int
+    let snippet: String
+}
+
+struct SafePreviewWatermark: Codable, Equatable {
+    let enabled: Bool
+    let text: String
+}
+
+struct SafeFilePreviewPayload: Codable {
+    let path: String
+    let name: String
+    let size: Int64
+    let mimeType: String
+    let previewMode: String
+    let classification: String?
+    let summaryOnly: Bool?
+    let page: Int?
+    let totalPages: Int?
+    let content: String?
+    let language: String?
+    let sheets: [SafeSheetSummary]?
+    let activeSheetIndex: Int?
+    let headers: [String]?
+    let rows: [[String]]?
+    let rowOffset: Int?
+    let rowLimit: Int?
+    let totalRows: Int?
+    let redactedColumns: [String]?
+    let searchMatches: [SafePreviewSearchMatch]?
+    let dataBase64: String?
+    let isSVG: Bool?
+    let reason: String?
+    let allowDownload: Bool
+    let allowShare: Bool
+    let allowCopy: Bool
+    let previewOnly: Bool
+    let fileVersionHash: String?
+    let watermark: SafePreviewWatermark?
+}
+
 enum ConnectionStatus: Equatable {
     case disconnected
     case connecting
+    case pendingApproval(String)
     case waitingForHost
     case connected
     case demo
@@ -220,6 +319,7 @@ enum ConnectionStatus: Equatable {
         switch self {
         case .disconnected: return "未连接"
         case .connecting: return "连接中…"
+        case .pendingApproval(let msg): return msg
         case .waitingForHost: return "等待电脑上线"
         case .connected: return "已连接"
         case .demo: return "本地演示"

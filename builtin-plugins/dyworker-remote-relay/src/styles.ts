@@ -96,16 +96,39 @@ export const REMOTE_RELAY_CSS = `
 
 .remote-relay-banner {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 8px;
   margin-top: 12px;
-  padding: 8px 11px;
+  padding: 9px 12px;
   border-radius: 9px;
   border: 1px solid var(--border, var(--line));
   background: var(--sidebar-hover, rgba(127, 127, 127, 0.05));
   color: var(--muted);
   font-size: 12px;
+  line-height: 1.45;
+}
+
+.remote-relay-banner-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.remote-relay-banner-title {
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.remote-relay-banner-sub {
+  font-size: 11px;
+  color: var(--muted);
   line-height: 1.4;
+}
+
+.remote-relay-banner.is-personal {
+  border-color: var(--border, var(--line));
+  background: var(--sidebar-hover, rgba(127, 127, 127, 0.06));
 }
 
 .remote-relay-banner.is-managed {
@@ -114,10 +137,18 @@ export const REMOTE_RELAY_CSS = `
   background: rgba(34, 197, 94, 0.08);
 }
 
+.remote-relay-banner.is-managed .remote-relay-banner-title {
+  color: #16a34a;
+}
+
 .remote-relay-banner.is-error {
   color: #dc2626;
   border-color: rgba(220, 38, 38, 0.28);
   background: rgba(220, 38, 38, 0.08);
+}
+
+.remote-relay-banner.is-error .remote-relay-banner-title {
+  color: #dc2626;
 }
 
 .remote-relay-auth-card {
@@ -522,36 +553,284 @@ export const REMOTE_RELAY_CSS = `
 .remote-relay-grant-editor {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding-top: 8px;
+  gap: 10px;
+  padding-top: 10px;
   border-top: 1px solid var(--border, var(--line));
 }
 
-.remote-relay-grant-grid {
+.remote-relay-ws-head {
   display: flex;
-  flex-wrap: wrap;
-  gap: 8px 12px;
   align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.remote-relay-ws-refresh {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  border: 1px solid var(--border, var(--line));
+  background: var(--card, transparent);
+  color: var(--muted);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.remote-relay-ws-refresh:hover:not(:disabled) {
+  color: var(--ink);
+  background: var(--sidebar-hover, rgba(127, 127, 127, 0.1));
+}
+
+.remote-relay-ws-refresh:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.remote-relay-ws-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 184px;
+  overflow-y: auto;
+  padding: 6px;
+  border-radius: 9px;
+  border: 1px solid var(--border, var(--line));
+  background: var(--card, transparent);
+}
+
+.remote-relay-ws-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 7px 9px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: var(--sidebar-hover, rgba(127, 127, 127, 0.04));
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.remote-relay-ws-item:hover {
+  background: var(--sidebar-hover, rgba(127, 127, 127, 0.09));
+}
+
+.remote-relay-ws-item.is-selected {
+  border-color: var(--ink);
+  background: var(--sidebar-hover, rgba(127, 127, 127, 0.12));
+}
+
+.remote-relay-ws-item input[type="checkbox"] {
+  margin-top: 2px;
+  flex: 0 0 auto;
+}
+
+.remote-relay-ws-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.remote-relay-ws-name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.remote-relay-ws-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 500;
+  border: 1px solid var(--border, var(--line));
+  color: var(--muted);
+  background: var(--card, transparent);
+}
+
+.remote-relay-ws-tag.is-managed {
+  color: #16a34a;
+  border-color: rgba(34, 197, 94, 0.35);
+  background: rgba(34, 197, 94, 0.08);
+}
+
+.remote-relay-ws-path {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 11px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.remote-relay-ws-empty {
+  padding: 12px 10px;
+  border-radius: 8px;
+  border: 1px dashed var(--border, var(--line));
+  background: var(--sidebar-hover, rgba(127, 127, 127, 0.03));
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--muted);
+}
+
+.remote-relay-preset-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.remote-relay-preset-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 10px 11px;
+  border-radius: 9px;
+  border: 1px solid var(--border, var(--line));
+  background: var(--card, transparent);
+  color: var(--ink);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.remote-relay-preset-card:hover:not(:disabled) {
+  background: var(--sidebar-hover, rgba(127, 127, 127, 0.08));
+}
+
+.remote-relay-preset-card.is-active {
+  border-color: var(--ink);
+  background: var(--sidebar-hover, rgba(127, 127, 127, 0.12));
+}
+
+.remote-relay-preset-card.is-locked,
+.remote-relay-preset-card:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.remote-relay-preset-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.remote-relay-preset-desc {
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--muted);
+}
+
+.remote-relay-preset-note {
+  font-size: 11px;
+  line-height: 1.35;
+  color: #d97706;
+}
+
+.remote-relay-grant-options {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
 }
 
 .remote-relay-grant-check {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 6px;
+  flex-wrap: wrap;
   font-size: 12px;
   color: var(--ink);
   cursor: pointer;
 }
 
-.remote-relay-grant-check.is-high-risk {
-  opacity: 0.78;
+.remote-relay-grant-check.is-locked {
+  color: var(--muted);
+  cursor: not-allowed;
+}
+
+.remote-relay-lock-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 500;
+  border: 1px solid var(--border, var(--line));
+  background: var(--sidebar-hover, rgba(127, 127, 127, 0.08));
+  color: var(--muted);
+}
+
+.remote-relay-policy-note {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border, var(--line));
+  background: var(--sidebar-hover, rgba(127, 127, 127, 0.04));
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--muted);
+}
+
+.remote-relay-ttl-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--ink);
+}
+
+.remote-relay-ttl-chip {
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 6px;
+  border: 1px solid var(--border, var(--line));
+  background: var(--card, transparent);
+  color: var(--ink);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.remote-relay-ttl-chip:hover:not(:disabled) {
+  background: var(--sidebar-hover, rgba(127, 127, 127, 0.1));
+}
+
+.remote-relay-ttl-chip.is-active {
+  border-color: var(--ink);
+  background: var(--sidebar-hover, rgba(127, 127, 127, 0.14));
+  font-weight: 600;
+}
+
+.remote-relay-ttl-chip:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .remote-relay-ttl-input {
-  width: 72px;
-  height: 28px;
+  width: 74px;
+  height: 26px;
   padding: 0 8px;
   font-size: 12px;
+}
+
+.remote-relay-ttl-cap {
+  font-size: 11px;
+  color: var(--muted);
 }
 
 .remote-relay-grant-footer {
@@ -631,6 +910,10 @@ export const REMOTE_RELAY_CSS = `
   .remote-relay-pair-box {
     flex-direction: column;
     align-items: flex-start;
+  }
+
+  .remote-relay-preset-grid {
+    grid-template-columns: 1fr;
   }
 }
 `;

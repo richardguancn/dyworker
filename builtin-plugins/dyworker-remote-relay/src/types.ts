@@ -72,6 +72,26 @@ export interface RemoteRelayPendingRequest {
   requestedAt: string;
 }
 
+export interface RemoteRelayPolicyCaps {
+  managed: boolean;
+  maxGrantTtlHours: number;
+  maxActions: RemoteRelayDeviceActions;
+  allowedWorkspaces: string[];
+  allowCopyPreview: boolean;
+  allowDownloadOriginal: boolean;
+  allowShareOrExport: boolean;
+  watermarkEnabled: boolean;
+  approvalAuthorityTrusted: boolean;
+}
+
+export interface RemoteRelayWorkspaceOption {
+  path: string;
+  name: string;
+  pinned?: boolean;
+  sessionCount?: number;
+  source: "managed" | "pinned" | "session" | "granted";
+}
+
 export interface RemoteRelayPublicState {
   enabled: boolean;
   relayUrl: string;
@@ -84,6 +104,7 @@ export interface RemoteRelayPublicState {
   connecting: boolean;
   lastError: string;
   managementMode?: "personal" | "managed" | "managed-error";
+  policyCaps?: RemoteRelayPolicyCaps;
   orgName?: string;
   policyVersion?: string;
   policyError?: string;

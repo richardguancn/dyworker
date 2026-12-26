@@ -1,8 +1,10 @@
 // 内置插件：App 远程连接（E2EE 服务中继）主进程入口。
 // 通过 inject 等待宿主在 app.whenReady() 后注入 remoteRelayBridge，避免过早接触 safeStorage。
+import { promises as fs } from "node:fs";
 import path from "node:path";
 import { createRemoteRelayManager } from "./remote-relay.mts";
 import { createDesktopRemoteRelayHandlers } from "./remote-relay-desktop.mts";
+import { isBroadSystemWorkspacePath, normalizeWorkspacePath } from "./remote-security.mts";
 
 export const name = "dyworker-remote-relay";
 export const inject = ["remoteRelayBridge", "connection", "storage", "sessions", "inbox", "scheduler"];
@@ -109,6 +111,96 @@ export function apply(ctx: any) {
   };
 
   registerRoute("/state", "GET", () => Response.json(manager.getState()));
+
+  registerRoute("/workspaces", "GET", async () => {
+    const state = manager.getState();
+    if (state.managementMode === "managed-error") {
+      return Response.json({ ok: true, mode: "managed-error", workspaces: [] });
+    }
+    const [rawPinned, rawSessions] = await Promise.all([
+      Promise.resolve(bridge.readPinnedWorkspaces?.()).catch(() => []),
+      Promise.resolve(bridge.readAllSessions?.()).catch(() => []),
+    ]);
+    const pinnedSet = new Set<string>();
+    for (const p of Array.isArray(rawPinned) ? rawPinned : []) {
+      const norm = normalizeWorkspacePath(String(p || ""));
+      if (norm) pinnedSet.add(norm);
+    }
+    const sessionStats = new Map<string, { count: number; latestAt: string }>();
+    for (const s of Array.isArray(rawSessions) ? rawSessions : []) {
+      if (!s || s.archived === true) continue;
+      const norm = normalizeWorkspacePath(String(s.workspacePath || ""));
+      if (!norm) continue;
+      const updatedAt = String(s.updatedAt || s.createdAt || "");
+      const prev = sessionStats.get(norm);
+      if (prev) {
+        prev.count += 1;
+        if (updatedAt > prev.latestAt) prev.latestAt = updatedAt;
+      } else {
+        sessionStats.set(norm, { count: 1, latestAt: updatedAt });
+      }
+    }
+
+    if (state.managementMode === "managed") {
+      const allowed = (state.policyCaps?.allowedWorkspaces || [])
+        .map((ws) => normalizeWorkspacePath(ws))
+        .filter((ws) => ws && !isBroadSystemWorkspacePath(ws).broad);
+      const uniqueAllowed = [...new Set(allowed)];
+      const workspaces = uniqueAllowed.map((ws) => ({
+        path: ws,
+        name: path.basename(ws) || ws,
+        pinned: pinnedSet.has(ws),
+        sessionCount: sessionStats.get(ws)?.count || 0,
+        source: "managed" as const,
+      }));
+      return Response.json({ ok: true, mode: "managed", workspaces });
+    }
+
+    const candidateMap = new Map<string, { path: string; pinned: boolean; sessionCount: number; latestAt: string }>();
+    for (const ws of pinnedSet) {
+      if (isBroadSystemWorkspacePath(ws).broad) continue;
+      candidateMap.set(ws, {
+        path: ws,
+        pinned: true,
+        sessionCount: sessionStats.get(ws)?.count || 0,
+        latestAt: sessionStats.get(ws)?.latestAt || "",
+      });
+    }
+    for (const [ws, stat] of sessionStats.entries()) {
+      if (candidateMap.has(ws) || isBroadSystemWorkspacePath(ws).broad) continue;
+      candidateMap.set(ws, {
+        path: ws,
+        pinned: false,
+        sessionCount: stat.count,
+        latestAt: stat.latestAt,
+      });
+    }
+    const sorted = [...candidateMap.values()].sort((a, b) => {
+      if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+      return b.latestAt.localeCompare(a.latestAt);
+    });
+    const checked = await Promise.all(
+      sorted.slice(0, 80).map(async (item) => {
+        try {
+          const st = await fs.stat(item.path);
+          return st.isDirectory() ? item : null;
+        } catch {
+          return null;
+        }
+      }),
+    );
+    const workspaces = checked
+      .filter((item): item is NonNullable<typeof item> => item !== null)
+      .slice(0, 50)
+      .map((item) => ({
+        path: item.path,
+        name: path.basename(item.path) || item.path,
+        pinned: item.pinned,
+        sessionCount: item.sessionCount,
+        source: item.pinned ? ("pinned" as const) : ("session" as const),
+      }));
+    return Response.json({ ok: true, mode: "personal", workspaces });
+  });
 
   registerRoute("/config", "POST", async (request) => {
     const payload = await readJsonBody(request);

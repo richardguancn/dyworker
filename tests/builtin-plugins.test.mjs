@@ -32,7 +32,7 @@ import { createHost, disposeHost } from "../electron/host/context.mts";
 const require = createRequire(import.meta.url);
 const repoRoot = fileURLToPath(new URL("..", import.meta.url));
 const builtinRoot = path.join(repoRoot, "builtin-plugins");
-const PLUGINS = ["dyworker-context", "dyworker-terminal", "ds-bot", "dyworker-remote-relay"];
+const PLUGINS = ["dyworker-context", "dyworker-terminal", "ds-bot", "dyworker-oauth", "dyworker-remote-relay"];
 const OFFICIAL_TRAJECTORY = "@deepseek-ai/dsh-client-ui-trajectory";
 
 async function readManifest(name) {
@@ -58,6 +58,7 @@ function installDomStub() {
   };
   globalThis.document = {
     addEventListener: noop, removeEventListener: noop, createElement: element,
+    getElementById: () => null,
     documentElement: element(), body: element(), head: element(),
     querySelector: () => null, querySelectorAll: () => [],
   };
@@ -150,6 +151,16 @@ test("内置插件：客户端 bundle 在插槽表里留下轨迹 / 上下文的
   assert.equal(host.contributionsFor("workspace.page")[0]?.meta.key, "bot-team");
   assert.equal(host.contributionsFor("workspace.terminal")[0]?.meta.key, "terminal");
   assert.equal(host.contributionsFor("settings.channels.top")[0]?.meta.key, "remote-relay");
+  assert.ok(host.contributionsFor("rail.footer.action").some((item) => item.pluginId === "dyworker-oauth"), "统一身份认证插件注册底栏入口");
+  assert.ok(host.contributionsFor("shell.overlay").some((item) => item.pluginId === "dyworker-oauth"), "统一身份认证插件注册账号弹窗");
+  assert.ok(host.contributionsFor("settings.section").some((item) => item.pluginId === "dyworker-oauth" && item.meta.key === "account"), "统一身份认证插件注册设置分区");
+  assert.equal(await host.unload("dyworker-oauth"), true);
+  assert.ok(!host.contributionsFor("rail.footer.action").some((item) => item.pluginId === "dyworker-oauth"), "停用统一身份认证插件收回底栏入口");
+  assert.ok(!host.contributionsFor("shell.overlay").some((item) => item.pluginId === "dyworker-oauth"), "停用统一身份认证插件收回账号弹窗");
+  assert.ok(!host.contributionsFor("settings.section").some((item) => item.pluginId === "dyworker-oauth"), "停用统一身份认证插件收回设置分区");
+  const reloadedOauth = await host.load((await loadRealBundle("dyworker-oauth")).exports, "dyworker-oauth");
+  assert.equal(reloadedOauth.ok, true, reloadedOauth.error);
+  assert.ok(host.contributionsFor("settings.section").some((item) => item.pluginId === "dyworker-oauth" && item.meta.key === "account"));
   assert.equal(await host.unload("dyworker-remote-relay"), true);
   assert.deepEqual(host.contributionsFor("settings.channels.top"), [], "停用远程连接插件收回设置卡片");
   const reloadedRelay = await host.load((await loadRealBundle("dyworker-remote-relay")).exports, "dyworker-remote-relay");
@@ -482,6 +493,7 @@ test("远程连接内置插件：随宿主等待 remoteRelayBridge 自动激活�
   const registeredRoutes = host.connection.list();
   for (const expected of [
     "GET /api/dyworker-remote-relay/state",
+    "GET /api/dyworker-remote-relay/workspaces",
     "POST /api/dyworker-remote-relay/config",
     "POST /api/dyworker-remote-relay/pair-code",
     "POST /api/dyworker-remote-relay/pending/approve",
@@ -545,4 +557,95 @@ test("远程连接内置插件：随宿主等待 remoteRelayBridge 自动激活�
   assert.equal(JSON.parse(afterReenable.body).hostName, "新主机名");
 
   await authFiber.dispose();
+});
+
+test("远程连接内置插件：/workspaces 在个人模式下过滤宽泛目录，在受管模式下仅返回白名单", async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "dyw-relay-ws-"));
+  const wsAllowed = path.join(root, "corp-allowed");
+  const wsOther = path.join(root, "personal-other");
+  await fs.mkdir(wsAllowed, { recursive: true });
+  await fs.mkdir(wsOther, { recursive: true });
+
+  // 1. 个人模式：过滤根目录与用户主目录，保留真实存在的具体项目目录
+  const personalHost = await createHost({ userDataDir: path.join(root, "host-personal"), builtinPluginsDir: builtinRoot, mountPlugins: true });
+  t.after(async () => {
+    await disposeHost(personalHost);
+    await fs.rm(root, { recursive: true, force: true });
+  });
+  await personalHost.plugin({
+    name: "test-relay-ws-personal",
+    apply(ctx) {
+      ctx.provide("remoteRelayBridge", {
+        userDataDir: path.join(root, "host-personal"),
+        appVersion: "0.5.0-test",
+        platform: process.platform,
+        allowPlaintextSecretsForTests: true,
+        readSettings: async () => ({ remoteRelay: { enabled: false, relayUrl: "", hostName: "个人主机" } }),
+        saveSettings: async () => {},
+        readAllSessions: async () => [
+          { id: "s1", workspacePath: wsOther, updatedAt: "2026-01-02T00:00:00Z" },
+          { id: "s2", workspacePath: path.parse(root).root, updatedAt: "2026-01-03T00:00:00Z" },
+        ],
+        readPinnedWorkspaces: async () => [os.homedir(), wsAllowed],
+        activeAgents: new Map(),
+        isSessionBusy: () => false,
+        executeAgentRun: async () => ({ ok: true }),
+        getMainWindow: () => null,
+        broadcastSessionsUpdated: () => {},
+        broadcastInboxChanged: () => {},
+      });
+    },
+  });
+  await personalHost.loader.await();
+  await new Promise((resolve) => setTimeout(resolve, 30));
+
+  const pRes = await personalHost.connection.dispatch({ path: "/api/dyworker-remote-relay/workspaces", method: "GET" });
+  assert.equal(pRes.status, 200);
+  const pBody = JSON.parse(pRes.body);
+  assert.equal(pBody.mode, "personal");
+  assert.deepEqual(pBody.workspaces.map((w) => w.path), [wsAllowed, wsOther]);
+
+  // 2. 受管模式：仅返回单位白名单内目录，绝不泄露本机其他目录
+  const managedHost = await createHost({ userDataDir: path.join(root, "host-managed"), builtinPluginsDir: builtinRoot, mountPlugins: true });
+  t.after(async () => { await disposeHost(managedHost); });
+  await managedHost.plugin({
+    name: "test-relay-ws-managed",
+    apply(ctx) {
+      ctx.provide("remoteRelayBridge", {
+        userDataDir: path.join(root, "host-managed"),
+        appVersion: "0.5.0-test",
+        platform: process.platform,
+        allowPlaintextSecretsForTests: true,
+        managedPolicyProvider: async () => ({
+          managed: true,
+          orgName: "测试单位",
+          policyVersion: "v1",
+          enforceTls: true,
+          allowedRelayOrigins: ["https://relay.example.com"],
+          requireIam: true,
+          allowedIssuers: ["https://iam.example.com"],
+          allowedWorkspaces: [wsAllowed],
+        }),
+        readSettings: async () => ({ remoteRelay: { enabled: false, relayUrl: "", hostName: "受管主机" } }),
+        saveSettings: async () => {},
+        readAllSessions: async () => [{ id: "s1", workspacePath: wsOther, updatedAt: "2026-01-02T00:00:00Z" }],
+        readPinnedWorkspaces: async () => [wsOther],
+        activeAgents: new Map(),
+        isSessionBusy: () => false,
+        executeAgentRun: async () => ({ ok: true }),
+        getMainWindow: () => null,
+        broadcastSessionsUpdated: () => {},
+        broadcastInboxChanged: () => {},
+      });
+    },
+  });
+  await managedHost.loader.await();
+  await new Promise((resolve) => setTimeout(resolve, 30));
+
+  const mRes = await managedHost.connection.dispatch({ path: "/api/dyworker-remote-relay/workspaces", method: "GET" });
+  assert.equal(mRes.status, 200);
+  const mBody = JSON.parse(mRes.body);
+  assert.equal(mBody.mode, "managed");
+  assert.deepEqual(mBody.workspaces.map((w) => w.path), [wsAllowed]);
+  assert.equal(mBody.workspaces[0].source, "managed");
 });

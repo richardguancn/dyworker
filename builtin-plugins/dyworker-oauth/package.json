@@ -1,0 +1,25 @@
+{
+  "name": "dyworker-oauth",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "统一身份认证（OIDC 授权码 + PKCE）：登录态管理、自动续期、账号信息展示与技能业务凭证安全注入。",
+  "main": "index.js",
+  "exports": {
+    ".": {
+      "default": "./index.js"
+    },
+    "./client": "./client.js"
+  },
+  "dsh": {
+    "client": {
+      "platform": "web",
+      "inject": []
+    }
+  },
+  "dyworker": {
+    "builtin": true,
+    "defaultEnabled": false
+  },
+  "license": "MIT"
+}

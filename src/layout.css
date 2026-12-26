@@ -595,7 +595,8 @@ html .settings-page .dialog-header h2 { margin: 0; font-size: calc(28px * var(--
 html .settings-page .dialog-section-title { font-size: calc(14px * var(--font-ui-scale)); }
 html .settings-page .dialog-section-title { padding: 0; margin-top: 44px; margin-bottom: 18px; border: 0; color: var(--ink); font-weight: 500; }
 html .settings-page form > .dialog-section-title:first-child,
-html .settings-page .appearance-panel > .dialog-section-title:first-child { margin-top: 0; }
+html .settings-page .appearance-panel > .dialog-section-title:first-child,
+html .settings-page .plugin-slot-item > * > .dialog-section-title:first-child { margin-top: 0; }
 html .settings-page .settings-nav,
 html .settings-page .settings-content { scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--ink) 12%, transparent) transparent; }
 html .settings-page .appearance-row { border-bottom-color: var(--settings-divider); }

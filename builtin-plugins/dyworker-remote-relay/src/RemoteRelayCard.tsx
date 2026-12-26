@@ -24,7 +24,9 @@ import type {
   PluginEventsBridge,
   RemoteRelayDeviceActions,
   RemoteRelayGrantInput,
+  RemoteRelayPolicyCaps,
   RemoteRelayPublicState,
+  RemoteRelayWorkspaceOption,
   ShellUiBridge,
 } from "./types";
 
@@ -32,7 +34,23 @@ const API_BASE = "/api/dyworker-remote-relay";
 const STATE_EVENT_TOPIC = "dyworker-remote-relay:state-changed";
 const STYLE_ID = "dyworker-remote-relay-style";
 
-const DEFAULT_ACTIONS: RemoteRelayDeviceActions = {
+type GrantPreset = "readonly" | "collaborate";
+
+const READONLY_ACTIONS: RemoteRelayDeviceActions = {
+  viewSessions: true,
+  sendMessages: false,
+  createSessions: false,
+  uploadAttachments: false,
+  cancelTasks: false,
+  browseFiles: true,
+  previewFiles: true,
+  approveTasks: false,
+  downloadOriginal: false,
+  exportOrShare: false,
+  copyContent: false,
+};
+
+const COLLABORATE_ACTIONS: RemoteRelayDeviceActions = {
   viewSessions: true,
   sendMessages: true,
   createSessions: true,
@@ -46,19 +64,52 @@ const DEFAULT_ACTIONS: RemoteRelayDeviceActions = {
   copyContent: false,
 };
 
-const ACTION_LABELS: Array<{ key: keyof RemoteRelayDeviceActions; label: string; highRisk?: boolean }> = [
-  { key: "viewSessions", label: "查看会话" },
+const COLLABORATE_ACTION_NAMES: Array<{ key: keyof RemoteRelayDeviceActions; label: string }> = [
   { key: "sendMessages", label: "发送/追问" },
   { key: "createSessions", label: "新建会话" },
   { key: "uploadAttachments", label: "上传附件" },
   { key: "cancelTasks", label: "停止任务" },
-  { key: "browseFiles", label: "浏览文件" },
-  { key: "previewFiles", label: "安全预览" },
   { key: "approveTasks", label: "任务审批" },
-  { key: "copyContent", label: "允许复制", highRisk: true },
-  { key: "downloadOriginal", label: "下载原件", highRisk: true },
-  { key: "exportOrShare", label: "外发/分享", highRisk: true },
 ];
+
+const TTL_PRESETS = [
+  { label: "24 小时", hours: 24 },
+  { label: "7 天", hours: 168 },
+  { label: "30 天", hours: 720 },
+];
+
+function computeActionsForPreset(
+  preset: GrantPreset,
+  allowCopy: boolean,
+  caps?: RemoteRelayPolicyCaps,
+): RemoteRelayDeviceActions {
+  const base = preset === "collaborate" ? { ...COLLABORATE_ACTIONS } : { ...READONLY_ACTIONS };
+  if (caps) {
+    for (const key of Object.keys(base) as Array<keyof RemoteRelayDeviceActions>) {
+      base[key] = Boolean(base[key] && caps.maxActions[key]);
+    }
+  }
+  base.downloadOriginal = false;
+  base.exportOrShare = false;
+  base.copyContent = Boolean(allowCopy && (!caps || caps.allowCopyPreview));
+  return base;
+}
+
+function inferPresetFromActions(
+  actions?: Partial<RemoteRelayDeviceActions>,
+  collaborateAllowed = true,
+): GrantPreset {
+  if (!collaborateAllowed) return "readonly";
+  if (!actions) return "collaborate";
+  const hasWrite = Boolean(
+    actions.sendMessages
+    || actions.createSessions
+    || actions.uploadAttachments
+    || actions.cancelTasks
+    || actions.approveTasks,
+  );
+  return hasWrite ? "collaborate" : "readonly";
+}
 
 function maskRelayToken(raw: string): string {
   if (!raw) return "";
@@ -72,13 +123,6 @@ function maskRelayToken(raw: string): string {
   } catch {
     return raw.replace(/([?&]token=)[^&]+/i, "$1••••••");
   }
-}
-
-function parseWorkspacePaths(raw: string): string[] {
-  return raw
-    .split(/[\n,;]+/)
-    .map((s) => s.trim())
-    .filter(Boolean);
 }
 
 function resolveAccountSettingsTab(shellUi?: ShellUiBridge): string {
@@ -121,12 +165,29 @@ export function RemoteRelayCard({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [now, setNow] = useState(() => Date.now());
-  const [grantWorkspaceInput, setGrantWorkspaceInput] = useState("");
+  const [availableWorkspaces, setAvailableWorkspaces] = useState<RemoteRelayWorkspaceOption[]>([]);
+  const [workspacesLoading, setWorkspacesLoading] = useState(false);
+  const [selectedWorkspaces, setSelectedWorkspaces] = useState<string[]>([]);
   const [grantTtlHours, setGrantTtlHours] = useState(168);
-  const [grantActions, setGrantActions] = useState<RemoteRelayDeviceActions>({ ...DEFAULT_ACTIONS });
+  const [grantPreset, setGrantPreset] = useState<GrantPreset>("collaborate");
+  const [grantAllowCopy, setGrantAllowCopy] = useState(false);
   const [editingDeviceId, setEditingDeviceId] = useState<string | null>(null);
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [showActivities, setShowActivities] = useState(false);
+
+  const loadAvailableWorkspaces = async () => {
+    setWorkspacesLoading(true);
+    try {
+      const res = await fetchJson<{ ok?: boolean; workspaces?: RemoteRelayWorkspaceOption[] }>(`${API_BASE}/workspaces`);
+      if (Array.isArray(res?.workspaces)) {
+        setAvailableWorkspaces(res.workspaces);
+      }
+    } catch {
+      // 忽略候选目录读取失败，保留已有状态
+    } finally {
+      setWorkspacesLoading(false);
+    }
+  };
 
   useEffect(() => {
     ensurePluginStyles();
@@ -142,6 +203,7 @@ export function RemoteRelayCard({
       .catch((err) => {
         if (!disposed) setError(err instanceof Error ? err.message : String(err));
       });
+    void loadAvailableWorkspaces();
     const off = pluginEvents?.on?.(STATE_EVENT_TOPIC, (payload) => {
       const next = payload as RemoteRelayPublicState | null;
       if (!next) return;
@@ -156,15 +218,67 @@ export function RemoteRelayCard({
   }, [pluginEvents]);
 
   useEffect(() => {
+    if (!state?.managementMode) return;
+    void loadAvailableWorkspaces();
+  }, [state?.managementMode]);
+
+  const caps = state?.policyCaps;
+  const isManaged = state?.managementMode === "managed";
+  const isManagedError = state?.managementMode === "managed-error";
+  const maxTtlHours = Math.max(1, caps?.maxGrantTtlHours || 24 * 365);
+  const copyAllowedByPolicy = !isManagedError && (!caps || caps.allowCopyPreview);
+  const collaborateAllowed = !isManagedError && (
+    !caps || COLLABORATE_ACTION_NAMES.some((item) => Boolean(caps.maxActions[item.key]))
+  );
+  const restrictedCollaborateLabels = caps
+    ? COLLABORATE_ACTION_NAMES.filter((item) => !caps.maxActions[item.key]).map((item) => item.label)
+    : [];
+  const effectivePreset: GrantPreset = collaborateAllowed ? grantPreset : "readonly";
+
+  useEffect(() => {
+    if (!collaborateAllowed && grantPreset !== "readonly") {
+      setGrantPreset("readonly");
+    }
+  }, [collaborateAllowed, grantPreset]);
+
+  useEffect(() => {
+    if (!copyAllowedByPolicy && grantAllowCopy) {
+      setGrantAllowCopy(false);
+    }
+  }, [copyAllowedByPolicy, grantAllowCopy]);
+
+  useEffect(() => {
+    if (grantTtlHours > maxTtlHours) {
+      setGrantTtlHours(maxTtlHours);
+    }
+  }, [grantTtlHours, maxTtlHours]);
+
+  useEffect(() => {
     if (!state?.pairCode) return;
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
   }, [state?.pairCode?.expiresAt]);
 
+  const clampTtl = (hours: number) => Math.min(Math.max(1, Math.round(Number(hours) || 168)), maxTtlHours);
+
+  const toggleWorkspace = (wsPath: string) => {
+    setSelectedWorkspaces((prev) =>
+      prev.includes(wsPath) ? prev.filter((item) => item !== wsPath) : [...prev, wsPath],
+    );
+  };
+
+  const resolveValidSelectedWorkspaces = (): string[] => {
+    if (isManaged && caps) {
+      const allowedSet = new Set(availableWorkspaces.map((ws) => ws.path));
+      return selectedWorkspaces.filter((ws) => allowedSet.has(ws));
+    }
+    return selectedWorkspaces;
+  };
+
   const buildGrantPayload = (): RemoteRelayGrantInput => ({
-    workspaces: parseWorkspacePaths(grantWorkspaceInput),
-    actions: { ...grantActions },
-    ttlHours: Math.max(1, Number(grantTtlHours) || 168),
+    workspaces: resolveValidSelectedWorkspaces(),
+    actions: computeActionsForPreset(effectivePreset, copyAllowedByPolicy && grantAllowCopy, caps),
+    ttlHours: clampTtl(grantTtlHours),
   });
 
   const postAction = async (subPath: string, body?: unknown) =>
@@ -208,7 +322,7 @@ export function RemoteRelayCard({
     setError("");
     setCopiedCode(false);
     try {
-      const workspaces = parseWorkspacePaths(grantWorkspaceInput);
+      const workspaces = resolveValidSelectedWorkspaces();
       const res = await postAction("/pair-code", workspaces.length > 0 ? { preapproved: buildGrantPayload() } : {});
       if (res?.ok && res.state) {
         setState(res.state);
@@ -223,9 +337,9 @@ export function RemoteRelayCard({
   };
 
   const handleApprovePending = async (reqId: string) => {
-    const workspaces = parseWorkspacePaths(grantWorkspaceInput);
+    const workspaces = resolveValidSelectedWorkspaces();
     if (workspaces.length === 0) {
-      setError("请先填写至少一个允许访问的工作区目录绝对路径");
+      setError("请先从下方列表勾选至少一个允许访问的工作区");
       return;
     }
     setBusy(true);
@@ -256,9 +370,9 @@ export function RemoteRelayCard({
   };
 
   const handleSaveDeviceGrant = async (deviceId: string) => {
-    const workspaces = parseWorkspacePaths(grantWorkspaceInput);
+    const workspaces = resolveValidSelectedWorkspaces();
     if (workspaces.length === 0) {
-      setError("请至少填写一个允许访问的工作区目录");
+      setError("请至少勾选一个允许访问的工作区");
       return;
     }
     setBusy(true);
@@ -453,53 +567,205 @@ export function RemoteRelayCard({
     </>
   );
 
-  const renderGrantFields = (idPrefix: string) => (
-    <>
-      <div className="remote-relay-field">
-        <label className="remote-relay-field-label" htmlFor={`${idPrefix}-workspaces`}>
-          授权工作区路径（多个目录用逗号或换行分隔）
-        </label>
-        <input
-          id={`${idPrefix}-workspaces`}
-          className="remote-relay-input"
-          value={grantWorkspaceInput}
-          placeholder="/Users/你/项目甲, /Users/你/项目乙"
-          onChange={(e) => setGrantWorkspaceInput(e.target.value)}
-        />
-      </div>
-      <div className="remote-relay-grant-grid">
-        {ACTION_LABELS.map((item) => (
-          <label
-            key={item.key}
-            className={`remote-relay-grant-check${item.highRisk && state?.managementMode === "managed" ? " is-high-risk" : ""}`}
-          >
+  const buildWorkspaceOptions = (currentGranted?: string[]): RemoteRelayWorkspaceOption[] => {
+    const list = [...availableWorkspaces];
+    if (!isManaged && !isManagedError && Array.isArray(currentGranted)) {
+      const known = new Set(list.map((ws) => ws.path));
+      for (const p of currentGranted) {
+        if (!p || known.has(p)) continue;
+        known.add(p);
+        const parts = p.split(/[\\/]/).filter(Boolean);
+        list.push({
+          path: p,
+          name: parts[parts.length - 1] || p,
+          source: "granted",
+        });
+      }
+    }
+    return list;
+  };
+
+  const renderWorkspaceSourceLabel = (source: RemoteRelayWorkspaceOption["source"]) => {
+    if (source === "managed") return "单位允许";
+    if (source === "pinned") return "已置顶";
+    if (source === "granted") return "当前已授权";
+    return "近期会话";
+  };
+
+  const renderGrantFields = (idPrefix: string, currentGranted?: string[]) => {
+    const options = buildWorkspaceOptions(currentGranted);
+    const emptyMessage = isManagedError
+      ? "受管策略异常，暂不可配置授权目录。"
+      : isManaged
+        ? "单位策略暂未开放可远程访问的工作区，请联系管理员配置。"
+        : "暂无可选项目工作区，请先在桌面端打开或置顶具体项目文件夹后点击刷新。";
+    const maxDaysLabel = maxTtlHours >= 24 && maxTtlHours % 24 === 0
+      ? `${maxTtlHours / 24} 天`
+      : `${maxTtlHours} 小时`;
+
+    return (
+      <>
+        <div className="remote-relay-field">
+          <div className="remote-relay-ws-head">
+            <span className="remote-relay-field-label">
+              {isManaged ? "授权工作区（仅限单位白名单内勾选）" : "授权工作区（从本机已知项目勾选）"}
+            </span>
+            <button
+              type="button"
+              className="remote-relay-ws-refresh"
+              disabled={workspacesLoading}
+              onClick={() => void loadAvailableWorkspaces()}
+            >
+              <RefreshCw size={11} />
+              <span>{workspacesLoading ? "刷新中…" : "刷新"}</span>
+            </button>
+          </div>
+          {options.length === 0 ? (
+            <div className="remote-relay-ws-empty">{emptyMessage}</div>
+          ) : (
+            <div className="remote-relay-ws-list" role="group" aria-label="允许访问的工作区">
+              {options.map((ws) => {
+                const checked = selectedWorkspaces.includes(ws.path);
+                return (
+                  <label
+                    key={`${idPrefix}-${ws.path}`}
+                    className={`remote-relay-ws-item${checked ? " is-selected" : ""}`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      disabled={isManagedError}
+                      onChange={() => toggleWorkspace(ws.path)}
+                    />
+                    <div className="remote-relay-ws-info">
+                      <span className="remote-relay-ws-name">
+                        <span>{ws.name}</span>
+                        <span className={`remote-relay-ws-tag${ws.source === "managed" ? " is-managed" : ""}`}>
+                          {renderWorkspaceSourceLabel(ws.source)}
+                        </span>
+                      </span>
+                      <span className="remote-relay-ws-path" title={ws.path}>
+                        {ws.path}
+                      </span>
+                    </div>
+                  </label>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        <div className="remote-relay-field">
+          <span className="remote-relay-field-label">权限档位</span>
+          <div className="remote-relay-preset-grid" role="radiogroup" aria-label="设备权限档位">
+            <button
+              type="button"
+              role="radio"
+              aria-checked={effectivePreset === "readonly"}
+              disabled={isManagedError}
+              className={`remote-relay-preset-card${effectivePreset === "readonly" ? " is-active" : ""}${isManagedError ? " is-locked" : ""}`}
+              onClick={() => setGrantPreset("readonly")}
+            >
+              <span className="remote-relay-preset-title">只读查看与预览</span>
+              <span className="remote-relay-preset-desc">
+                仅可查看会话、浏览所选目录与安全预览文件，不可发送指令或审批。
+              </span>
+            </button>
+            <button
+              type="button"
+              role="radio"
+              aria-checked={effectivePreset === "collaborate"}
+              disabled={!collaborateAllowed}
+              className={`remote-relay-preset-card${effectivePreset === "collaborate" ? " is-active" : ""}${!collaborateAllowed ? " is-locked" : ""}`}
+              onClick={() => {
+                if (collaborateAllowed) setGrantPreset("collaborate");
+              }}
+            >
+              <span className="remote-relay-preset-title">
+                <span>日常办公协同</span>
+                {!collaborateAllowed && (
+                  <span className="remote-relay-lock-tag">
+                    <Lock size={10} />
+                    <span>由单位策略限制为只读</span>
+                  </span>
+                )}
+              </span>
+              <span className="remote-relay-preset-desc">
+                支持查看会话、发送追问、上传附件、安全预览与任务审批（受远程沙箱保护）。
+              </span>
+              {collaborateAllowed && restrictedCollaborateLabels.length > 0 && (
+                <span className="remote-relay-preset-note">
+                  已按单位策略限制：{restrictedCollaborateLabels.join("、")}
+                </span>
+              )}
+            </button>
+          </div>
+        </div>
+
+        <div className="remote-relay-grant-options">
+          <label className={`remote-relay-grant-check${!copyAllowedByPolicy ? " is-locked" : ""}`}>
             <input
               type="checkbox"
-              checked={grantActions[item.key]}
-              onChange={(e) => setGrantActions((prev) => ({ ...prev, [item.key]: e.target.checked }))}
+              checked={copyAllowedByPolicy && grantAllowCopy}
+              disabled={!copyAllowedByPolicy}
+              onChange={(e) => {
+                if (copyAllowedByPolicy) setGrantAllowCopy(e.target.checked);
+              }}
             />
-            <span>{item.label}</span>
+            <span>允许预览时复制内容</span>
+            {!copyAllowedByPolicy && (
+              <span className="remote-relay-lock-tag">
+                <Lock size={10} />
+                <span>由单位策略禁止</span>
+              </span>
+            )}
           </label>
-        ))}
-        <label className="remote-relay-grant-check">
-          <span>有效期(小时)</span>
-          <input
-            type="number"
-            min={1}
-            max={8760}
-            className="remote-relay-input remote-relay-ttl-input"
-            value={grantTtlHours}
-            onChange={(e) => setGrantTtlHours(Number(e.target.value) || 168)}
-          />
-        </label>
-      </div>
-    </>
-  );
 
-  const showManagedOrLockBanner =
-    state?.managementMode === "managed"
-    || state?.managementMode === "managed-error"
-    || Boolean(state?.secretStorageLocked);
+          <div className="remote-relay-policy-note">
+            <Lock size={12} />
+            <span>
+              {caps?.allowDownloadOriginal
+                ? "原件下载与外发已由单位单次文件审批流管控，不可在设备权限中常驻开启。"
+                : "原件下载与外发默认关闭，不支持由设备授权自行开启。"}
+            </span>
+          </div>
+
+          <div className="remote-relay-ttl-row">
+            <span>授权有效期</span>
+            {TTL_PRESETS.map((preset) => {
+              const disabled = isManagedError || preset.hours > maxTtlHours;
+              const active = grantTtlHours === preset.hours;
+              return (
+                <button
+                  key={`${idPrefix}-ttl-${preset.hours}`}
+                  type="button"
+                  disabled={disabled}
+                  className={`remote-relay-ttl-chip${active ? " is-active" : ""}`}
+                  onClick={() => setGrantTtlHours(preset.hours)}
+                >
+                  {preset.label}
+                </button>
+              );
+            })}
+            <input
+              type="number"
+              min={1}
+              max={maxTtlHours}
+              disabled={isManagedError}
+              className="remote-relay-input remote-relay-ttl-input"
+              aria-label="授权有效期小时数"
+              value={grantTtlHours}
+              onChange={(e) => setGrantTtlHours(clampTtl(Number(e.target.value)))}
+            />
+            <span>小时</span>
+            <span className="remote-relay-ttl-cap">
+              {isManaged ? `单位上限：${maxTtlHours} 小时` : `最长 ${maxDaysLabel}`}
+            </span>
+          </div>
+        </div>
+      </>
+    );
+  };
 
   return (
     <section className="remote-relay-card" aria-label="App 远程连接">
@@ -531,23 +797,38 @@ export function RemoteRelayCard({
         </div>
       </div>
 
-      {showManagedOrLockBanner && (
+      {state && (
         <div
-          className={`remote-relay-banner${state?.managementMode === "managed" && !state?.secretStorageLocked ? " is-managed" : " is-error"}`}
+          className={`remote-relay-banner${
+            isManagedError || state.secretStorageLocked
+              ? " is-error"
+              : isManaged
+                ? " is-managed"
+                : " is-personal"
+          }`}
         >
-          {state?.managementMode === "managed-error" || state?.secretStorageLocked
-            ? <ShieldAlert size={14} />
-            : state?.managementMode === "managed"
-              ? <ShieldCheck size={14} />
+          {isManagedError || state.secretStorageLocked
+            ? <ShieldAlert size={15} />
+            : isManaged
+              ? <ShieldCheck size={15} />
               : <Lock size={14} />}
-          <span>
-            {state?.managementMode === "managed"
-              ? `单位受管 · ${state.orgName || "已启用策略"}`
-              : state?.managementMode === "managed-error"
-                ? "受管策略异常（已阻止降级）"
-                : "个人模式"}
-            {state?.secretStorageLocked ? " · 凭据解密失败，已保留原文件" : ""}
-          </span>
+          <div className="remote-relay-banner-body">
+            <span className="remote-relay-banner-title">
+              {isManaged
+                ? `单位受管 · ${state.orgName || "已启用策略"}`
+                : isManagedError
+                  ? "受管策略异常（已暂停远程访问，阻止降级为个人模式）"
+                  : "个人自用模式（未接入单位受管策略）"}
+              {state.secretStorageLocked ? " · 凭据解密失败，已保留原文件" : ""}
+            </span>
+            <span className="remote-relay-banner-sub">
+              {isManaged
+                ? `安全上限由单位策略锁定（仅允许在白名单与权限上限内进一步收紧，不可放宽）${state.policyCaps?.watermarkEnabled ? " · 已强制预览水印" : ""}`
+                : isManagedError
+                  ? "请联系管理员检查单位策略配置或签名公钥。"
+                  : "当前配置仅用于本机防手机丢失、防误操作与项目隔离；企业强制管控需由管理员下发受管策略。"}
+            </span>
+          </div>
         </div>
       )}
 
@@ -700,8 +981,20 @@ export function RemoteRelayCard({
                             setEditingDeviceId(null);
                           } else {
                             setEditingDeviceId(dev.deviceId);
-                            setGrantWorkspaceInput((dev.workspaces || []).join(", "));
-                            if (dev.actions) setGrantActions({ ...dev.actions });
+                            setSelectedWorkspaces([...(dev.workspaces || [])]);
+                            setGrantPreset(
+                              dev.needsScopeUpgrade
+                                ? (collaborateAllowed ? "collaborate" : "readonly")
+                                : inferPresetFromActions(dev.actions, collaborateAllowed),
+                            );
+                            setGrantAllowCopy(Boolean(dev.actions?.copyContent && copyAllowedByPolicy));
+                            if (dev.expiresAt) {
+                              const remainHours = Math.ceil((Date.parse(dev.expiresAt) - Date.now()) / 3600_000);
+                              if (Number.isFinite(remainHours) && remainHours > 0) {
+                                setGrantTtlHours(clampTtl(remainHours));
+                              }
+                            }
+                            void loadAvailableWorkspaces();
                           }
                         }}
                       >
@@ -721,7 +1014,7 @@ export function RemoteRelayCard({
                   </div>
                   {isEditing && (
                     <div className="remote-relay-grant-editor">
-                      {renderGrantFields(`remote-dev-${dev.deviceId}`)}
+                      {renderGrantFields(`remote-dev-${dev.deviceId}`, dev.workspaces)}
                       <div className="remote-relay-grant-footer">
                         {dev.online && (
                           <button

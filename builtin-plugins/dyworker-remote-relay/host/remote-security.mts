@@ -5,6 +5,7 @@
 // - 执行“单位上限 ∩ 用户授权”裁剪、路径归一化与越界检查、URL 脱敏与受管连接校验
 import crypto from "node:crypto";
 import { promises as fs } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 
 export type RemoteClassification = "public" | "internal" | "restricted" | "secret";
@@ -585,6 +586,140 @@ export async function resolveManagedPolicy({
   };
 }
 
+export interface RemotePolicyCaps {
+  managed: boolean;
+  maxGrantTtlHours: number;
+  maxActions: RemoteDeviceActions;
+  allowedWorkspaces: string[];
+  allowCopyPreview: boolean;
+  allowDownloadOriginal: boolean;
+  allowShareOrExport: boolean;
+  watermarkEnabled: boolean;
+  approvalAuthorityTrusted: boolean;
+}
+
+const BROAD_POSIX_PATHS = new Set([
+  "/Users",
+  "/home",
+  "/Volumes",
+  "/System",
+  "/Library",
+  "/Applications",
+  "/etc",
+  "/var",
+  "/private",
+  "/private/var",
+  "/private/etc",
+  "/usr",
+  "/bin",
+  "/sbin",
+  "/opt",
+  "/tmp",
+  "/private/tmp",
+]);
+
+const BROAD_WIN_PATHS = new Set([
+  "c:\\users",
+  "c:\\windows",
+  "c:\\program files",
+  "c:\\program files (x86)",
+  "c:\\programdata",
+]);
+
+export function isBroadSystemWorkspacePath(rawPath: string): { broad: boolean; reason?: string } {
+  const norm = normalizeWorkspacePath(rawPath);
+  if (!norm) {
+    return { broad: true, reason: "工作区路径不能为空" };
+  }
+  const root = path.parse(norm).root;
+  const isWin = process.platform === "win32" || /^[a-zA-Z]:[\\/]/.test(norm);
+  const cmp = isWin ? norm.toLowerCase() : norm;
+  if (norm === root) {
+    return { broad: true, reason: "禁止直接授权根目录、系统目录或用户主目录，请选择具体项目文件夹" };
+  }
+  const homeNorm = normalizeWorkspacePath(os.homedir());
+  if (homeNorm && cmp === (isWin ? homeNorm.toLowerCase() : homeNorm)) {
+    return { broad: true, reason: "禁止直接授权根目录、系统目录或用户主目录，请选择具体项目文件夹" };
+  }
+  const tmpNorm = normalizeWorkspacePath(os.tmpdir());
+  if (tmpNorm && cmp === (isWin ? tmpNorm.toLowerCase() : tmpNorm)) {
+    return { broad: true, reason: "禁止直接授权根目录、系统目录或用户主目录，请选择具体项目文件夹" };
+  }
+  if (BROAD_POSIX_PATHS.has(norm) || BROAD_WIN_PATHS.has(cmp)) {
+    return { broad: true, reason: "禁止直接授权根目录、系统目录或用户主目录，请选择具体项目文件夹" };
+  }
+  return { broad: false };
+}
+
+export function validateGrantWorkspaces(
+  rawWorkspaces: unknown,
+  policy: EnterpriseRemotePolicy,
+): { ok: true; workspaces: string[] } | { ok: false; error: string } {
+  const workspaces = normalizeWorkspaceList(rawWorkspaces);
+  if (workspaces.length === 0) {
+    return { ok: false, error: "请至少选择一个允许访问的工作区目录" };
+  }
+  for (const ws of workspaces) {
+    const check = isBroadSystemWorkspacePath(ws);
+    if (check.broad) {
+      return { ok: false, error: `${check.reason}（${ws}）` };
+    }
+  }
+  if (policy.managed) {
+    if (policy.allowedWorkspaces.length === 0) {
+      return { ok: false, error: "单位策略未开放任何可远程访问的工作区" };
+    }
+    const forbidden = workspaces.filter((ws) => !isPathWithinWorkspaces(ws, policy.allowedWorkspaces));
+    if (forbidden.length > 0) {
+      return { ok: false, error: "所选工作区超出单位允许范围" };
+    }
+  }
+  return { ok: true, workspaces };
+}
+
+export function computePolicyCaps(
+  policy: EnterpriseRemotePolicy,
+  mode: ManagedPolicyMode,
+): RemotePolicyCaps {
+  if (mode === "managed-error") {
+    return {
+      managed: false,
+      maxGrantTtlHours: policy.maxGrantTtlHours,
+      maxActions: { ...DENIED_ALL_ACTIONS },
+      allowedWorkspaces: [],
+      allowCopyPreview: false,
+      allowDownloadOriginal: false,
+      allowShareOrExport: false,
+      watermarkEnabled: policy.watermarkEnabled,
+      approvalAuthorityTrusted: false,
+    };
+  }
+  const approvalTrusted = Boolean(policy.approvalAuthority?.trusted);
+  const allowCopyPreview = policy.managed
+    ? Boolean(policy.allowCopyPreview && policy.maxActions.copyContent)
+    : Boolean(policy.maxActions.copyContent);
+  const allowDownloadOriginal = Boolean(policy.managed && policy.allowDownloadOriginal && approvalTrusted);
+  const allowShareOrExport = Boolean(policy.managed && policy.allowShareOrExport && approvalTrusted);
+  return {
+    managed: Boolean(policy.managed),
+    maxGrantTtlHours: policy.maxGrantTtlHours,
+    maxActions: {
+      ...policy.maxActions,
+      downloadOriginal: false,
+      exportOrShare: false,
+      copyContent: allowCopyPreview,
+    },
+    allowedWorkspaces: policy.managed
+      ? policy.allowedWorkspaces.filter((ws) => !isBroadSystemWorkspacePath(ws).broad)
+      : [],
+    allowCopyPreview,
+    allowDownloadOriginal,
+    allowShareOrExport,
+    watermarkEnabled: policy.watermarkEnabled,
+    approvalAuthorityTrusted: approvalTrusted,
+  };
+}
+
 export function computeEffectiveGrant(
   policy: EnterpriseRemotePolicy,
   grant: RemoteDeviceGrant,
@@ -613,10 +748,12 @@ export function computeEffectiveGrant(
   for (const key of ALL_ACTION_KEYS) {
     actions[key] = Boolean(policy.maxActions[key]) && Boolean(grant.actions?.[key]);
   }
-  const trustOkForExport = Boolean(policy.approvalAuthority?.trusted);
-  actions.downloadOriginal = actions.downloadOriginal && policy.allowDownloadOriginal && trustOkForExport;
-  actions.exportOrShare = actions.exportOrShare && policy.allowShareOrExport && trustOkForExport;
-  actions.copyContent = actions.copyContent && (policy.managed ? policy.allowCopyPreview : true);
+  // 设备级静态授权永不提供常驻原件下载/外发开关；原件外发只能走单次文件审批接口
+  actions.downloadOriginal = false;
+  actions.exportOrShare = false;
+  actions.copyContent = Boolean(policy.maxActions.copyContent)
+    && Boolean(grant.actions?.copyContent)
+    && (policy.managed ? policy.allowCopyPreview : true);
 
   const policyCapClass = grant.deviceTrust === "managed-device"
     ? policy.maxClassificationManaged
@@ -626,13 +763,14 @@ export function computeEffectiveGrant(
     ? grantClass
     : policyCapClass;
 
+  const trustOkForExport = Boolean(policy.managed && policy.approvalAuthority?.trusted);
   return {
     workspaces,
     actions,
     maxClassification,
     watermarkEnabled: policy.watermarkEnabled,
-    allowDownloadOriginal: actions.downloadOriginal,
-    allowShareOrExport: actions.exportOrShare,
+    allowDownloadOriginal: Boolean(trustOkForExport && policy.allowDownloadOriginal),
+    allowShareOrExport: Boolean(trustOkForExport && policy.allowShareOrExport),
     allowCopyPreview: actions.copyContent,
     requireReauthForSensitive: policy.requireDeviceBiometricForSensitive,
   };

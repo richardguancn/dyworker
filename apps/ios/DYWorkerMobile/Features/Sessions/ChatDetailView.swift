@@ -12,6 +12,7 @@ struct ChatDetailView: View {
     @State private var didInitialScroll = false
     @State private var inspectedProcessMessage: ChatMessageItem?
     @State private var previewImageContext: ImagePreviewContext?
+    @State private var previewFileSource: FilePreviewSource?
 
     private var detail: SessionDetail? {
         store.sessionDetails[sessionId]
@@ -28,6 +29,30 @@ struct ChatDetailView: View {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 18) {
                         if let detail {
+                            if detail.isMixedSession == true {
+                                HStack(spacing: 10) {
+                                    Image(systemName: "shield.lefthalf.filled")
+                                        .foregroundStyle(.orange)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text("混合会话（已按策略隐藏受限内容）")
+                                            .font(.caption.weight(.semibold))
+                                        Text("可基于当前可见部分另开安全新会话。")
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    Spacer()
+                                    Button("新建安全会话") {
+                                        Task {
+                                            _ = await store.forkSafeSession(sessionId: sessionId)
+                                        }
+                                    }
+                                    .font(.caption2.weight(.semibold))
+                                    .buttonStyle(.bordered)
+                                }
+                                .padding(10)
+                                .background(Color.orange.opacity(0.1), in: RoundedRectangle(cornerRadius: 12))
+                            }
+
                             if detail.messages.isEmpty {
                                 ContentUnavailableView(
                                     "开始这个任务",
@@ -43,6 +68,8 @@ struct ChatDetailView: View {
                                     sessionId: sessionId,
                                     message: msg,
                                     isStreaming: isStreaming,
+                                    hasWorkspace: !detail.workspacePath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                                    allowCopy: store.allowCopyContent,
                                     onInspectProcess: { inspectedProcessMessage = $0 },
                                     onPreviewImage: { message, attachment, initialImage in
                                         previewImageContext = ImagePreviewContext(
@@ -51,6 +78,23 @@ struct ChatDetailView: View {
                                             attachment: attachment,
                                             initialImage: initialImage
                                         )
+                                    },
+                                    onPreviewFileAttachment: { message, attachment in
+                                        previewFileSource = .sessionAttachment(
+                                            sessionId: sessionId,
+                                            messageId: message.id,
+                                            attachment: attachment
+                                        )
+                                    },
+                                    onPreviewChangedFile: { change in
+                                        let ws = detail.workspacePath.trimmingCharacters(in: .whitespacesAndNewlines)
+                                        guard !ws.isEmpty else { return }
+                                        let name = URL(fileURLWithPath: change.path).lastPathComponent
+                                        previewFileSource = .workspaceFile(
+                                            workspacePath: ws,
+                                            filePath: change.path,
+                                            displayName: name
+                                        )
                                     }
                                 )
                                 .equatable()
@@ -58,11 +102,21 @@ struct ChatDetailView: View {
                             }
 
                             ForEach(detail.pendingApprovals) { action in
-                                InlineApprovalCard(action: action) { approved in
-                                    Task {
-                                        await store.resolveApproval(sessionId: sessionId, actionId: action.id, approved: approved)
+                                let subState = store.approvalSubmissionStates[action.id] ?? .idle
+                                InlineApprovalCard(
+                                    action: action,
+                                    submissionState: subState,
+                                    onDecision: { approved in
+                                        Task {
+                                            await store.resolveApproval(sessionId: sessionId, actionId: action.id, approved: approved)
+                                        }
+                                    },
+                                    onVerify: {
+                                        Task {
+                                            await store.verifyApprovalResult(sessionId: sessionId, actionId: action.id)
+                                        }
                                     }
-                                }
+                                )
                             }
 
                             ForEach(detail.pendingQuestions) { req in
@@ -172,6 +226,10 @@ struct ChatDetailView: View {
             FullScreenImagePreviewView(context: ctx)
                 .environment(store)
         }
+        .sheet(item: $previewFileSource) { source in
+            FilePreviewSheet(source: source)
+                .environment(store)
+        }
         .task(id: sessionId) {
             isLoading = true
             _ = await store.fetchSessionDetail(sessionId)
@@ -182,7 +240,7 @@ struct ChatDetailView: View {
     private var statusDotColor: Color {
         switch store.status {
         case .connected: return .green
-        case .connecting, .waitingForHost: return .orange
+        case .connecting, .waitingForHost, .pendingApproval: return .orange
         case .demo: return .blue
         case .disconnected, .error: return .red
         }
@@ -1262,27 +1320,22 @@ private struct MessageAttachmentThumbnailView: View {
     }
 }
 
-private func attachmentFileIconName(for name: String) -> String {
-    let ext = (name as NSString).pathExtension.lowercased()
-    switch ext {
-    case "pdf": return "doc.richtext.fill"
-    case "xls", "xlsx", "xlsm", "csv": return "tablecells.fill"
-    case "ppt", "pptx", "pptm": return "rectangle.on.rectangle.angled"
-    case "doc", "docx", "docm", "rtf", "txt", "md", "markdown": return "doc.text.fill"
-    case "zip", "tar", "gz", "rar", "7z": return "doc.zipper"
-    default: return "doc.fill"
-    }
-}
-
 private struct MessageRowView: View, Equatable {
     let sessionId: String
     let message: ChatMessageItem
     var isStreaming: Bool = false
+    var hasWorkspace: Bool = false
+    var allowCopy: Bool = false
     let onInspectProcess: (ChatMessageItem) -> Void
     let onPreviewImage: (ChatMessageItem, MessageAttachmentItem, UIImage?) -> Void
+    let onPreviewFileAttachment: (ChatMessageItem, MessageAttachmentItem) -> Void
+    let onPreviewChangedFile: (FileChangeSummary) -> Void
 
     static func == (lhs: MessageRowView, rhs: MessageRowView) -> Bool {
-        lhs.message == rhs.message && lhs.isStreaming == rhs.isStreaming
+        lhs.message == rhs.message
+            && lhs.isStreaming == rhs.isStreaming
+            && lhs.hasWorkspace == rhs.hasWorkspace
+            && lhs.allowCopy == rhs.allowCopy
     }
 
     private var isUser: Bool { message.role == "user" }
@@ -1355,29 +1408,39 @@ private struct MessageRowView: View, Equatable {
                 if !fileAttachments.isEmpty {
                     VStack(alignment: .trailing, spacing: 6) {
                         ForEach(fileAttachments) { att in
-                            HStack(spacing: 8) {
-                                Image(systemName: attachmentFileIconName(for: att.name))
-                                    .font(.title3)
-                                    .foregroundStyle(Color.accentColor)
-                                VStack(alignment: .leading, spacing: 1) {
-                                    Text(att.name)
-                                        .font(.subheadline.weight(.medium))
-                                        .foregroundStyle(.primary)
-                                        .lineLimit(1)
-                                    if !att.formattedSize.isEmpty {
-                                        Text(att.formattedSize)
-                                            .font(.caption2.monospacedDigit())
-                                            .foregroundStyle(.secondary)
+                            let iconInfo = FilePreviewCategory.iconInfo(for: att.name, isDirectory: false)
+                            Button {
+                                onPreviewFileAttachment(message, att)
+                            } label: {
+                                HStack(spacing: 8) {
+                                    Image(systemName: iconInfo.symbol)
+                                        .font(.title3)
+                                        .foregroundStyle(iconInfo.color)
+                                    VStack(alignment: .leading, spacing: 1) {
+                                        Text(att.name)
+                                            .font(.subheadline.weight(.medium))
+                                            .foregroundStyle(.primary)
+                                            .lineLimit(1)
+                                        if !att.formattedSize.isEmpty {
+                                            Text(att.formattedSize)
+                                                .font(.caption2.monospacedDigit())
+                                                .foregroundStyle(.secondary)
+                                        }
                                     }
+                                    Image(systemName: "chevron.right")
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(.tertiary)
                                 }
+                                .padding(.horizontal, 11)
+                                .padding(.vertical, 8)
+                                .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                        .stroke(Color(.separator).opacity(0.28), lineWidth: 0.5)
+                                )
                             }
-                            .padding(.horizontal, 11)
-                            .padding(.vertical, 8)
-                            .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                    .stroke(Color(.separator).opacity(0.28), lineWidth: 0.5)
-                            )
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("预览附件 \(att.name)")
                         }
                     }
                 } else if !hasVisualAttachments, let names = message.attachmentNames, !names.isEmpty {
@@ -1394,7 +1457,6 @@ private struct MessageRowView: View, Equatable {
                 if shouldShowTextBubble {
                     Text(message.text)
                         .font(.body)
-                        .textSelection(.enabled)
                         .foregroundStyle(.white)
                         .padding(.horizontal, 14)
                         .padding(.vertical, 10)
@@ -1422,7 +1484,7 @@ private struct MessageRowView: View, Equatable {
             }
 
             if !message.text.isEmpty {
-                MarkdownBlockView(content: message.text, cacheEnabled: !isStreaming)
+                MarkdownContentView(content: message.text, cacheEnabled: !isStreaming, allowCopy: allowCopy)
                     .equatable()
                     .frame(maxWidth: .infinity, alignment: .leading)
             } else if isStreaming {
@@ -1443,26 +1505,40 @@ private struct MessageRowView: View, Equatable {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
                         ForEach(changes, id: \.path) { change in
-                            HStack(spacing: 4) {
-                                Image(systemName: "doc.badge.gearshape")
-                                    .font(.caption2)
-                                Text(URL(fileURLWithPath: change.path).lastPathComponent)
-                                    .font(.caption2.weight(.medium))
-                                    .lineLimit(1)
-                                if change.added > 0 {
-                                    Text("+\(change.added)")
-                                        .font(.caption2.monospacedDigit())
-                                        .foregroundStyle(.green)
+                            Button {
+                                onPreviewChangedFile(change)
+                            } label: {
+                                HStack(spacing: 4) {
+                                    let iconInfo = FilePreviewCategory.iconInfo(for: change.path, isDirectory: false)
+                                    Image(systemName: iconInfo.symbol)
+                                        .font(.caption2)
+                                        .foregroundStyle(iconInfo.color)
+                                    Text(URL(fileURLWithPath: change.path).lastPathComponent)
+                                        .font(.caption2.weight(.medium))
+                                        .foregroundStyle(.primary)
+                                        .lineLimit(1)
+                                    if change.added > 0 {
+                                        Text("+\(change.added)")
+                                            .font(.caption2.monospacedDigit())
+                                            .foregroundStyle(.green)
+                                    }
+                                    if change.removed > 0 {
+                                        Text("-\(change.removed)")
+                                            .font(.caption2.monospacedDigit())
+                                            .foregroundStyle(.red)
+                                    }
                                 }
-                                if change.removed > 0 {
-                                    Text("-\(change.removed)")
-                                        .font(.caption2.monospacedDigit())
-                                        .foregroundStyle(.red)
-                                }
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 5)
+                                .background(Color(.secondarySystemBackground), in: Capsule())
+                                .overlay(
+                                    Capsule()
+                                        .strokeBorder(Color(.separator).opacity(0.28), lineWidth: 0.5)
+                                )
                             }
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .background(Color(.secondarySystemBackground), in: Capsule())
+                            .buttonStyle(.plain)
+                            .disabled(!hasWorkspace)
+                            .accessibilityLabel("预览文件 \(URL(fileURLWithPath: change.path).lastPathComponent)")
                         }
                     }
                 }
@@ -1484,218 +1560,16 @@ private struct MessageRowView: View, Equatable {
     }
 }
 
-private enum RenderedMarkdownBlock: Identifiable {
-    case code(id: Int, language: String, text: String)
-    case heading(id: Int, level: Int, attributed: AttributedString)
-    case quote(id: Int, attributed: AttributedString)
-    case listItem(id: Int, marker: String, attributed: AttributedString)
-    case paragraph(id: Int, attributed: AttributedString)
-
-    var id: Int {
-        switch self {
-        case .code(let id, _, _),
-             .heading(let id, _, _),
-             .quote(let id, _),
-             .listItem(let id, _, _),
-             .paragraph(let id, _):
-            return id
-        }
-    }
-}
-
-private final class CachedMarkdownBlocks {
-    let blocks: [RenderedMarkdownBlock]
-    init(_ blocks: [RenderedMarkdownBlock]) {
-        self.blocks = blocks
-    }
-}
-
-/// 缓存已完成消息的 Markdown 解析与 AttributedString 结果，避免滚动/交互时重复跑正则与解析。
-@MainActor
-private enum ParsedMarkdownCache {
-    private static let orderedListRegex = try! NSRegularExpression(pattern: #"^\d+\.\s+"#)
-    private static let cache: NSCache<NSString, CachedMarkdownBlocks> = {
-        let c = NSCache<NSString, CachedMarkdownBlocks>()
-        c.countLimit = 200
-        return c
-    }()
-
-    static func blocks(for raw: String, cacheEnabled: Bool) -> [RenderedMarkdownBlock] {
-        if cacheEnabled, let hit = cache.object(forKey: raw as NSString) {
-            return hit.blocks
-        }
-        let parsed = parseBlocks(raw)
-        if cacheEnabled {
-            cache.setObject(CachedMarkdownBlocks(parsed), forKey: raw as NSString)
-        }
-        return parsed
-    }
-
-    private static func makeAttributed(_ text: String) -> AttributedString {
-        if let attr = try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)) {
-            return attr
-        }
-        return AttributedString(text)
-    }
-
-    private static func parseBlocks(_ raw: String) -> [RenderedMarkdownBlock] {
-        var blocks: [RenderedMarkdownBlock] = []
-        var id = 0
-        let lines = raw.components(separatedBy: "\n")
-        var i = 0
-        var paraBuf: [String] = []
-
-        func flushPara() {
-            guard !paraBuf.isEmpty else { return }
-            let joined = paraBuf.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
-            if !joined.isEmpty {
-                blocks.append(.paragraph(id: id, attributed: makeAttributed(joined)))
-                id += 1
-            }
-            paraBuf.removeAll(keepingCapacity: true)
-        }
-
-        while i < lines.count {
-            let line = lines[i]
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
-
-            if trimmed.hasPrefix("```") {
-                flushPara()
-                let lang = String(trimmed.dropFirst(3)).trimmingCharacters(in: .whitespaces)
-                var codeLines: [String] = []
-                i += 1
-                while i < lines.count && !lines[i].trimmingCharacters(in: .whitespaces).hasPrefix("```") {
-                    codeLines.append(lines[i])
-                    i += 1
-                }
-                blocks.append(.code(id: id, language: lang, text: codeLines.joined(separator: "\n")))
-                id += 1
-                i += 1
-                continue
-            }
-
-            if trimmed.isEmpty {
-                flushPara()
-                i += 1
-                continue
-            }
-
-            if trimmed.hasPrefix("### ") {
-                flushPara()
-                blocks.append(.heading(id: id, level: 3, attributed: makeAttributed(String(trimmed.dropFirst(4)))))
-                id += 1
-            } else if trimmed.hasPrefix("## ") {
-                flushPara()
-                blocks.append(.heading(id: id, level: 2, attributed: makeAttributed(String(trimmed.dropFirst(3)))))
-                id += 1
-            } else if trimmed.hasPrefix("# ") {
-                flushPara()
-                blocks.append(.heading(id: id, level: 1, attributed: makeAttributed(String(trimmed.dropFirst(2)))))
-                id += 1
-            } else if trimmed.hasPrefix("> ") {
-                flushPara()
-                blocks.append(.quote(id: id, attributed: makeAttributed(String(trimmed.dropFirst(2)))))
-                id += 1
-            } else if trimmed.hasPrefix("- ") || trimmed.hasPrefix("* ") {
-                flushPara()
-                blocks.append(.listItem(id: id, marker: "•", attributed: makeAttributed(String(trimmed.dropFirst(2)))))
-                id += 1
-            } else if let match = orderedListRegex.firstMatch(in: trimmed, range: NSRange(trimmed.startIndex..., in: trimmed)),
-                      let range = Range(match.range, in: trimmed) {
-                flushPara()
-                let marker = String(trimmed[range]).trimmingCharacters(in: .whitespaces)
-                let body = String(trimmed[range.upperBound...])
-                blocks.append(.listItem(id: id, marker: marker, attributed: makeAttributed(body)))
-                id += 1
-            } else {
-                paraBuf.append(line)
-            }
-            i += 1
-        }
-        flushPara()
-        return blocks
-    }
-}
-
-private struct MarkdownBlockView: View, Equatable {
-    let content: String
-    var cacheEnabled: Bool = true
-
-    static func == (lhs: MarkdownBlockView, rhs: MarkdownBlockView) -> Bool {
-        lhs.content == rhs.content && lhs.cacheEnabled == rhs.cacheEnabled
-    }
-
-    var body: some View {
-        let blocks = ParsedMarkdownCache.blocks(for: content, cacheEnabled: cacheEnabled)
-        VStack(alignment: .leading, spacing: 8) {
-            ForEach(blocks) { block in
-                switch block {
-                case .code(_, let lang, let code):
-                    VStack(alignment: .leading, spacing: 0) {
-                        if !lang.isEmpty {
-                            Text(lang)
-                                .font(.caption2.monospaced())
-                                .foregroundStyle(.secondary)
-                                .padding(.horizontal, 12)
-                                .padding(.top, 8)
-                        }
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            Text(code)
-                                .font(.system(.footnote, design: .monospaced))
-                                .textSelection(.enabled)
-                                .foregroundStyle(.primary)
-                                .padding(12)
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-
-                case .heading(_, let level, let attr):
-                    Text(attr)
-                        .lineSpacing(4)
-                        .font(level == 1 ? .title3.bold() : (level == 2 ? .headline : .subheadline.bold()))
-                        .foregroundStyle(.primary)
-                        .padding(.top, 4)
-
-                case .quote(_, let attr):
-                    HStack(alignment: .top, spacing: 10) {
-                        RoundedRectangle(cornerRadius: 2)
-                            .fill(Color.secondary.opacity(0.45))
-                            .frame(width: 3)
-                        Text(attr)
-                            .lineSpacing(4)
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                    }
-                    .padding(.vertical, 2)
-
-                case .listItem(_, let marker, let attr):
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text(marker)
-                            .font(.subheadline.monospacedDigit())
-                            .foregroundStyle(.secondary)
-                        Text(attr)
-                            .lineSpacing(4)
-                            .font(.body)
-                            .foregroundStyle(.primary)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-
-                case .paragraph(_, let attr):
-                    Text(attr)
-                        .lineSpacing(4)
-                        .font(.body)
-                        .foregroundStyle(.primary)
-                        .textSelection(.enabled)
-                }
-            }
-        }
-    }
-}
-
 private struct InlineApprovalCard: View {
     let action: ApprovalAction
-    let onResolve: (Bool) -> Void
+    let submissionState: ApprovalSubmissionState
+    let onDecision: (Bool) -> Void
+    let onVerify: () -> Void
+
+    private var isSubmitting: Bool {
+        if case .submitting = submissionState { return true }
+        return false
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -1705,6 +1579,12 @@ private struct InlineApprovalCard: View {
                 Text("待审核操作")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.orange)
+                Spacer()
+                if let exp = action.binding?.expiresAt, !exp.isEmpty {
+                    Text("有时限")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
             }
             Text(action.title)
                 .font(.headline)
@@ -1713,29 +1593,72 @@ private struct InlineApprovalCard: View {
                 .padding(8)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(Color(.tertiarySystemBackground), in: RoundedRectangle(cornerRadius: 8))
+            if let diff = action.binding?.diffPreview, !diff.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("变更差异预览：")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    Text(diff)
+                        .font(.caption2.monospaced())
+                        .padding(6)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color(.systemBackground), in: RoundedRectangle(cornerRadius: 6))
+                }
+            }
+            if let recovery = action.binding?.recoveryPath, !recovery.isEmpty {
+                Text("已留存恢复备份：\(recovery)")
+                    .font(.caption2)
+                    .foregroundStyle(.green)
+            }
             if let impact = action.impact, !impact.isEmpty {
                 Text(impact)
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
+            switch submissionState {
+            case .idle:
+                EmptyView()
+            case .submitting:
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.small)
+                    Text("正在等待电脑端确认…")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            case .confirmed(let msg):
+                Text(msg)
+                    .font(.caption)
+                    .foregroundStyle(.green)
+            case .unconfirmed(let msg):
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("未确认：\(msg)")
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                    Button("核对结果", action: onVerify)
+                        .font(.caption.weight(.semibold))
+                        .buttonStyle(.bordered)
+                }
+            }
             HStack(spacing: 10) {
                 Button(role: .destructive) {
-                    onResolve(false)
+                    onDecision(false)
                 } label: {
                     Text("拒绝")
                         .frame(maxWidth: .infinity)
                         .fontWeight(.semibold)
                 }
                 .buttonStyle(.bordered)
+                .disabled(isSubmitting)
 
                 Button {
-                    onResolve(true)
+                    onDecision(true)
                 } label: {
                     Text("允许执行")
                         .frame(maxWidth: .infinity)
                         .fontWeight(.semibold)
                 }
                 .buttonStyle(.borderedProminent)
+                .disabled(isSubmitting)
             }
         }
         .padding(14)

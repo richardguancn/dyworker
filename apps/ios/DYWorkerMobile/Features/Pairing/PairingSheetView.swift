@@ -68,6 +68,35 @@ struct PairingSheetView: View {
                         }
                     }
                     .padding(.vertical, 4)
+
+                    if !store.pendingApprovalMessage.isEmpty {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(store.pendingApprovalMessage)
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.orange)
+                            if let fp = store.pendingDeviceFingerprint, !fp.isEmpty {
+                                Text("请与电脑端核对设备指纹：\(fp)")
+                                    .font(.caption2.monospaced())
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .padding(.vertical, 4)
+                    }
+
+                    if store.needsScopeUpgrade {
+                        Text("此设备为旧版本配对，请在电脑端「设置 → App 远程连接」补选允许访问的工作区。")
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                    }
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("设备状态：\(store.securityManager.trustLevel.displayLabel)")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        Text(store.securityManager.trustLevel.boundaryNote)
+                            .font(.caption2)
+                            .foregroundStyle(.tertiary)
+                    }
                 }
 
                 // MARK: - 方案 C：IAM 统一账号登录 + 同账号在线电脑自动发现
@@ -367,6 +396,10 @@ struct PairingSheetView: View {
     }
 
     private func connectHost(_ host: AccountHostSummary) async {
+        if !store.isDemoMode && store.activeHostId == host.hostId && store.status.isOnline {
+            dismiss()
+            return
+        }
         isIamBusy = true
         iamError = ""
         defer { isIamBusy = false }

@@ -981,11 +981,11 @@ export function SettingsDialog({
           <input
             type="url"
             value={draft.updateUrl}
-            placeholder="https://59.33.255.205/dyworker-updates/"
+            placeholder="https://www.xxx.com/dyworker/"
             onChange={(event) => setDraft({ ...draft, updateUrl: event.target.value })}
           />
         </label>
-        <p className="dialog-note">默认使用单位自建升级服务器（https://59.33.255.205/dyworker-updates/）。也可以改成 GitHub 仓库地址（https://github.com/组织名/仓库名）；GitHub 来源按 v + 版本号的标签检查发布版本，例如 v0.1.17。</p>
+        <p className="dialog-note">默认使用单位自建升级服务器（https://www.xxx.com/dyworker/）。也可以改成 GitHub 仓库地址（https://github.com/组织名/仓库名）；GitHub 来源按 v + 版本号的标签检查发布版本，例如 v0.1.17。</p>
         </>)}
         {tab === "telemetry" && (
           <TelemetrySettingsSection draft={draft} setDraft={setDraft} />

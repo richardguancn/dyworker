@@ -13,9 +13,12 @@ import { decryptJson, deriveSharedKey, encryptJson, generateX25519KeyPair } from
 import { createRemoteRelayManager } from "../builtin-plugins/dyworker-remote-relay/host/remote-relay.mts";
 import { createDesktopRemoteRelayHandlers } from "../builtin-plugins/dyworker-remote-relay/host/remote-relay-desktop.mts";
 import {
+  computePolicyCaps,
   DEFAULT_PERSONAL_POLICY,
+  isBroadSystemWorkspacePath,
   parseEnterprisePolicy,
   resolveManagedPolicy,
+  validateGrantWorkspaces,
   validateManagedRelayUrl,
 } from "../builtin-plugins/dyworker-remote-relay/host/remote-security.mts";
 import {
@@ -792,6 +795,191 @@ test("Phase 4: structured audit log contains no plaintext/keys; anomaly threshol
     assert.ok(!disk.includes("sk-1234567890"), "审计日志不得记录密钥");
     assert.ok(triggered && triggered.deviceId === "dev-1");
     assert.ok(logger.getAlerts().length >= 1);
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("Hardening: broad workspace rejection, static download/export denial, policyCaps exposure, and UI guardrails", async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "dyworker-hardening-"));
+  const wsA = path.join(tmpDir, "project-alpha");
+  const wsB = path.join(tmpDir, "project-beta");
+  await fs.mkdir(wsA, { recursive: true });
+  await fs.mkdir(wsB, { recursive: true });
+
+  try {
+    // 1. 宽泛目录拦截：拒绝根目录、系统目录、用户主目录及 tmpdir 根自身，放行具体项目子目录
+    const rootPath = path.parse(tmpDir).root;
+    assert.equal(isBroadSystemWorkspacePath(rootPath).broad, true);
+    assert.equal(isBroadSystemWorkspacePath(os.homedir()).broad, true);
+    assert.equal(isBroadSystemWorkspacePath(os.tmpdir()).broad, true);
+    if (process.platform === "darwin") {
+      assert.equal(isBroadSystemWorkspacePath("/Users").broad, true);
+    }
+    assert.equal(isBroadSystemWorkspacePath(wsA).broad, false);
+
+    assert.equal(validateGrantWorkspaces([rootPath], DEFAULT_PERSONAL_POLICY).ok, false);
+    assert.equal(validateGrantWorkspaces([os.homedir()], DEFAULT_PERSONAL_POLICY).ok, false);
+    assert.equal(validateGrantWorkspaces([os.tmpdir()], DEFAULT_PERSONAL_POLICY).ok, false);
+    const validRes = validateGrantWorkspaces([wsA], DEFAULT_PERSONAL_POLICY);
+    assert.equal(validRes.ok, true);
+
+    // 2. 个人模式：policyCaps.managed === false，且静态设备授权强制关闭 downloadOriginal / exportOrShare
+    const personalStateFile = path.join(tmpDir, "personal-state.json");
+    const personalMgr = createRemoteRelayManager({
+      stateFile: personalStateFile,
+      appVersion: "0.5.0",
+      allowPlaintextSecretsForTests: true,
+      readSettings: async () => ({ remoteRelay: { enabled: false } }),
+      getHostInfo: async () => ({}), listSessions: async () => [], getSession: async () => null,
+      createSession: async () => ({}), sendAgentPrompt: async () => ({}), cancelAgent: async () => ({}),
+      resolveApproval: async () => ({}), resolveQuestion: async () => ({}), listInbox: async () => [],
+      resolveInbox: async () => ({}), listWorkspaceFiles: async () => [], readWorkspaceFile: async () => ({ path: "", name: "", size: 0 }),
+    });
+    await personalMgr.start();
+    const pCaps = personalMgr.getState().policyCaps;
+    assert.equal(pCaps.managed, false);
+    assert.equal(pCaps.allowDownloadOriginal, false);
+    assert.equal(pCaps.allowShareOrExport, false);
+    await personalMgr.stop();
+
+    // 3. 即使恶意请求在 grant.actions 中传入 downloadOriginal: true / exportOrShare: true，仍必须强制置为 false
+    const devKeys = generateX25519KeyPair();
+    const seededFile = path.join(tmpDir, "seeded-state.json");
+    const hostKeys = generateX25519KeyPair();
+    await fs.writeFile(seededFile, JSON.stringify({
+      hostId: "hard-h1",
+      hostSecret: "b".repeat(64),
+      privateKeyPem: hostKeys.privateKeyPem,
+      publicKeyBase64: hostKeys.publicKeyBase64,
+      devices: [{
+        deviceId: "dev-hard",
+        deviceName: "测试手机",
+        publicKey: devKeys.publicKeyBase64,
+        tokenHash: "c".repeat(64),
+        pairedAt: "2026-01-01T00:00:00Z",
+        grant: {
+          issuer: "",
+          userSub: "",
+          hostId: "hard-h1",
+          hostFingerprint: "fp-1",
+          deviceId: "dev-hard",
+          publicKey: devKeys.publicKeyBase64,
+          deviceName: "测试手机",
+          status: "approved",
+          workspaces: [wsA],
+          actions: { viewSessions: true, browseFiles: true, previewFiles: true, downloadOriginal: true, exportOrShare: true },
+          maxClassification: "internal",
+          deviceTrust: "personal-phone",
+          grantVersion: 1,
+        },
+      }],
+    }), "utf8");
+
+    const seededMgr = createRemoteRelayManager({
+      stateFile: seededFile,
+      appVersion: "0.5.0",
+      allowPlaintextSecretsForTests: true,
+      managedPolicyProvider: async () => ({
+        managed: true,
+        orgName: "虚构安全单位",
+        policyVersion: "2026.2",
+        enforceTls: true,
+        allowedRelayOrigins: ["https://relay.corp.example"],
+        requireIam: true,
+        allowedIssuers: ["https://iam.corp.example"],
+        allowedWorkspaces: [wsA],
+        maxGrantTtlHours: 72,
+        allowCopyPreview: false,
+        allowDownloadOriginal: true,
+        allowShareOrExport: true,
+        approvalAuthority: { trusted: true, source: "oa" },
+        maxActions: {
+          viewSessions: true,
+          sendMessages: false,
+          createSessions: false,
+          uploadAttachments: false,
+          cancelTasks: false,
+          browseFiles: true,
+          previewFiles: true,
+          approveTasks: false,
+          downloadOriginal: true,
+          exportOrShare: true,
+          copyContent: false,
+        },
+      }),
+      readSettings: async () => ({ remoteRelay: { enabled: false } }),
+      getHostInfo: async () => ({}), listSessions: async () => [], getSession: async () => null,
+      createSession: async () => ({}), sendAgentPrompt: async () => ({}), cancelAgent: async () => ({}),
+      resolveApproval: async () => ({}), resolveQuestion: async () => ({}), listInbox: async () => [],
+      resolveInbox: async () => ({}), listWorkspaceFiles: async () => [], readWorkspaceFile: async () => ({ path: "", name: "", size: 0 }),
+    });
+    await seededMgr.start();
+
+    const mState = seededMgr.getState();
+    assert.equal(mState.managementMode, "managed");
+    assert.equal(mState.policyCaps.managed, true);
+    assert.equal(mState.policyCaps.maxGrantTtlHours, 72);
+    assert.equal(mState.policyCaps.allowCopyPreview, false);
+    assert.equal(mState.policyCaps.allowDownloadOriginal, true);
+    assert.equal(mState.policyCaps.maxActions.sendMessages, false);
+    assert.equal(mState.policyCaps.maxActions.downloadOriginal, false);
+    assert.equal(mState.policyCaps.maxActions.exportOrShare, false);
+    assert.deepEqual(mState.policyCaps.allowedWorkspaces, [wsA]);
+
+    // 尝试越界或宽泛目录更新必须报错
+    await assert.rejects(() => seededMgr.updateDeviceGrant("dev-hard", { workspaces: [wsB] }), /超出单位允许范围/);
+    await assert.rejects(() => seededMgr.updateDeviceGrant("dev-hard", { workspaces: [os.homedir()] }), /禁止直接授权/);
+
+    // 尝试强开 downloadOriginal / exportOrShare / copyContent / sendMessages 均被裁剪为 false
+    const updated = await seededMgr.updateDeviceGrant("dev-hard", {
+      workspaces: [wsA],
+      ttlHours: 999,
+      actions: {
+        viewSessions: true,
+        sendMessages: true,
+        createSessions: true,
+        uploadAttachments: true,
+        cancelTasks: true,
+        browseFiles: true,
+        previewFiles: true,
+        approveTasks: true,
+        downloadOriginal: true,
+        exportOrShare: true,
+        copyContent: true,
+      },
+    });
+    const dev = updated.devices.find((d) => d.deviceId === "dev-hard");
+    assert.equal(dev.actions.downloadOriginal, false);
+    assert.equal(dev.actions.exportOrShare, false);
+    assert.equal(dev.actions.copyContent, false);
+    assert.equal(dev.actions.sendMessages, false);
+
+    // 落盘 JSON 中同样不得出现 downloadOriginal: true 或 exportOrShare: true
+    const persisted = JSON.parse(await fs.readFile(seededFile, "utf8"));
+    const savedGrant = persisted.devices[0].grant;
+    assert.equal(savedGrant.actions.downloadOriginal, false);
+    assert.equal(savedGrant.actions.exportOrShare, false);
+    assert.equal(savedGrant.actions.copyContent, false);
+    assert.equal(savedGrant.actions.sendMessages, false);
+
+    // managed-error 模式下 policyCaps 必须全禁
+    const errCaps = computePolicyCaps(DEFAULT_PERSONAL_POLICY, "managed-error");
+    assert.equal(errCaps.allowCopyPreview, false);
+    assert.equal(errCaps.maxActions.viewSessions, false);
+    assert.equal(errCaps.maxActions.previewFiles, false);
+
+    await seededMgr.stop();
+
+    // 4. UI 源码与编译产物检查：不得再出现自由路径输入框与「下载原件」「外发/分享」复选框
+    const cardSrc = await fs.readFile(path.resolve("builtin-plugins/dyworker-remote-relay/src/RemoteRelayCard.tsx"), "utf8");
+    const clientBundle = await fs.readFile(path.resolve("builtin-plugins/dyworker-remote-relay/client.js"), "utf8");
+    assert.ok(!cardSrc.includes("/Users/你/项目甲"), "源码不得包含自由输入任意路径的占位框");
+    assert.ok(!cardSrc.includes('label: "下载原件"'), "源码不得包含设备级下载原件勾选框");
+    assert.ok(!cardSrc.includes('label: "外发/分享"'), "源码不得包含设备级外发/分享勾选框");
+    assert.ok(!clientBundle.includes("/Users/你/项目甲"), "构建产物不得包含自由输入任意路径占位框");
+    assert.ok(!clientBundle.includes('label:"下载原件"'), "构建产物不得包含设备级下载原件勾选框");
+    assert.ok(!clientBundle.includes('label:"外发/分享"'), "构建产物不得包含设备级外发/分享勾选框");
   } finally {
     await fs.rm(tmpDir, { recursive: true, force: true });
   }

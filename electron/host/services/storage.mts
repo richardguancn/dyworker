@@ -33,6 +33,15 @@ export class StorageService extends Service {
     this.safeStorage = config.safeStorage;
   }
 
+  /** 当前系统的安全存储是否已就绪（Electron app.whenReady() 之前为 false） */
+  isReady(): boolean {
+    try {
+      return this.safeStorage?.isReady ? Boolean(this.safeStorage.isReady()) : true;
+    } catch {
+      return false;
+    }
+  }
+
   /** 当前系统的安全存储（Electron safeStorage）是否可用 */
   isEncryptionAvailable(): boolean {
     try {

@@ -324,6 +324,7 @@ const safeStorageForHost = process.env.DYWORKER_SKIP_SAFE_STORAGE
       decryptString: (buffer: Buffer) => Buffer.from(buffer).toString("utf8"),
     }
   : {
+      isReady: () => app.isReady(),
       isEncryptionAvailable: () => {
         if (!app.isReady()) {
           console.error("[dyworker] 拒绝在 app.whenReady() 之前调用 safeStorage.isEncryptionAvailable()");
@@ -366,6 +367,7 @@ const ctx = await createHost({
       if (!mainWindow || mainWindow.isDestroyed()) app.emit("activate");
       if (!mainWindow || mainWindow.isDestroyed()) return;
       if (mainWindow.isMinimized()) mainWindow.restore();
+      if (process.platform === "darwin") app.focus({ steal: true });
       mainWindow.show();
       mainWindow.focus();
     },
@@ -2477,6 +2479,8 @@ ipcMain.on("window:set-ignore-mouse", (event, _ignore) => {
 app.whenReady().then(async () => {
   const failedBookmarks = await macStoreFileAccess.restore();
   if (failedBookmarks.length) console.warn(`[dyworker] ${failedBookmarks.length} 个工作区需要重新选择以恢复文件授权`);
+  // app.whenReady() 之后 safeStorage 才可用，通知等待安全存储的内置插件（如 dyworker-oauth）恢复凭证。
+  ctx.emit("host/app-ready");
   // 插件客户端 bundle 协议：dyworker-plugin://client/<条目id>/<序号>
   protocol.handle("dyworker-plugin", async (request) => {
     const notFound = (message) => new Response(`// ${message}\n`, {

@@ -47,7 +47,7 @@ struct ConnectionStatusPill: View {
     private var dotColor: Color {
         switch store.status {
         case .connected: return .green
-        case .connecting, .waitingForHost: return .orange
+        case .connecting, .waitingForHost, .pendingApproval: return .orange
         case .demo: return .blue
         case .disconnected, .error: return .red
         }

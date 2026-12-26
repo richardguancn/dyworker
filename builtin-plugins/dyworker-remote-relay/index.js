@@ -1,13 +1,14 @@
 // 生成物：由 scripts/build-plugins.mjs 从 host/index.* 打包而来，请勿手改。
 
 // builtin-plugins/dyworker-remote-relay/host/index.mts
+import { promises as fs7 } from "node:fs";
 import path7 from "node:path";
 
 // builtin-plugins/dyworker-remote-relay/host/remote-relay.mts
 import { execFile } from "node:child_process";
 import crypto4 from "node:crypto";
 import { promises as fs3 } from "node:fs";
-import os from "node:os";
+import os2 from "node:os";
 import path3 from "node:path";
 import { promisify } from "node:util";
 
@@ -80,6 +81,7 @@ function decryptJson(key, envelope) {
 // builtin-plugins/dyworker-remote-relay/host/remote-security.mts
 import crypto2 from "node:crypto";
 import { promises as fs } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 var CLASSIFICATION_RANK = {
   public: 0,
@@ -482,6 +484,113 @@ async function resolveManagedPolicy({
     source
   };
 }
+var BROAD_POSIX_PATHS = /* @__PURE__ */ new Set([
+  "/Users",
+  "/home",
+  "/Volumes",
+  "/System",
+  "/Library",
+  "/Applications",
+  "/etc",
+  "/var",
+  "/private",
+  "/private/var",
+  "/private/etc",
+  "/usr",
+  "/bin",
+  "/sbin",
+  "/opt",
+  "/tmp",
+  "/private/tmp"
+]);
+var BROAD_WIN_PATHS = /* @__PURE__ */ new Set([
+  "c:\\users",
+  "c:\\windows",
+  "c:\\program files",
+  "c:\\program files (x86)",
+  "c:\\programdata"
+]);
+function isBroadSystemWorkspacePath(rawPath) {
+  const norm = normalizeWorkspacePath(rawPath);
+  if (!norm) {
+    return { broad: true, reason: "\u5DE5\u4F5C\u533A\u8DEF\u5F84\u4E0D\u80FD\u4E3A\u7A7A" };
+  }
+  const root = path.parse(norm).root;
+  const isWin = process.platform === "win32" || /^[a-zA-Z]:[\\/]/.test(norm);
+  const cmp = isWin ? norm.toLowerCase() : norm;
+  if (norm === root) {
+    return { broad: true, reason: "\u7981\u6B62\u76F4\u63A5\u6388\u6743\u6839\u76EE\u5F55\u3001\u7CFB\u7EDF\u76EE\u5F55\u6216\u7528\u6237\u4E3B\u76EE\u5F55\uFF0C\u8BF7\u9009\u62E9\u5177\u4F53\u9879\u76EE\u6587\u4EF6\u5939" };
+  }
+  const homeNorm = normalizeWorkspacePath(os.homedir());
+  if (homeNorm && cmp === (isWin ? homeNorm.toLowerCase() : homeNorm)) {
+    return { broad: true, reason: "\u7981\u6B62\u76F4\u63A5\u6388\u6743\u6839\u76EE\u5F55\u3001\u7CFB\u7EDF\u76EE\u5F55\u6216\u7528\u6237\u4E3B\u76EE\u5F55\uFF0C\u8BF7\u9009\u62E9\u5177\u4F53\u9879\u76EE\u6587\u4EF6\u5939" };
+  }
+  const tmpNorm = normalizeWorkspacePath(os.tmpdir());
+  if (tmpNorm && cmp === (isWin ? tmpNorm.toLowerCase() : tmpNorm)) {
+    return { broad: true, reason: "\u7981\u6B62\u76F4\u63A5\u6388\u6743\u6839\u76EE\u5F55\u3001\u7CFB\u7EDF\u76EE\u5F55\u6216\u7528\u6237\u4E3B\u76EE\u5F55\uFF0C\u8BF7\u9009\u62E9\u5177\u4F53\u9879\u76EE\u6587\u4EF6\u5939" };
+  }
+  if (BROAD_POSIX_PATHS.has(norm) || BROAD_WIN_PATHS.has(cmp)) {
+    return { broad: true, reason: "\u7981\u6B62\u76F4\u63A5\u6388\u6743\u6839\u76EE\u5F55\u3001\u7CFB\u7EDF\u76EE\u5F55\u6216\u7528\u6237\u4E3B\u76EE\u5F55\uFF0C\u8BF7\u9009\u62E9\u5177\u4F53\u9879\u76EE\u6587\u4EF6\u5939" };
+  }
+  return { broad: false };
+}
+function validateGrantWorkspaces(rawWorkspaces, policy) {
+  const workspaces = normalizeWorkspaceList(rawWorkspaces);
+  if (workspaces.length === 0) {
+    return { ok: false, error: "\u8BF7\u81F3\u5C11\u9009\u62E9\u4E00\u4E2A\u5141\u8BB8\u8BBF\u95EE\u7684\u5DE5\u4F5C\u533A\u76EE\u5F55" };
+  }
+  for (const ws of workspaces) {
+    const check = isBroadSystemWorkspacePath(ws);
+    if (check.broad) {
+      return { ok: false, error: `${check.reason}\uFF08${ws}\uFF09` };
+    }
+  }
+  if (policy.managed) {
+    if (policy.allowedWorkspaces.length === 0) {
+      return { ok: false, error: "\u5355\u4F4D\u7B56\u7565\u672A\u5F00\u653E\u4EFB\u4F55\u53EF\u8FDC\u7A0B\u8BBF\u95EE\u7684\u5DE5\u4F5C\u533A" };
+    }
+    const forbidden = workspaces.filter((ws) => !isPathWithinWorkspaces(ws, policy.allowedWorkspaces));
+    if (forbidden.length > 0) {
+      return { ok: false, error: "\u6240\u9009\u5DE5\u4F5C\u533A\u8D85\u51FA\u5355\u4F4D\u5141\u8BB8\u8303\u56F4" };
+    }
+  }
+  return { ok: true, workspaces };
+}
+function computePolicyCaps(policy, mode) {
+  if (mode === "managed-error") {
+    return {
+      managed: false,
+      maxGrantTtlHours: policy.maxGrantTtlHours,
+      maxActions: { ...DENIED_ALL_ACTIONS },
+      allowedWorkspaces: [],
+      allowCopyPreview: false,
+      allowDownloadOriginal: false,
+      allowShareOrExport: false,
+      watermarkEnabled: policy.watermarkEnabled,
+      approvalAuthorityTrusted: false
+    };
+  }
+  const approvalTrusted = Boolean(policy.approvalAuthority?.trusted);
+  const allowCopyPreview = policy.managed ? Boolean(policy.allowCopyPreview && policy.maxActions.copyContent) : Boolean(policy.maxActions.copyContent);
+  const allowDownloadOriginal = Boolean(policy.managed && policy.allowDownloadOriginal && approvalTrusted);
+  const allowShareOrExport = Boolean(policy.managed && policy.allowShareOrExport && approvalTrusted);
+  return {
+    managed: Boolean(policy.managed),
+    maxGrantTtlHours: policy.maxGrantTtlHours,
+    maxActions: {
+      ...policy.maxActions,
+      downloadOriginal: false,
+      exportOrShare: false,
+      copyContent: allowCopyPreview
+    },
+    allowedWorkspaces: policy.managed ? policy.allowedWorkspaces.filter((ws) => !isBroadSystemWorkspacePath(ws).broad) : [],
+    allowCopyPreview,
+    allowDownloadOriginal,
+    allowShareOrExport,
+    watermarkEnabled: policy.watermarkEnabled,
+    approvalAuthorityTrusted: approvalTrusted
+  };
+}
 function computeEffectiveGrant(policy, grant) {
   const grantWorkspaces = normalizeWorkspaceList(grant.workspaces);
   let workspaces;
@@ -494,20 +603,20 @@ function computeEffectiveGrant(policy, grant) {
   for (const key of ALL_ACTION_KEYS) {
     actions[key] = Boolean(policy.maxActions[key]) && Boolean(grant.actions?.[key]);
   }
-  const trustOkForExport = Boolean(policy.approvalAuthority?.trusted);
-  actions.downloadOriginal = actions.downloadOriginal && policy.allowDownloadOriginal && trustOkForExport;
-  actions.exportOrShare = actions.exportOrShare && policy.allowShareOrExport && trustOkForExport;
-  actions.copyContent = actions.copyContent && (policy.managed ? policy.allowCopyPreview : true);
+  actions.downloadOriginal = false;
+  actions.exportOrShare = false;
+  actions.copyContent = Boolean(policy.maxActions.copyContent) && Boolean(grant.actions?.copyContent) && (policy.managed ? policy.allowCopyPreview : true);
   const policyCapClass = grant.deviceTrust === "managed-device" ? policy.maxClassificationManaged : policy.maxClassificationPersonal;
   const grantClass = normalizeClassification(grant.maxClassification, "internal");
   const maxClassification = CLASSIFICATION_RANK[grantClass] <= CLASSIFICATION_RANK[policyCapClass] ? grantClass : policyCapClass;
+  const trustOkForExport = Boolean(policy.managed && policy.approvalAuthority?.trusted);
   return {
     workspaces,
     actions,
     maxClassification,
     watermarkEnabled: policy.watermarkEnabled,
-    allowDownloadOriginal: actions.downloadOriginal,
-    allowShareOrExport: actions.exportOrShare,
+    allowDownloadOriginal: Boolean(trustOkForExport && policy.allowDownloadOriginal),
+    allowShareOrExport: Boolean(trustOkForExport && policy.allowShareOrExport),
     allowCopyPreview: actions.copyContent,
     requireReauthForSensitive: policy.requireDeviceBiometricForSensitive
   };
@@ -797,7 +906,7 @@ function detectMachineFingerprint(platform = process.platform) {
   machineFingerprintCache.set(platform, task);
   return task;
 }
-function pickLanIPv4(interfaces = os.networkInterfaces()) {
+function pickLanIPv4(interfaces = os2.networkInterfaces()) {
   const candidates = [];
   for (const [name2, list] of Object.entries(interfaces || {})) {
     if (!Array.isArray(list)) continue;
@@ -815,7 +924,7 @@ function pickLanIPv4(interfaces = os.networkInterfaces()) {
   candidates.sort((a, b) => b.score - a.score || a.name.localeCompare(b.name));
   return candidates[0]?.address || "";
 }
-function resolveQrRelayUrl(effectiveUrl, interfaces = os.networkInterfaces()) {
+function resolveQrRelayUrl(effectiveUrl, interfaces = os2.networkInterfaces()) {
   const raw = String(effectiveUrl || "").trim();
   if (!raw) return "";
   try {
@@ -954,7 +1063,7 @@ function createRemoteRelayManager(deps) {
   let authIssuer = "";
   let lastAuthKey = "";
   const defaultRelayUrl = String(deps.defaultRelayUrl ?? process.env.DYWORKER_DEFAULT_RELAY_URL ?? "").trim();
-  let hostName = os.hostname() || "DYWorker \u684C\u9762\u7AEF";
+  let hostName = os2.hostname() || "DYWorker \u684C\u9762\u7AEF";
   let connected = false;
   let connecting = false;
   let stopped = false;
@@ -1382,26 +1491,21 @@ function createRemoteRelayManager(deps) {
     }
   }
   function buildDeviceGrantFromInput(base, input) {
-    const workspaces = normalizeWorkspaceList(input.workspaces);
-    if (workspaces.length === 0) {
-      throw new Error("\u8BF7\u81F3\u5C11\u9009\u62E9\u4E00\u4E2A\u5141\u8BB8\u8BBF\u95EE\u7684\u5DE5\u4F5C\u533A\u76EE\u5F55");
+    const wsCheck = validateGrantWorkspaces(input.workspaces, activePolicy);
+    if (wsCheck.ok === false) {
+      throw new Error(wsCheck.error);
     }
-    if (activePolicy.managed) {
-      if (activePolicy.allowedWorkspaces.length === 0) {
-        throw new Error("\u5355\u4F4D\u7B56\u7565\u672A\u5F00\u653E\u4EFB\u4F55\u53EF\u8FDC\u7A0B\u8BBF\u95EE\u7684\u5DE5\u4F5C\u533A");
-      }
-      const forbidden = workspaces.filter((ws2) => !isPathWithinWorkspaces(ws2, activePolicy.allowedWorkspaces));
-      if (forbidden.length > 0) {
-        throw new Error("\u6240\u9009\u5DE5\u4F5C\u533A\u8D85\u51FA\u5355\u4F4D\u5141\u8BB8\u8303\u56F4");
-      }
-    }
+    const workspaces = wsCheck.workspaces;
     const requestedExpires = input.expiresAt ? input.expiresAt : input.ttlHours && input.ttlHours > 0 ? new Date(Date.now() + input.ttlHours * 36e5).toISOString() : void 0;
     const expiresAt = clampGrantExpiry(requestedExpires, activePolicy);
+    const caps = computePolicyCaps(activePolicy, policyMode);
     const rawActions = normalizeActions(input.actions, DEFAULT_DAILY_ACTIONS);
-    const trustOk = Boolean(activePolicy.approvalAuthority?.trusted);
-    rawActions.downloadOriginal = Boolean(rawActions.downloadOriginal && activePolicy.allowDownloadOriginal && trustOk);
-    rawActions.exportOrShare = Boolean(rawActions.exportOrShare && activePolicy.allowShareOrExport && trustOk);
-    rawActions.copyContent = Boolean(rawActions.copyContent && (activePolicy.managed ? activePolicy.allowCopyPreview : true));
+    for (const key of ALL_ACTION_KEYS) {
+      rawActions[key] = Boolean(rawActions[key]) && Boolean(caps.maxActions[key]);
+    }
+    rawActions.downloadOriginal = false;
+    rawActions.exportOrShare = false;
+    rawActions.copyContent = Boolean(rawActions.copyContent && caps.allowCopyPreview);
     return {
       issuer: base.issuer,
       userSub: base.userSub,
@@ -1490,6 +1594,7 @@ function createRemoteRelayManager(deps) {
       connecting,
       lastError,
       managementMode: policyMode,
+      policyCaps: computePolicyCaps(activePolicy, policyMode),
       ...activePolicy.managed ? { orgName: activePolicy.orgName, policyVersion: activePolicy.policyVersion } : {},
       ...policyError ? { policyError } : {},
       ...secretStorageLocked ? { secretStorageLocked: true } : {},
@@ -1644,7 +1749,7 @@ function createRemoteRelayManager(deps) {
       case "files.requestExport":
       case "files.approveExport":
       case "files.downloadApproved":
-        return "downloadOriginal";
+        return "previewFiles";
       default:
         return void 0;
     }
@@ -1865,14 +1970,23 @@ function createRemoteRelayManager(deps) {
         }, caller);
       }
       case "files.requestExport": {
+        if (!caller.effective.allowDownloadOriginal || !caller.policy.approvalAuthority?.trusted) {
+          throw Object.assign(new Error("\u5F53\u524D\u672A\u542F\u7528\u7ECF\u53EF\u4FE1\u5355\u4F4D\u5BA1\u6279\u7684\u539F\u4EF6\u5916\u53D1\u4E0E\u4E0B\u8F7D\u80FD\u529B"), { code: "ORIGINAL_DOWNLOAD_DISABLED" });
+        }
         if (!deps.requestFileExport) throw new Error("\u5F53\u524D\u672A\u542F\u7528\u539F\u4EF6\u5916\u53D1\u5BA1\u6279\u670D\u52A1");
         return deps.requestFileExport(params, caller);
       }
       case "files.approveExport": {
+        if (!caller.effective.allowDownloadOriginal || !caller.policy.approvalAuthority?.trusted) {
+          throw Object.assign(new Error("\u5F53\u524D\u672A\u542F\u7528\u7ECF\u53EF\u4FE1\u5355\u4F4D\u5BA1\u6279\u7684\u539F\u4EF6\u5916\u53D1\u4E0E\u4E0B\u8F7D\u80FD\u529B"), { code: "ORIGINAL_DOWNLOAD_DISABLED" });
+        }
         if (!deps.approveFileExport) throw new Error("\u5F53\u524D\u672A\u63A5\u5165\u53EF\u4FE1\u5916\u53D1\u5BA1\u6279\u6E90");
         return deps.approveFileExport(params, caller);
       }
       case "files.downloadApproved": {
+        if (!caller.effective.allowDownloadOriginal || !caller.policy.approvalAuthority?.trusted) {
+          throw Object.assign(new Error("\u5F53\u524D\u672A\u542F\u7528\u7ECF\u53EF\u4FE1\u5355\u4F4D\u5BA1\u6279\u7684\u539F\u4EF6\u5916\u53D1\u4E0E\u4E0B\u8F7D\u80FD\u529B"), { code: "ORIGINAL_DOWNLOAD_DISABLED" });
+        }
         if (!deps.downloadApprovedExport) throw new Error("\u5F53\u524D\u672A\u542F\u7528\u539F\u4EF6\u5BFC\u51FA\u80FD\u529B");
         return deps.downloadApprovedExport(params, caller);
       }
@@ -2533,7 +2647,7 @@ function createRemoteRelayManager(deps) {
     });
     effectiveRelayUrl = resolvedUrl.url;
     relayUrlSource = resolvedUrl.source;
-    hostName = String(cfg.hostName || "").trim() || os.hostname() || "DYWorker \u684C\u9762\u7AEF";
+    hostName = String(cfg.hostName || "").trim() || os2.hostname() || "DYWorker \u684C\u9762\u7AEF";
     if (!enabled || !effectiveRelayUrl) {
       closeSocket();
       if (enabled && !effectiveRelayUrl) {
@@ -2579,14 +2693,11 @@ function createRemoteRelayManager(deps) {
     }
     let validatedPreapproved = null;
     if (preapproved && Array.isArray(preapproved.workspaces) && preapproved.workspaces.length > 0) {
-      const wsList = normalizeWorkspaceList(preapproved.workspaces);
-      if (activePolicy.managed) {
-        const forbidden = wsList.filter((ws2) => !isPathWithinWorkspaces(ws2, activePolicy.allowedWorkspaces));
-        if (forbidden.length > 0) {
-          throw new Error("\u9884\u9009\u5DE5\u4F5C\u533A\u8D85\u51FA\u5355\u4F4D\u5141\u8BB8\u8303\u56F4");
-        }
+      const wsCheck = validateGrantWorkspaces(preapproved.workspaces, activePolicy);
+      if (wsCheck.ok === false) {
+        throw new Error(wsCheck.error);
       }
-      validatedPreapproved = { ...preapproved, workspaces: wsList };
+      validatedPreapproved = { ...preapproved, workspaces: wsCheck.workspaces };
     }
     const prev = pendingPairRequests.get("latest");
     if (prev) {
@@ -2909,7 +3020,7 @@ function createRemoteRelayManager(deps) {
 // builtin-plugins/dyworker-remote-relay/host/remote-relay-desktop.mts
 import crypto7 from "node:crypto";
 import { promises as fs6 } from "node:fs";
-import os2 from "node:os";
+import os3 from "node:os";
 import path6 from "node:path";
 
 // builtin-plugins/dyworker-remote-relay/host/remote-preview.mts
@@ -4700,7 +4811,7 @@ function createDesktopRemoteRelayHandlers(deps) {
       const effectiveApproval = clampRemoteApprovalMode(String(settings?.approvalMode || "interactive"), policy);
       return {
         hostId: String(ctx.remoteRelay?.getState?.()?.hostId || ""),
-        hostName: String(settings?.remoteRelay?.hostName || "").trim() || os2.hostname() || "DYWorker \u684C\u9762\u7AEF",
+        hostName: String(settings?.remoteRelay?.hostName || "").trim() || os3.hostname() || "DYWorker \u684C\u9762\u7AEF",
         platform: process.platform,
         appVersion,
         model: String(settings?.model || ""),
@@ -5548,6 +5659,88 @@ function apply(ctx) {
     );
   };
   registerRoute("/state", "GET", () => Response.json(manager.getState()));
+  registerRoute("/workspaces", "GET", async () => {
+    const state = manager.getState();
+    if (state.managementMode === "managed-error") {
+      return Response.json({ ok: true, mode: "managed-error", workspaces: [] });
+    }
+    const [rawPinned, rawSessions] = await Promise.all([
+      Promise.resolve(bridge.readPinnedWorkspaces?.()).catch(() => []),
+      Promise.resolve(bridge.readAllSessions?.()).catch(() => [])
+    ]);
+    const pinnedSet = /* @__PURE__ */ new Set();
+    for (const p of Array.isArray(rawPinned) ? rawPinned : []) {
+      const norm = normalizeWorkspacePath(String(p || ""));
+      if (norm) pinnedSet.add(norm);
+    }
+    const sessionStats = /* @__PURE__ */ new Map();
+    for (const s of Array.isArray(rawSessions) ? rawSessions : []) {
+      if (!s || s.archived === true) continue;
+      const norm = normalizeWorkspacePath(String(s.workspacePath || ""));
+      if (!norm) continue;
+      const updatedAt = String(s.updatedAt || s.createdAt || "");
+      const prev = sessionStats.get(norm);
+      if (prev) {
+        prev.count += 1;
+        if (updatedAt > prev.latestAt) prev.latestAt = updatedAt;
+      } else {
+        sessionStats.set(norm, { count: 1, latestAt: updatedAt });
+      }
+    }
+    if (state.managementMode === "managed") {
+      const allowed = (state.policyCaps?.allowedWorkspaces || []).map((ws) => normalizeWorkspacePath(ws)).filter((ws) => ws && !isBroadSystemWorkspacePath(ws).broad);
+      const uniqueAllowed = [...new Set(allowed)];
+      const workspaces2 = uniqueAllowed.map((ws) => ({
+        path: ws,
+        name: path7.basename(ws) || ws,
+        pinned: pinnedSet.has(ws),
+        sessionCount: sessionStats.get(ws)?.count || 0,
+        source: "managed"
+      }));
+      return Response.json({ ok: true, mode: "managed", workspaces: workspaces2 });
+    }
+    const candidateMap = /* @__PURE__ */ new Map();
+    for (const ws of pinnedSet) {
+      if (isBroadSystemWorkspacePath(ws).broad) continue;
+      candidateMap.set(ws, {
+        path: ws,
+        pinned: true,
+        sessionCount: sessionStats.get(ws)?.count || 0,
+        latestAt: sessionStats.get(ws)?.latestAt || ""
+      });
+    }
+    for (const [ws, stat] of sessionStats.entries()) {
+      if (candidateMap.has(ws) || isBroadSystemWorkspacePath(ws).broad) continue;
+      candidateMap.set(ws, {
+        path: ws,
+        pinned: false,
+        sessionCount: stat.count,
+        latestAt: stat.latestAt
+      });
+    }
+    const sorted = [...candidateMap.values()].sort((a, b) => {
+      if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+      return b.latestAt.localeCompare(a.latestAt);
+    });
+    const checked = await Promise.all(
+      sorted.slice(0, 80).map(async (item) => {
+        try {
+          const st = await fs7.stat(item.path);
+          return st.isDirectory() ? item : null;
+        } catch {
+          return null;
+        }
+      })
+    );
+    const workspaces = checked.filter((item) => item !== null).slice(0, 50).map((item) => ({
+      path: item.path,
+      name: path7.basename(item.path) || item.path,
+      pinned: item.pinned,
+      sessionCount: item.sessionCount,
+      source: item.pinned ? "pinned" : "session"
+    }));
+    return Response.json({ ok: true, mode: "personal", workspaces });
+  });
   registerRoute("/config", "POST", async (request) => {
     const payload = await readJsonBody(request);
     const current = await bridge.readSettings().catch(() => ({})) || {};

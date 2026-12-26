@@ -779,10 +779,17 @@ html[data-theme="dark"] .skill-library-empty {
 
   html[data-theme="dark"] .plan-status.failed,
 html[data-theme="dark"] .session-menu button.danger,
+html[data-theme="dark"] .button-secondary.danger,
+html[data-theme="dark"] .account-error,
 html[data-theme="dark"] .tool-file-row em,
 html[data-theme="dark"] .tool-summary-side em,
 html[data-theme="dark"] .activity-row.error .activity-status {
     color: #ef9189;
+  }
+
+  html[data-theme="dark"] .button-secondary.danger:hover {
+    border-color: rgba(239, 145, 137, 0.4);
+    background: rgba(239, 145, 137, 0.1);
   }
 
 

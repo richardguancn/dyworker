@@ -4,6 +4,7 @@ struct WorkspaceFilesView: View {
     @Environment(AppStore.self) private var store
     @State private var selectedWorkspacePath = ""
     @State private var relativePath = ""
+    @State private var searchText = ""
     @State private var entries: [WorkspaceFileEntry] = []
     @State private var isLoading = false
     @State private var errorMessage = ""
@@ -97,18 +98,26 @@ struct WorkspaceFilesView: View {
                                             previewEntry = entry
                                         }
                                     } label: {
+                                        let iconInfo = FilePreviewCategory.iconInfo(for: entry.name, isDirectory: entry.isDirectory)
                                         HStack(spacing: 12) {
-                                            Image(systemName: iconName(for: entry))
+                                            Image(systemName: iconInfo.symbol)
                                                 .font(.title3)
-                                                .foregroundStyle(entry.isDirectory ? .blue : .secondary)
+                                                .foregroundStyle(iconInfo.color)
                                                 .frame(width: 24)
                                             VStack(alignment: .leading, spacing: 2) {
                                                 Text(entry.name)
                                                     .foregroundStyle(.primary)
                                                     .lineLimit(1)
-                                                Text(entry.formattedSize)
-                                                    .font(.caption2)
-                                                    .foregroundStyle(.secondary)
+                                                if entry.isDirectory {
+                                                    Text(entry.formattedSize)
+                                                        .font(.caption2)
+                                                        .foregroundStyle(.secondary)
+                                                } else {
+                                                    let cat = FilePreviewCategory.detect(fileName: entry.name)
+                                                    Text("\(entry.formattedSize) · \(cat.displayLabel)")
+                                                        .font(.caption2)
+                                                        .foregroundStyle(.secondary)
+                                                }
                                             }
                                             Spacer()
                                             Image(systemName: entry.isDirectory ? "chevron.right" : "eye")
@@ -124,6 +133,15 @@ struct WorkspaceFilesView: View {
                 }
             }
             .navigationTitle("工作区")
+            .searchable(text: $searchText, prompt: "搜索获准工作区内的文件")
+            .onSubmit(of: .search) {
+                Task { await loadEntries() }
+            }
+            .onChange(of: searchText) { _, newVal in
+                if newVal.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Task { await loadEntries() }
+                }
+            }
             .refreshable {
                 await store.fetchHostInfo()
                 syncSelectionAndLoad()
@@ -142,12 +160,12 @@ struct WorkspaceFilesView: View {
             .onChange(of: store.workspaces) { _, _ in
                 syncSelectionAndLoad()
             }
-            .sheet(item: $previewEntry) { entry in
-                if let wsPath = currentWorkspace?.path {
-                    FilePreviewSheet(workspacePath: wsPath, entry: entry)
-                        .environment(store)
-                }
+        .sheet(item: $previewEntry) { entry in
+            if let wsPath = currentWorkspace?.path {
+                FilePreviewSheet(workspacePath: wsPath, entry: entry)
+                    .environment(store)
             }
+        }
         }
     }
 
@@ -164,25 +182,16 @@ struct WorkspaceFilesView: View {
         isLoading = true
         errorMessage = ""
         defer { isLoading = false }
+        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         do {
-            entries = try await store.listWorkspaceFiles(workspacePath: wsPath, relativePath: relativePath)
+            if !q.isEmpty {
+                entries = try await store.searchWorkspaceFiles(workspacePath: wsPath, query: q)
+            } else {
+                entries = try await store.listWorkspaceFiles(workspacePath: wsPath, relativePath: relativePath)
+            }
         } catch {
             errorMessage = error.localizedDescription
             entries = []
-        }
-    }
-
-    private func iconName(for entry: WorkspaceFileEntry) -> String {
-        if entry.isDirectory { return "folder.fill" }
-        let ext = (entry.name as NSString).pathExtension.lowercased()
-        switch ext {
-        case "md", "txt": return "doc.text.fill"
-        case "pdf": return "doc.richtext.fill"
-        case "xlsx", "xls", "csv": return "tablecells.fill"
-        case "docx", "doc": return "doc.fill"
-        case "png", "jpg", "jpeg", "webp", "gif": return "photo.fill"
-        case "swift", "ts", "mts", "js", "py", "json", "conf": return "chevron.left.forwardslash.chevron.right"
-        default: return "doc"
         }
     }
 }

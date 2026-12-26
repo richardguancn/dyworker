@@ -19,8 +19,10 @@ import {
   type E2EEEnvelope,
 } from "./remote-e2ee.mts";
 import {
+  ALL_ACTION_KEYS,
   clampGrantExpiry,
   computeEffectiveGrant,
+  computePolicyCaps,
   createLegacyNeedsScopeGrant,
   DEFAULT_DAILY_ACTIONS,
   DEFAULT_PERSONAL_POLICY,
@@ -35,6 +37,7 @@ import {
   sanitizeUrlForDisplayAndLog,
   shortKeyFingerprint,
   urlContainsCredentials,
+  validateGrantWorkspaces,
   validateManagedRelayUrl,
   type EnterpriseRemotePolicy,
   type ManagedPolicyMode,
@@ -43,6 +46,7 @@ import {
   type RemoteDeviceGrant,
   type RemoteDeviceGrantStatus,
   type RemoteDeviceTrust,
+  type RemotePolicyCaps,
 } from "./remote-security.mts";
 import { createRemoteAuditLogger, type RemoteAuditEntry } from "./remote-audit.mts";
 
@@ -221,6 +225,7 @@ export interface RemoteRelayPublicState {
   connecting: boolean;
   lastError: string;
   managementMode: ManagedPolicyMode;
+  policyCaps: RemotePolicyCaps;
   orgName?: string;
   policyVersion?: string;
   policyError?: string;
@@ -1002,31 +1007,26 @@ export function createRemoteRelayManager(deps: RemoteRelayDeps) {
     },
     input: RemoteGrantInput,
   ): RemoteDeviceGrant {
-    const workspaces = normalizeWorkspaceList(input.workspaces);
-    if (workspaces.length === 0) {
-      throw new Error("请至少选择一个允许访问的工作区目录");
+    const wsCheck = validateGrantWorkspaces(input.workspaces, activePolicy);
+    if (wsCheck.ok === false) {
+      throw new Error(wsCheck.error);
     }
-    if (activePolicy.managed) {
-      if (activePolicy.allowedWorkspaces.length === 0) {
-        throw new Error("单位策略未开放任何可远程访问的工作区");
-      }
-      const forbidden = workspaces.filter((ws) => !isPathWithinWorkspaces(ws, activePolicy.allowedWorkspaces));
-      if (forbidden.length > 0) {
-        throw new Error("所选工作区超出单位允许范围");
-      }
-    }
+    const workspaces = wsCheck.workspaces;
     const requestedExpires = input.expiresAt
       ? input.expiresAt
       : input.ttlHours && input.ttlHours > 0
         ? new Date(Date.now() + input.ttlHours * 3600_000).toISOString()
         : undefined;
     const expiresAt = clampGrantExpiry(requestedExpires, activePolicy);
+    const caps = computePolicyCaps(activePolicy, policyMode);
     const rawActions = normalizeActions(input.actions, DEFAULT_DAILY_ACTIONS);
-    // 严格遵守默认关闭下载/外发，以及受管策略上限
-    const trustOk = Boolean(activePolicy.approvalAuthority?.trusted);
-    rawActions.downloadOriginal = Boolean(rawActions.downloadOriginal && activePolicy.allowDownloadOriginal && trustOk);
-    rawActions.exportOrShare = Boolean(rawActions.exportOrShare && activePolicy.allowShareOrExport && trustOk);
-    rawActions.copyContent = Boolean(rawActions.copyContent && (activePolicy.managed ? activePolicy.allowCopyPreview : true));
+    for (const key of ALL_ACTION_KEYS) {
+      rawActions[key] = Boolean(rawActions[key]) && Boolean(caps.maxActions[key]);
+    }
+    // 设备级静态授权永不允许常驻开启下载原件与外发/分享
+    rawActions.downloadOriginal = false;
+    rawActions.exportOrShare = false;
+    rawActions.copyContent = Boolean(rawActions.copyContent && caps.allowCopyPreview);
 
     return {
       issuer: base.issuer,
@@ -1124,6 +1124,7 @@ export function createRemoteRelayManager(deps: RemoteRelayDeps) {
       connecting,
       lastError,
       managementMode: policyMode,
+      policyCaps: computePolicyCaps(activePolicy, policyMode),
       ...(activePolicy.managed ? { orgName: activePolicy.orgName, policyVersion: activePolicy.policyVersion } : {}),
       ...(policyError ? { policyError } : {}),
       ...(secretStorageLocked ? { secretStorageLocked: true } : {}),
@@ -1295,7 +1296,7 @@ export function createRemoteRelayManager(deps: RemoteRelayDeps) {
       case "files.requestExport":
       case "files.approveExport":
       case "files.downloadApproved":
-        return "downloadOriginal";
+        return "previewFiles";
       default:
         return undefined;
     }
@@ -1518,14 +1519,23 @@ export function createRemoteRelayManager(deps: RemoteRelayDeps) {
         }, caller);
       }
       case "files.requestExport": {
+        if (!caller.effective.allowDownloadOriginal || !caller.policy.approvalAuthority?.trusted) {
+          throw Object.assign(new Error("当前未启用经可信单位审批的原件外发与下载能力"), { code: "ORIGINAL_DOWNLOAD_DISABLED" });
+        }
         if (!deps.requestFileExport) throw new Error("当前未启用原件外发审批服务");
         return deps.requestFileExport(params, caller);
       }
       case "files.approveExport": {
+        if (!caller.effective.allowDownloadOriginal || !caller.policy.approvalAuthority?.trusted) {
+          throw Object.assign(new Error("当前未启用经可信单位审批的原件外发与下载能力"), { code: "ORIGINAL_DOWNLOAD_DISABLED" });
+        }
         if (!deps.approveFileExport) throw new Error("当前未接入可信外发审批源");
         return deps.approveFileExport(params, caller);
       }
       case "files.downloadApproved": {
+        if (!caller.effective.allowDownloadOriginal || !caller.policy.approvalAuthority?.trusted) {
+          throw Object.assign(new Error("当前未启用经可信单位审批的原件外发与下载能力"), { code: "ORIGINAL_DOWNLOAD_DISABLED" });
+        }
         if (!deps.downloadApprovedExport) throw new Error("当前未启用原件导出能力");
         return deps.downloadApprovedExport(params, caller);
       }
@@ -2341,14 +2351,11 @@ export function createRemoteRelayManager(deps: RemoteRelayDeps) {
     // 预选范围校验
     let validatedPreapproved: RemoteGrantInput | null = null;
     if (preapproved && Array.isArray(preapproved.workspaces) && preapproved.workspaces.length > 0) {
-      const wsList = normalizeWorkspaceList(preapproved.workspaces);
-      if (activePolicy.managed) {
-        const forbidden = wsList.filter((ws) => !isPathWithinWorkspaces(ws, activePolicy.allowedWorkspaces));
-        if (forbidden.length > 0) {
-          throw new Error("预选工作区超出单位允许范围");
-        }
+      const wsCheck = validateGrantWorkspaces(preapproved.workspaces, activePolicy);
+      if (wsCheck.ok === false) {
+        throw new Error(wsCheck.error);
       }
-      validatedPreapproved = { ...preapproved, workspaces: wsList };
+      validatedPreapproved = { ...preapproved, workspaces: wsCheck.workspaces };
     }
 
     const prev = pendingPairRequests.get("latest");

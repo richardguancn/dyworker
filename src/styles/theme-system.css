@@ -780,10 +780,17 @@ html:not([data-theme]) .skill-library-empty {
 
   html:not([data-theme]) .plan-status.failed,
 html:not([data-theme]) .session-menu button.danger,
+html:not([data-theme]) .button-secondary.danger,
+html:not([data-theme]) .account-error,
 html:not([data-theme]) .tool-file-row em,
 html:not([data-theme]) .tool-summary-side em,
 html:not([data-theme]) .activity-row.error .activity-status {
     color: #ef9189;
+  }
+
+  html:not([data-theme]) .button-secondary.danger:hover {
+    border-color: rgba(239, 145, 137, 0.4);
+    background: rgba(239, 145, 137, 0.1);
   }
 
 

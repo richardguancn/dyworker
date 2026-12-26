@@ -27,6 +27,7 @@ declare module "@deepseek-ai/cordis" {
       current: PreToolDecision | null,
       next: () => PreToolDecision | null,
     ): PreToolDecision | null | Promise<PreToolDecision | null>;
+    "host/app-ready"(): void;
     "host/window-focus"(): void;
     "host/power-resume"(): void;
     "host/screen-unlock"(): void;
