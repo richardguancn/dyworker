@@ -151,7 +151,7 @@ struct PDFDocumentPreviewView: View {
                     .presentationDetents([.medium, .large])
                 }
             } else {
-                ProgressView("正在解析 PDF…")
+                DYWorkerLoadingState("正在解析 PDF…")
             }
         }
         .task(id: data.count) {

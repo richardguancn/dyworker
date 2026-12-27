@@ -21,9 +21,21 @@ for root, _, files in os.walk(SRC_DIR):
             swift_files.append((rel, f))
 swift_files.sort()
 
+web_assets_dir = os.path.join(SRC_DIR, "Resources", "WebAssets")
+web_asset_files = []
+if os.path.isdir(web_assets_dir):
+    for f in sorted(os.listdir(web_assets_dir)):
+        if f.startswith(".") or f == ".DS_Store":
+            continue
+        full = os.path.join(web_assets_dir, f)
+        if os.path.isfile(full):
+            rel = os.path.relpath(full, BASE_DIR)
+            web_asset_files.append((rel, f))
+
 file_refs = []
 build_files = []
 source_build_ids = []
+resource_build_ids = []
 group_children_ids = []
 
 for rel, name in swift_files:
@@ -36,6 +48,19 @@ for rel, name in swift_files:
         f"\t\t{b_id} /* {name} in Sources */ = {{isa = PBXBuildFile; fileRef = {f_id} /* {name} */; }};"
     )
     source_build_ids.append(f"\t\t\t\t{b_id} /* {name} in Sources */,")
+    group_children_ids.append(f"\t\t\t\t{f_id} /* {name} */,")
+
+for rel, name in web_asset_files:
+    f_id = make_id(f"FILEREF:{rel}")
+    b_id = make_id(f"BUILDFILE:{rel}")
+    # 使用 text 类型避免 Xcode 把 .js 当作待编译源码
+    file_refs.append(
+        f'\t\t{f_id} /* {name} */ = {{isa = PBXFileReference; lastKnownFileType = text; name = "{name}"; path = "{rel}"; sourceTree = "<group>"; }};'
+    )
+    build_files.append(
+        f"\t\t{b_id} /* {name} in Resources */ = {{isa = PBXBuildFile; fileRef = {f_id} /* {name} */; }};"
+    )
+    resource_build_ids.append(f"\t\t\t\t{b_id} /* {name} in Resources */,")
     group_children_ids.append(f"\t\t\t\t{f_id} /* {name} */,")
 
 info_plist_ref = make_id("FILEREF:Info.plist")
@@ -165,6 +190,7 @@ pbxproj = f"""// !$*UTF8*$!
 			buildActionMask = 2147483647;
 			files = (
 				{assets_build} /* Assets.xcassets in Resources */,
+{chr(10).join(resource_build_ids)}
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		}};
@@ -227,6 +253,7 @@ pbxproj = f"""// !$*UTF8*$!
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = FB2LB8L36P;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = DYWorkerMobile/App/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
@@ -247,6 +274,7 @@ pbxproj = f"""// !$*UTF8*$!
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = FB2LB8L36P;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = DYWorkerMobile/App/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
@@ -291,4 +319,4 @@ pbxproj = f"""// !$*UTF8*$!
 pbx_path = os.path.join(PROJ_DIR, "project.pbxproj")
 with open(pbx_path, "w", encoding="utf-8") as f:
     f.write(pbxproj)
-print(f"Generated {pbx_path} with {len(swift_files)} Swift source files.")
+print(f"Generated {pbx_path} with {len(swift_files)} Swift source files and {len(web_asset_files)} web asset(s).")

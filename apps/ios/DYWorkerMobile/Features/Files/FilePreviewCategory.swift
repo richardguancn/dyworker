@@ -2,6 +2,7 @@ import SwiftUI
 
 enum FilePreviewCategory: Equatable {
     case markdown
+    case echarts
     case html
     case pdf
     case image
@@ -18,6 +19,7 @@ enum FilePreviewCategory: Equatable {
     var displayLabel: String {
         switch self {
         case .markdown: return "Markdown"
+        case .echarts: return "ECharts 报表"
         case .html: return "HTML 网页"
         case .pdf: return "PDF 文档"
         case .image: return "图片"
@@ -36,6 +38,7 @@ enum FilePreviewCategory: Equatable {
     var iconName: String {
         switch self {
         case .markdown: return "doc.richtext"
+        case .echarts: return "chart.xyaxis.line"
         case .html: return "globe"
         case .pdf: return "doc.richtext.fill"
         case .image, .svg: return "photo.fill"
@@ -53,6 +56,7 @@ enum FilePreviewCategory: Equatable {
     var iconColor: Color {
         switch self {
         case .markdown: return .indigo
+        case .echarts: return .mint
         case .html: return .orange
         case .pdf: return .red
         case .image, .svg: return .teal
@@ -69,7 +73,7 @@ enum FilePreviewCategory: Equatable {
 
     var supportsSourceToggle: Bool {
         switch self {
-        case .markdown, .html, .svg, .spreadsheetText:
+        case .markdown, .echarts, .html, .svg, .spreadsheetText:
             return true
         default:
             return false
@@ -84,6 +88,8 @@ enum FilePreviewCategory: Equatable {
         switch ext {
         case "md", "markdown", "mdown", "mdx":
             return .markdown
+        case "echarts":
+            return .echarts
         case "html", "htm", "xhtml":
             return .html
         case "pdf":

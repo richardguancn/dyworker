@@ -934,12 +934,24 @@ final class AppStore {
         }
         let legacy = demoFileContent(filePath: filePath)
         if lower.hasSuffix(".html") || lower.hasSuffix(".htm") || lower.hasSuffix(".svg") {
+            let isEChartsReport = lower.contains("echarts") && !lower.hasSuffix(".svg")
+            let demoCharts: [SafeHTMLChartSpec]? = isEChartsReport ? [
+                SafeHTMLChartSpec(
+                    containerId: "bar",
+                    optionJSON: #"{"tooltip":{"trigger":"axis"},"legend":{"bottom":0},"grid":{"left":10,"right":16,"top":20,"bottom":32,"containLabel":true},"xAxis":{"type":"category","data":["消防","危化品","电气","特种设备","应急"]},"yAxis":{"type":"value"},"series":[{"name":"Q3","type":"bar","data":[9,6,8,4,3]},{"name":"Q4","type":"bar","data":[7,5,6,3,2]}]}"#
+                ),
+                SafeHTMLChartSpec(
+                    containerId: "pie",
+                    optionJSON: #"{"tooltip":{"trigger":"item"},"legend":{"bottom":0},"series":[{"type":"pie","radius":["42%","68%"],"data":[{"name":"已闭环","value":14},{"name":"整改中","value":3},{"name":"待复核","value":1}]}]}"#
+                ),
+            ] : nil
             return SafeFilePreviewPayload(
                 path: filePath, name: name, size: legacy.size, mimeType: legacy.mimeType,
                 previewMode: "static-html", classification: "internal", summaryOnly: false,
                 page: 1, totalPages: 1, content: legacy.contentText, language: nil,
                 sheets: nil, activeSheetIndex: nil, headers: nil, rows: nil, rowOffset: nil, rowLimit: nil, totalRows: nil,
-                redactedColumns: nil, searchMatches: nil, dataBase64: nil, isSVG: lower.hasSuffix(".svg"), reason: nil,
+                redactedColumns: nil, searchMatches: nil, dataBase64: nil, isSVG: lower.hasSuffix(".svg"),
+                echartsCharts: demoCharts, hasDynamicCharts: nil, reason: nil,
                 allowDownload: false, allowShare: false, allowCopy: false, previewOnly: true,
                 fileVersionHash: "demo-hash", watermark: wm
             )
@@ -1389,6 +1401,10 @@ final class AppStore {
             }
             ```
 
+            ```echarts
+            {"title":{"text":"本周隐患分类分布","left":"center"},"tooltip":{"trigger":"axis"},"xAxis":{"type":"category","data":["消防通道","危化品存储","电气线路","应急照明","设备防护"]},"yAxis":{"type":"value","name":"项"},"series":[{"name":"一般隐患","type":"bar","stack":"total","data":[6,4,6,3,2]},{"name":"重大隐患","type":"bar","stack":"total","data":[1,1,0,0,0]}],"legend":{"bottom":0}}
+            ```
+
             ---
 
             > 点击下方变更文件胶囊或用户消息中的 PDF 附件，可直接体验全格式原生预览。
@@ -1514,6 +1530,8 @@ final class AppStore {
             WorkspaceFileEntry(name: "归档", path: "归档", isDirectory: true, size: 0, updatedAt: now),
             WorkspaceFileEntry(name: "整改建议摘要.md", path: "整改建议摘要.md", isDirectory: false, size: 2840, updatedAt: now),
             WorkspaceFileEntry(name: "季度数据看板.html", path: "季度数据看板.html", isDirectory: false, size: 3260, updatedAt: now),
+            WorkspaceFileEntry(name: "季度ECharts报表.html", path: "季度ECharts报表.html", isDirectory: false, size: 2680, updatedAt: now),
+            WorkspaceFileEntry(name: "月度趋势.echarts", path: "月度趋势.echarts", isDirectory: false, size: 480, updatedAt: now),
             WorkspaceFileEntry(name: "安全巡检报告.pdf", path: "安全巡检报告.pdf", isDirectory: false, size: 184_320, updatedAt: now),
             WorkspaceFileEntry(name: "隐患台账明细.csv", path: "隐患台账明细.csv", isDirectory: false, size: 1420, updatedAt: now),
             WorkspaceFileEntry(name: "deploy-config.json", path: "deploy-config.json", isDirectory: false, size: 512, updatedAt: now),
@@ -1565,6 +1583,37 @@ final class AppStore {
                 dataBase64: pdfData.base64EncodedString(),
                 size: Int64(pdfData.count)
             )
+        }
+        if lower.hasSuffix(".echarts") {
+            let option = #"{"title":{"text":"月度安全巡检闭环趋势","left":"center"},"tooltip":{"trigger":"axis"},"legend":{"bottom":0},"xAxis":{"type":"category","data":["7月","8月","9月","10月","11月","12月"]},"yAxis":[{"type":"value","name":"隐患数"},{"type":"value","name":"闭环率(%)","max":100}],"series":[{"name":"发现隐患","type":"bar","data":[14,19,12,21,16,18]},{"name":"闭环率","type":"line","yAxisIndex":1,"smooth":true,"data":[82,85,90,84,91,89]}]}"#
+            return RemoteFilePayload(path: filePath, name: URL(fileURLWithPath: filePath).lastPathComponent, mimeType: "application/json", isBinary: false, contentText: option, dataBase64: nil, size: Int64(option.utf8.count))
+        }
+        if lower.contains("echarts") && (lower.hasSuffix(".html") || lower.hasSuffix(".htm")) {
+            let html = """
+            <!doctype html>
+            <html>
+            <head>
+              <meta charset="utf-8">
+              <style>
+                body { font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; margin: 16px; background: #f7f8f6; color: #1f2421; }
+                .card { background: #fff; border: 1px solid #e4e5df; border-radius: 14px; padding: 14px; margin-bottom: 14px; }
+                h2 { margin: 0 0 8px; font-size: 15px; }
+                .chart { width: 100%; height: 240px; }
+              </style>
+            </head>
+            <body>
+              <div class="card">
+                <h2>季度隐患类型对比（纯静态骨架 + 离线图表数据）</h2>
+                <div id="bar" class="chart"></div>
+              </div>
+              <div class="card">
+                <h2>整改状态占比</h2>
+                <div id="pie" class="chart"></div>
+              </div>
+            </body>
+            </html>
+            """
+            return RemoteFilePayload(path: filePath, name: URL(fileURLWithPath: filePath).lastPathComponent, mimeType: "text/html", isBinary: false, contentText: html, dataBase64: nil, size: Int64(html.utf8.count))
         }
         if lower.hasSuffix(".html") || lower.hasSuffix(".htm") {
             let html = """
@@ -1676,6 +1725,10 @@ final class AppStore {
 
         - [x] 已完成台账去重
         - [ ] 待回传整改后复查照片
+
+        ```echarts
+        {"title":{"text":"整改闭环占比","left":"center"},"tooltip":{"trigger":"item"},"legend":{"bottom":0},"series":[{"type":"pie","radius":["42%","66%"],"data":[{"name":"已闭环","value":12},{"name":"整改中","value":4},{"name":"待复核","value":2}]}]}
+        ```
 
         > 连接真实桌面版 DYWorker 后，这里可以直接预览电脑工作区里的 HTML、Markdown、PDF、Word、Excel、CSV、JSON、图片、音视频和代码文件。
         """

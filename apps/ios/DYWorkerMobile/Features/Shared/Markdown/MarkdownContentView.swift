@@ -45,8 +45,17 @@ struct MarkdownContentView: View, Equatable {
                         .foregroundStyle(.primary)
                                                 .frame(maxWidth: .infinity, alignment: .leading)
 
-                case .codeBlock(_, let lang, let code):
-                    MarkdownCodeBlockCard(language: lang, code: code, allowCopy: allowCopy)
+                case .codeBlock(_, let lang, let code, let isClosed):
+                    if lang.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "echarts" {
+                        EChartsBlockCard(
+                            code: code,
+                            isStreaming: !cacheEnabled,
+                            isClosed: isClosed,
+                            allowCopy: allowCopy
+                        )
+                    } else {
+                        MarkdownCodeBlockCard(language: lang, code: code, allowCopy: allowCopy)
+                    }
 
                 case .blockquote(_, let lines):
                     MarkdownBlockquoteView(lines: lines)

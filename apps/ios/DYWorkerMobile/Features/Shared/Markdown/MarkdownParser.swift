@@ -23,7 +23,7 @@ enum MarkdownBlock: Identifiable {
     case frontmatter(id: Int, items: [MarkdownFrontmatterItem])
     case heading(id: Int, level: Int, attributed: AttributedString)
     case paragraph(id: Int, attributed: AttributedString)
-    case codeBlock(id: Int, language: String, code: String)
+    case codeBlock(id: Int, language: String, code: String, isClosed: Bool)
     case blockquote(id: Int, lines: [AttributedString])
     case listItem(id: Int, indentLevel: Int, marker: MarkdownListMarker, attributed: AttributedString)
     case table(id: Int, headers: [AttributedString], alignments: [MarkdownTableAlignment], rows: [[AttributedString]])
@@ -35,7 +35,7 @@ enum MarkdownBlock: Identifiable {
         case .frontmatter(let id, _),
              .heading(let id, _, _),
              .paragraph(let id, _),
-             .codeBlock(let id, _, _),
+             .codeBlock(let id, _, _, _),
              .blockquote(let id, _),
              .listItem(let id, _, _, _),
              .table(let id, _, _, _),
@@ -165,17 +165,19 @@ enum MarkdownParser {
             if let fence = matchFenceOpen(trimmed) {
                 flushPara()
                 var codeLines: [String] = []
+                var didClose = false
                 i += 1
                 while i < lines.count {
                     let candidate = lines[i].trimmingCharacters(in: .whitespaces)
                     if isFenceClose(candidate, markerChar: fence.char, minLength: fence.length) {
+                        didClose = true
                         i += 1
                         break
                     }
                     codeLines.append(lines[i])
                     i += 1
                 }
-                blocks.append(.codeBlock(id: allocId(), language: fence.language, code: codeLines.joined(separator: "\n")))
+                blocks.append(.codeBlock(id: allocId(), language: fence.language, code: codeLines.joined(separator: "\n"), isClosed: didClose))
                 continue
             }
 

@@ -95,7 +95,7 @@ struct FilePreviewSheet: View {
             ZStack {
                 Group {
                     if isLoading {
-                        ProgressView("正在安全生成预览…")
+                        DYWorkerLoadingState("正在安全生成预览…")
                     } else if !errorMessage.isEmpty {
                         ContentUnavailableView(
                             "无法预览",
@@ -138,7 +138,9 @@ struct FilePreviewSheet: View {
                 }
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     if !isLoading, errorMessage.isEmpty {
-                        if let mode = preview?.previewMode, ["text-segments", "document-pages", "pdf-page", "spreadsheet-table"].contains(mode) {
+                        if let mode = preview?.previewMode,
+                           preview?.summaryOnly != true,
+                           ["text-segments", "document-pages", "pdf-page", "spreadsheet-table"].contains(mode) {
                             Button {
                                 showSearch.toggle()
                             } label: {
@@ -212,7 +214,12 @@ struct FilePreviewSheet: View {
             if showSource {
                 CodeTextPreviewView(text: p.content ?? "", language: p.isSVG == true ? "svg" : "html", allowCopy: allowCopy)
             } else {
-                StaticHTMLPreviewView(content: p.content ?? "", isSVG: p.isSVG == true)
+                StaticHTMLPreviewView(
+                    content: p.content ?? "",
+                    isSVG: p.isSVG == true,
+                    echartsCharts: p.echartsCharts ?? [],
+                    hasDynamicCharts: p.hasDynamicCharts == true
+                )
             }
 
         case "image-preview":
@@ -224,6 +231,20 @@ struct FilePreviewSheet: View {
 
         case "spreadsheet-table":
             VStack(spacing: 0) {
+                if p.summaryOnly == true {
+                    HStack(spacing: 6) {
+                        Image(systemName: "lock.shield")
+                            .font(.caption2)
+                        Text("仅汇总模式 · 已在电脑端完成聚合统计，未传输原始明细")
+                            .font(.caption2)
+                        Spacer()
+                    }
+                    .foregroundStyle(.orange)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(Color.orange.opacity(0.1))
+                    Divider()
+                }
                 if let sheets = p.sheets, sheets.count > 1 {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 8) {
@@ -307,7 +328,19 @@ struct FilePreviewSheet: View {
 
         case "text-segments":
             let text = p.content ?? ""
-            if category == .markdown && !showSource {
+            if category == .echarts && !showSource {
+                ScrollView {
+                    EChartsBlockCard(
+                        code: text,
+                        isStreaming: false,
+                        isClosed: true,
+                        allowCopy: allowCopy,
+                        embeddedHeight: 420
+                    )
+                    .padding(16)
+                }
+                .background(Color(.systemGroupedBackground))
+            } else if category == .markdown && !showSource {
                 ScrollView {
                     MarkdownContentView(
                         content: text,

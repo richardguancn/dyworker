@@ -274,6 +274,79 @@ struct SafePreviewWatermark: Codable, Equatable {
     let text: String
 }
 
+private enum RawJSONValue: Codable {
+    case string(String)
+    case number(Double)
+    case bool(Bool)
+    case object([String: RawJSONValue])
+    case array([RawJSONValue])
+    case null
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        if container.decodeNil() {
+            self = .null
+        } else if let b = try? container.decode(Bool.self) {
+            self = .bool(b)
+        } else if let n = try? container.decode(Double.self) {
+            self = .number(n)
+        } else if let s = try? container.decode(String.self) {
+            self = .string(s)
+        } else if let a = try? container.decode([RawJSONValue].self) {
+            self = .array(a)
+        } else if let o = try? container.decode([String: RawJSONValue].self) {
+            self = .object(o)
+        } else {
+            throw DecodingError.dataCorruptedError(in: container, debugDescription: "Unsupported JSON value")
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        switch self {
+        case .string(let s): try container.encode(s)
+        case .number(let n): try container.encode(n)
+        case .bool(let b): try container.encode(b)
+        case .object(let o): try container.encode(o)
+        case .array(let a): try container.encode(a)
+        case .null: try container.encodeNil()
+        }
+    }
+}
+
+struct SafeHTMLChartSpec: Codable, Identifiable, Equatable {
+    var id: String { "\(containerId ?? "auto")|\(optionJSON.hashValue)|\(optionJSON.count)" }
+    let containerId: String?
+    let optionJSON: String
+
+    private enum CodingKeys: String, CodingKey {
+        case containerId
+        case option
+    }
+
+    init(containerId: String?, optionJSON: String) {
+        self.containerId = containerId
+        self.optionJSON = optionJSON
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.containerId = try container.decodeIfPresent(String.self, forKey: .containerId)
+        let rawOption = try container.decode(RawJSONValue.self, forKey: .option)
+        let data = try JSONEncoder().encode(rawOption)
+        self.optionJSON = String(data: data, encoding: .utf8) ?? "{}"
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encodeIfPresent(containerId, forKey: .containerId)
+        if let data = optionJSON.data(using: .utf8),
+           let raw = try? JSONDecoder().decode(RawJSONValue.self, from: data) {
+            try container.encode(raw, forKey: .option)
+        }
+    }
+}
+
 struct SafeFilePreviewPayload: Codable {
     let path: String
     let name: String
@@ -297,6 +370,8 @@ struct SafeFilePreviewPayload: Codable {
     let searchMatches: [SafePreviewSearchMatch]?
     let dataBase64: String?
     let isSVG: Bool?
+    var echartsCharts: [SafeHTMLChartSpec]? = nil
+    var hasDynamicCharts: Bool? = nil
     let reason: String?
     let allowDownload: Bool
     let allowShare: Bool

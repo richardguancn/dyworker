@@ -509,7 +509,7 @@ struct MediaPlayerPreviewView: View {
                     VideoPlayer(player: player)
                         .ignoresSafeArea(edges: .bottom)
                 } else {
-                    ProgressView("正在准备播放…")
+                    DYWorkerLoadingState("正在准备播放…")
                 }
             }
         }
