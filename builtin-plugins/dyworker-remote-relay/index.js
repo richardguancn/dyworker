@@ -992,6 +992,7 @@ function guessMimeType(filePath) {
     ".ini": "text/plain",
     ".conf": "text/plain",
     ".json": "application/json",
+    ".echarts": "application/json",
     ".jsonl": "application/x-ndjson",
     ".js": "text/javascript",
     ".mjs": "text/javascript",
@@ -2218,7 +2219,7 @@ function createRemoteRelayManager(deps) {
       });
       return;
     }
-    if (!wasRevoked && preapproved && preapproved.workspaces?.length > 0 && (!existing || existing.publicKey === devicePublicKey)) {
+    if (!activePolicy.managed && !wasRevoked && preapproved && preapproved.workspaces?.length > 0 && (!existing || existing.publicKey === devicePublicKey)) {
       try {
         const grant = buildDeviceGrantFromInput(
           {
@@ -3025,9 +3026,580 @@ import path6 from "node:path";
 
 // builtin-plugins/dyworker-remote-relay/host/remote-preview.mts
 import AdmZip from "adm-zip";
+import crypto6 from "node:crypto";
+import { promises as fs5 } from "node:fs";
+import path5 from "node:path";
+
+// builtin-plugins/dyworker-remote-relay/host/remote-agent-guard.mts
 import crypto5 from "node:crypto";
 import { promises as fs4 } from "node:fs";
 import path4 from "node:path";
+var BLOCKED_PLACEHOLDER = "[\u53D7\u9650\u5185\u5BB9\u5DF2\u7531\u5B89\u5168\u7B56\u7565\u62E6\u622A]";
+function clampRemoteApprovalMode(desktopMode, _policy) {
+  if (desktopMode === "deny-changes") return "deny-changes";
+  return "interactive";
+}
+function validateRemoteModelEndpoint(endpoint, policy) {
+  if (!policy.allowedModelEndpoints || policy.allowedModelEndpoints.length === 0) return { ok: true };
+  const targetOrigin = normalizeOrigin(endpoint);
+  const allowed = policy.allowedModelEndpoints.map(normalizeOrigin).filter(Boolean);
+  if (!targetOrigin || !allowed.includes(targetOrigin)) {
+    return { ok: false, error: `\u8FDC\u7A0B\u4EFB\u52A1\u7981\u6B62\u8C03\u7528\u672A\u6279\u51C6\u7684\u6A21\u578B\u7AEF\u70B9\uFF1A${targetOrigin || endpoint}` };
+  }
+  return { ok: true };
+}
+var HIGH_RISK_TOOL_PREFIXES = [
+  "computer_use",
+  "cua_",
+  "browser_",
+  "clipboard",
+  "delete_",
+  "remove_",
+  "bash_admin",
+  "netdisk",
+  "personal_drive"
+];
+var DESTRUCTIVE_CMD_PATTERNS = [
+  /\brm\s+(-[a-zA-Z]*r[a-zA-Z]*f|-[a-zA-Z]*f[a-zA-Z]*r|-rf|-r)\b/i,
+  /\bsudo\b/i,
+  /\bcurl\b|\bwget\b/i,
+  /\bpbpaste\b|\bpbcopy\b|\bxclip\b/i,
+  /\bgit\s+push\b/i,
+  /\bopen\s+/i,
+  /\bosascript\b/i
+];
+function extractCandidatePaths(args) {
+  if (!args || typeof args !== "object") return [];
+  const keys = ["path", "filePath", "file_path", "targetPath", "target", "dir", "directory", "cwd", "from", "to", "source", "destination", "paths"];
+  const found = [];
+  for (const key of keys) {
+    const v = args[key];
+    if (typeof v === "string" && v.trim()) found.push(v.trim());
+    else if (Array.isArray(v)) {
+      for (const item of v) {
+        if (typeof item === "string" && item.trim()) found.push(item.trim());
+      }
+    }
+  }
+  return found;
+}
+async function backupOriginalForRecovery(workspacePath, targetPath) {
+  try {
+    const root = await fs4.realpath(workspacePath);
+    const resolved = await fs4.realpath(path4.resolve(root, targetPath));
+    if (!isPathInsideRoot(root, resolved)) return null;
+    const stat = await fs4.stat(resolved);
+    if (!stat.isFile()) return null;
+    const recoveryDir = path4.join(root, ".dyworker-recovery");
+    await fs4.mkdir(recoveryDir, { recursive: true, mode: 448 });
+    const stamp = (/* @__PURE__ */ new Date()).toISOString().replace(/[:.]/g, "-");
+    const safeName = path4.basename(resolved).replace(/[^a-zA-Z0-9._\-\u4e00-\u9fa5]/g, "_").slice(0, 64);
+    const backupPath = path4.join(recoveryDir, `${stamp}-${safeName}`);
+    await fs4.copyFile(resolved, backupPath);
+    await fs4.chmod(backupPath, 384).catch(() => {
+    });
+    return path4.relative(root, backupPath);
+  } catch {
+    return null;
+  }
+}
+function buildDiffPreview(oldContent, newContent) {
+  const oldLines = oldContent.split(/\r?\n/).slice(0, 40);
+  const newLines = newContent.split(/\r?\n/).slice(0, 40);
+  const out = [];
+  const max = Math.max(oldLines.length, newLines.length);
+  for (let i = 0; i < max; i++) {
+    const o = oldLines[i];
+    const n = newLines[i];
+    if (o === n) continue;
+    if (o !== void 0) out.push(`- ${o.slice(0, 120)}`);
+    if (n !== void 0) out.push(`+ ${n.slice(0, 120)}`);
+    if (out.length >= 20) break;
+  }
+  return out.join("\n") || "\uFF08\u5185\u5BB9\u6709\u53D8\u66F4\uFF09";
+}
+function createRemoteToolGuard({
+  workspacePath,
+  allowedWorkspaces,
+  policy,
+  inspectFileAccess
+}) {
+  const roots = allowedWorkspaces.length > 0 ? allowedWorkspaces : workspacePath ? [workspacePath] : [];
+  return async function remoteBeforeToolExecute(info) {
+    const toolName = String(info?.name || "").toLowerCase();
+    const args = info?.args || {};
+    if (HIGH_RISK_TOOL_PREFIXES.some((prefix) => toolName.startsWith(prefix) || toolName.includes(prefix))) {
+      return {
+        action: "block",
+        message: `\u8FDC\u7A0B\u4EFB\u52A1\u5DF2\u7981\u7528\u9AD8\u98CE\u9669\u5DE5\u5177\uFF08${info.name}\uFF09\uFF0C\u8BF7\u76F4\u63A5\u5728\u7535\u8111\u7AEF\u64CD\u4F5C`
+      };
+    }
+    if (toolName === "run_command" || toolName === "execute_command" || toolName === "shell" || toolName.includes("exec")) {
+      const cmd = String(args.command || args.cmd || "");
+      if (DESTRUCTIVE_CMD_PATTERNS.some((re) => re.test(cmd))) {
+        return {
+          action: "block",
+          message: "\u8FDC\u7A0B\u4EFB\u52A1\u7981\u6B62\u6267\u884C\u53EF\u80FD\u5916\u53D1\u6570\u636E\u3001\u8BFB\u53D6\u526A\u8D34\u677F\u6216\u7834\u574F\u6027\u5220\u9664\u7684\u547D\u4EE4"
+        };
+      }
+      return {
+        action: "require_approval",
+        message: `\u8FDC\u7A0B\u4EFB\u52A1\u8BF7\u6C42\u6267\u884C\u547D\u4EE4\uFF0C\u8BF7\u786E\u8BA4\uFF1A${cmd.slice(0, 120)}`
+      };
+    }
+    const canonicalRoots = await Promise.all(roots.map((r) => fs4.realpath(r).catch(() => path4.resolve(r))));
+    const allAllowedRoots = [.../* @__PURE__ */ new Set([...roots.map((r) => path4.resolve(r)), ...canonicalRoots])];
+    const candidatePaths = extractCandidatePaths(args);
+    for (const rawP of candidatePaths) {
+      const resolvedCandidate = path4.isAbsolute(rawP) ? path4.resolve(rawP) : path4.resolve(workspacePath, rawP);
+      if (!isPathWithinWorkspaces(resolvedCandidate, allAllowedRoots)) {
+        return {
+          action: "block",
+          message: `\u8FDC\u7A0B\u4EFB\u52A1\u65E0\u6743\u8BBF\u95EE\u6388\u6743\u76EE\u5F55\u4E4B\u5916\u7684\u8DEF\u5F84\uFF1A${path4.basename(resolvedCandidate)}`
+        };
+      }
+      try {
+        const real = await fs4.realpath(resolvedCandidate);
+        if (!isPathWithinWorkspaces(real, allAllowedRoots)) {
+          return {
+            action: "block",
+            message: "\u68C0\u6D4B\u5230\u7B26\u53F7\u94FE\u63A5\u6307\u5411\u6388\u6743\u76EE\u5F55\u4E4B\u5916\uFF0C\u5DF2\u963B\u6B62\u8BBF\u95EE"
+          };
+        }
+        if (inspectFileAccess && /(read|view|open|cat|grep|search|find|inspect|load|stat|list)/i.test(toolName)) {
+          const stat = await fs4.stat(real).catch(() => null);
+          if (stat?.isFile()) {
+            const access = await inspectFileAccess(real);
+            if (access.blocked) {
+              return {
+                action: "block",
+                message: access.reason || "\u8BE5\u6587\u4EF6\u53D7\u5B89\u5168\u7B56\u7565\u4FDD\u62A4\uFF0C\u7981\u6B62\u8FDC\u7A0B AI \u8BFB\u53D6"
+              };
+            }
+            if (access.summaryOnly) {
+              return {
+                action: "block",
+                message: `\u8BE5\u6587\u4EF6\u53D7\u300C\u4EC5\u6C47\u603B\u300D\u7B56\u7565\u4FDD\u62A4\uFF0C\u7981\u6B62\u76F4\u63A5\u8BFB\u53D6\u539F\u59CB\u660E\u7EC6\u3002\u4EE5\u4E0B\u4E3A\u7535\u8111\u7AEF\u751F\u6210\u7684\u5B89\u5168\u6C47\u603B\uFF1A
+${access.summaryText || access.reason || "\u65E0\u6CD5\u81EA\u52A8\u5B89\u5168\u6C47\u603B"}`
+              };
+            }
+          }
+        }
+      } catch {
+      }
+    }
+    if (["write_file", "edit_file", "replace_file", "patch_file", "modify_file"].some((t) => toolName.includes(t))) {
+      const targetRaw = String(args.path || args.filePath || args.file_path || args.target || "").trim();
+      if (targetRaw && workspacePath) {
+        const resolved = path4.isAbsolute(targetRaw) ? path4.resolve(targetRaw) : path4.resolve(workspacePath, targetRaw);
+        try {
+          const stat = await fs4.stat(resolved);
+          if (stat.isFile()) {
+            const oldBuf = await fs4.readFile(resolved);
+            const contentHash = crypto5.createHash("sha256").update(oldBuf).digest("hex");
+            const newText = String(args.content ?? args.replacement ?? "");
+            const diffPreview = buildDiffPreview(oldBuf.toString("utf8"), newText);
+            const recoveryPath = await backupOriginalForRecovery(workspacePath, resolved);
+            return {
+              action: "require_approval",
+              message: `\u4FEE\u6539\u5DF2\u6709\u539F\u4EF6\u300C${path4.basename(resolved)}\u300D\u9700\u8981\u786E\u8BA4\u5177\u4F53\u53D8\u66F4${recoveryPath ? `\uFF08\u5DF2\u81EA\u52A8\u5907\u4EFD\u81F3 ${recoveryPath}\uFF09` : ""}`,
+              diffPreview,
+              ...recoveryPath ? { recoveryPath } : {},
+              contentHash,
+              targetPath: resolved
+            };
+          }
+        } catch {
+        }
+      }
+    }
+    if (toolName.includes("fetch") || toolName.includes("http") || toolName.includes("web_")) {
+      const url = String(args.url || "");
+      if (url && policy.allowedModelEndpoints.length > 0) {
+        const origin = normalizeOrigin(url);
+        const allowed = policy.allowedModelEndpoints.map(normalizeOrigin).filter(Boolean);
+        if (!origin || !allowed.includes(origin)) {
+          return {
+            action: "block",
+            message: "\u8FDC\u7A0B\u4EFB\u52A1\u7981\u6B62\u5411\u672A\u6279\u51C6\u7684\u5916\u90E8\u5730\u5740\u53D1\u9001\u8BF7\u6C42"
+          };
+        }
+      } else if (url) {
+        return {
+          action: "block",
+          message: "\u8FDC\u7A0B\u4EFB\u52A1\u9ED8\u8BA4\u7981\u6B62\u76F4\u63A5\u8BBF\u95EE\u5916\u90E8\u7F51\u7EDC"
+        };
+      }
+    }
+    return null;
+  };
+}
+var IDENTIFIER_OR_DETAIL_HEADER_RE = /姓名|名字|name|人员|个人|客户|企业|单位|公司|负责人|联系人|编号|工号|学号|单号|账号|账户|户名|证件|身份证|明细|备注|说明|手机|电话|住址|地址|邮箱|id|code|card|phone|tel|mobile|mail|address|desc|note/i;
+var UNSAFE_CATEGORY_VALUE_RE = /[A-Za-z]{2,}\d{2,}|\d{3,}/;
+function isIdentifierOrDetailHeader(header, restrictedFieldNames) {
+  const norm = String(header || "").trim().toLowerCase();
+  if (!norm) return true;
+  if (IDENTIFIER_OR_DETAIL_HEADER_RE.test(norm)) return true;
+  return restrictedFieldNames.some((f) => {
+    const clean = String(f || "").trim().toLowerCase();
+    return clean && (norm === clean || norm.includes(clean));
+  });
+}
+function isSafeCategoryValue(val) {
+  const clean = String(val || "").trim();
+  if (!clean || clean.length > 16) return false;
+  if (UNSAFE_CATEGORY_VALUE_RE.test(clean)) return false;
+  return true;
+}
+function parseSimpleCsvLine(line, delimiter) {
+  const cells = [];
+  let field = "";
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (line[i + 1] === '"') {
+          field += '"';
+          i++;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        field += ch;
+      }
+    } else if (ch === '"' && field.length === 0) {
+      inQuotes = true;
+    } else if (ch === delimiter) {
+      cells.push(field.trim());
+      field = "";
+    } else {
+      field += ch;
+    }
+  }
+  cells.push(field.trim());
+  return cells;
+}
+function summarizeStructuredTable(allRows, sheetName, restrictedFieldNames = []) {
+  if (!Array.isArray(allRows) || allRows.length === 0) {
+    const summaryRows2 = [
+      ["\u5DE5\u4F5C\u8868", sheetName || "\u672A\u547D\u540D\u8868\u683C"],
+      ["\u603B\u8BB0\u5F55\u6570", "0 \u6761"],
+      ["\u8BF4\u660E", "\u8868\u683C\u4E3A\u7A7A\uFF0C\u65E0\u53EF\u7528\u7EDF\u8BA1\u6570\u636E"]
+    ];
+    return {
+      summaryRows: summaryRows2,
+      summaryText: `[\u6C47\u603B\u6A21\u5F0F] ${sheetName || "\u672A\u547D\u540D\u8868\u683C"}\uFF1A\u8868\u683C\u4E3A\u7A7A\uFF080 \u6761\u8BB0\u5F55\uFF09\u3002`,
+      redactedColumns: [],
+      totalRows: 0,
+      totalColumns: 0
+    };
+  }
+  const headers = (allRows[0] || []).map((h) => String(h ?? "").trim());
+  const dataRows = allRows.slice(1).filter((r) => Array.isArray(r) && r.some((cell) => String(cell ?? "").trim() !== ""));
+  const redactedColumns = [];
+  const safeCols = [];
+  headers.forEach((h, idx) => {
+    if (isIdentifierOrDetailHeader(h, restrictedFieldNames)) {
+      if (h) redactedColumns.push(h);
+    } else {
+      safeCols.push({ header: h || `\u5217${idx + 1}`, index: idx });
+    }
+  });
+  const summaryRows = [
+    ["\u5DE5\u4F5C\u8868", sheetName || "\u8868\u683C\u8D44\u6599"],
+    ["\u603B\u8BB0\u5F55\u6570", `${dataRows.length} \u6761`],
+    ["\u539F\u59CB\u5217\u6570", `${headers.length} \u5217\uFF08\u5DF2\u5265\u79BB ${redactedColumns.length} \u4E2A\u660E\u7EC6/\u6807\u8BC6\u5217\uFF09`]
+  ];
+  const statsLines = [
+    `[\u6C47\u603B\u6A21\u5F0F] ${sheetName || "\u8868\u683C\u8D44\u6599"}\uFF1A\u539F\u59CB\u8BB0\u5F55\u5171 ${dataRows.length} \u6761\uFF1B\u5DF2\u5728\u7535\u8111\u7AEF\u5265\u79BB ${redactedColumns.length} \u4E2A\u660E\u7EC6/\u6807\u8BC6\u5217\uFF0C\u4EC5\u8FD4\u56DE\u805A\u5408\u7EDF\u8BA1\u7ED3\u679C\u3002`
+  ];
+  for (const col of safeCols.slice(0, 12)) {
+    const values = dataRows.map((r) => String(r[col.index] ?? "").trim()).filter((v) => v !== "");
+    if (values.length === 0) {
+      summaryRows.push([`\u7EF4\u5EA6\u6982\u89C8 \xB7 ${col.header}`, "\u5168\u90E8\u4E3A\u7A7A"]);
+      statsLines.push(`- ${col.header}\uFF1A\u5168\u90E8\u4E3A\u7A7A`);
+      continue;
+    }
+    const nums = values.map((v) => Number(v));
+    const allNumeric = nums.every((n) => Number.isFinite(n));
+    if (allNumeric) {
+      const sum = nums.reduce((acc, n) => acc + n, 0);
+      const mean = sum / nums.length;
+      const min = Math.min(...nums);
+      const max = Math.max(...nums);
+      const sumStr = Number.isInteger(sum) ? String(sum) : sum.toFixed(2);
+      const minStr = Number.isInteger(min) ? String(min) : min.toFixed(2);
+      const maxStr = Number.isInteger(max) ? String(max) : max.toFixed(2);
+      const detail = `\u6709\u6548 ${nums.length} \u6761\uFF0C\u5408\u8BA1 ${sumStr}\uFF0C\u5747\u503C ${mean.toFixed(2)}\uFF0C\u8303\u56F4 ${minStr} ~ ${maxStr}`;
+      summaryRows.push([`\u6570\u503C\u6C47\u603B \xB7 ${col.header}`, detail]);
+      statsLines.push(`- ${col.header}\uFF1A${detail}`);
+      continue;
+    }
+    const counts = /* @__PURE__ */ new Map();
+    for (const v of values) counts.set(v, (counts.get(v) || 0) + 1);
+    const distinctKeys = [...counts.keys()];
+    const distinctCount = distinctKeys.length;
+    const lowCardinality = distinctCount >= 1 && distinctCount <= 12 && (dataRows.length < 3 || distinctCount < dataRows.length);
+    const allSafeValues = distinctKeys.every((k) => isSafeCategoryValue(k));
+    if (lowCardinality && allSafeValues) {
+      const breakdown = [...counts.entries()].sort((a, b) => b[1] - a[1]).map(([k, c]) => `${k} ${c} \u6761`).join("\uFF0C");
+      summaryRows.push([`\u5206\u7C7B\u5206\u5E03 \xB7 ${col.header}`, breakdown]);
+      statsLines.push(`- ${col.header}\uFF1A${breakdown}`);
+    } else {
+      const detail = `\u5171 ${distinctCount} \u4E2A\u4E0D\u540C\u53D6\u503C\uFF08\u9AD8\u57FA\u6570\u6216\u542B\u7F16\u53F7\uFF0C\u5DF2\u9690\u85CF\u660E\u7EC6\uFF09`;
+      summaryRows.push([`\u7EF4\u5EA6\u6982\u89C8 \xB7 ${col.header}`, detail]);
+      statsLines.push(`- ${col.header}\uFF1A${detail}`);
+    }
+  }
+  return {
+    summaryRows,
+    summaryText: statsLines.join("\n"),
+    redactedColumns,
+    totalRows: dataRows.length,
+    totalColumns: headers.length
+  };
+}
+function buildSummaryOnlyMaterial(rawText, policy, displayName = "\u6587\u672C\u8D44\u6599") {
+  const cleanText = String(rawText || "");
+  const trimmed = cleanText.trim();
+  const fieldNames = policy.summaryOnlyFieldNames || [];
+  if (trimmed.startsWith("[")) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (Array.isArray(parsed) && parsed.length > 0 && parsed.every((item) => item && typeof item === "object" && !Array.isArray(item))) {
+        const keySet = /* @__PURE__ */ new Set();
+        for (const row of parsed) {
+          for (const k of Object.keys(row)) keySet.add(k);
+        }
+        const headers = [...keySet];
+        const rows = [
+          headers,
+          ...parsed.map((row) => headers.map((h) => {
+            const v = row[h];
+            return v === null || v === void 0 ? "" : typeof v === "object" ? JSON.stringify(v) : String(v);
+          }))
+        ];
+        const table = summarizeStructuredTable(rows, displayName, fieldNames);
+        return { summaryText: table.summaryText, strippedFieldsCount: table.redactedColumns.length };
+      }
+    } catch {
+    }
+  }
+  const lines = cleanText.split(/\r?\n/).filter((l) => l.trim());
+  if (lines.length >= 2) {
+    const commaCount = (lines[0].match(/,/g) || []).length;
+    const tabCount = (lines[0].match(/\t/g) || []).length;
+    if (commaCount >= 1 || tabCount >= 1) {
+      const delimiter = tabCount > commaCount ? "	" : ",";
+      const rows = lines.map((line) => parseSimpleCsvLine(line, delimiter));
+      const colLen = rows[0].length;
+      if (colLen >= 2 && rows.slice(1).every((r) => r.length >= colLen - 1)) {
+        const table = summarizeStructuredTable(rows, displayName, fieldNames);
+        return { summaryText: table.summaryText, strippedFieldsCount: table.redactedColumns.length };
+      }
+    }
+  }
+  const charCount = cleanText.replace(/\s+/g, "").length;
+  const byteCount = Buffer.byteLength(cleanText, "utf8");
+  return {
+    summaryText: [
+      `[\u6C47\u603B\u6A21\u5F0F] \u8BE5\u6587\u4EF6\u53D7\u300C\u4EC5\u6C47\u603B\u300D\u7B56\u7565\u4FDD\u62A4\uFF0C\u672A\u5411\u624B\u673A\u6216\u8FDC\u7A0B\u6A21\u578B\u4F20\u8F93\u539F\u59CB\u6B63\u6587\u3002`,
+      `- \u6587\u4EF6\uFF1A${displayName}`,
+      `- \u89C4\u6A21\uFF1A\u5171 ${lines.length} \u4E2A\u975E\u7A7A\u884C\uFF0C\u7EA6 ${charCount} \u4E2A\u5B57\u7B26\uFF08${byteCount} \u5B57\u8282\uFF09`,
+      `- \u539F\u56E0\uFF1A\u975E\u7ED3\u6784\u5316\u6587\u672C\u65E0\u6CD5\u5728\u7535\u8111\u7AEF\u81EA\u52A8\u5265\u79BB\u5168\u90E8\u4EBA\u540D\u3001\u7F16\u53F7\u53CA\u9010\u6761\u660E\u7EC6\uFF1B\u5982\u9700\u67E5\u770B\u8BE6\u7EC6\u5185\u5BB9\uFF0C\u8BF7\u5728\u7535\u8111\u7AEF\u6253\u5F00\u6216\u7533\u8BF7\u5355\u6B21\u5BA1\u6279\u3002`
+    ].join("\n"),
+    strippedFieldsCount: 1
+  };
+}
+function inspectAndFilterText(input, policy) {
+  let text = String(input || "");
+  if (!text) return { text, hitCount: 0, blocked: false, hitRuleIds: [] };
+  let hitCount = 0;
+  let blocked = false;
+  const hitRuleIds = [];
+  for (const rule of policy.sensitivePatterns || []) {
+    try {
+      const re = new RegExp(rule.pattern, rule.flags || "gi");
+      if (!re.test(text)) continue;
+      re.lastIndex = 0;
+      hitRuleIds.push(rule.id);
+      if (rule.action === "block") {
+        blocked = true;
+        hitCount += 1;
+        text = text.replace(re, BLOCKED_PLACEHOLDER);
+      } else {
+        text = text.replace(re, () => {
+          hitCount += 1;
+          return rule.replacement ?? "[\u5DF2\u8131\u654F]";
+        });
+      }
+    } catch {
+    }
+  }
+  const secretRegexes = [
+    /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g,
+    /\bsk-[A-Za-z0-9_-]{20,}\b/g,
+    /\beyJ[A-Za-z0-9_-]{12,}\.[A-Za-z0-9_-]{12,}\.[A-Za-z0-9_-]{12,}\b/g
+  ];
+  for (const re of secretRegexes) {
+    if (re.test(text)) {
+      re.lastIndex = 0;
+      text = text.replace(re, () => {
+        hitCount += 1;
+        return "[\u5DF2\u9690\u85CF\u5BC6\u94A5]";
+      });
+    }
+  }
+  return { text, hitCount, blocked, hitRuleIds };
+}
+function inspectAndFilterOutgoing(value, policy) {
+  if (typeof value === "string") {
+    return inspectAndFilterText(value, policy).text;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => inspectAndFilterOutgoing(item, policy));
+  }
+  if (value && typeof value === "object") {
+    const out = {};
+    for (const [k, v] of Object.entries(value)) {
+      out[k] = inspectAndFilterOutgoing(v, policy);
+    }
+    return out;
+  }
+  return value;
+}
+function filterRemoteConversation(session, caller, policy) {
+  const allMessages = Array.isArray(session?.messages) ? session.messages : [];
+  const hasForeignWorkspace = Boolean(
+    caller && allMessages.some((m) => m?.workspacePath && !isPathWithinWorkspaces(String(m.workspacePath), caller.effective.workspaces))
+  );
+  let filteredCount = 0;
+  let isMixedSession = hasForeignWorkspace;
+  const result = [];
+  for (const m of allMessages) {
+    if (caller) {
+      const msgWs = m?.workspacePath ? String(m.workspacePath).trim() : "";
+      if (msgWs && !isPathWithinWorkspaces(msgWs, caller.effective.workspaces)) {
+        filteredCount += 1;
+        isMixedSession = true;
+        continue;
+      }
+      if (hasForeignWorkspace && !msgWs) {
+        filteredCount += 1;
+        isMixedSession = true;
+        continue;
+      }
+    }
+    let nextMsg = m;
+    if (hasForeignWorkspace && nextMsg?.executedMessages !== void 0) {
+      nextMsg = { ...nextMsg, executedMessages: void 0 };
+    } else if (!hasForeignWorkspace && Array.isArray(nextMsg?.executedMessages)) {
+      nextMsg = { ...nextMsg, executedMessages: inspectAndFilterOutgoing(nextMsg.executedMessages, policy) };
+    }
+    if (caller && Array.isArray(nextMsg?.attachments) && nextMsg.attachments.length > 0) {
+      const allowedAtts = nextMsg.attachments.filter((att) => {
+        const attPath = String(att?.path || "").trim();
+        if (!attPath) return false;
+        if (attPath.includes(`${path4.sep}remote-inbox-uploads${path4.sep}`) || attPath.includes("/remote-inbox-uploads/")) {
+          return true;
+        }
+        return isPathWithinWorkspaces(attPath, caller.effective.workspaces);
+      });
+      if (allowedAtts.length !== nextMsg.attachments.length) {
+        filteredCount += nextMsg.attachments.length - allowedAtts.length;
+        isMixedSession = true;
+        nextMsg = { ...nextMsg, attachments: allowedAtts };
+      }
+    }
+    const contentIsArray = Array.isArray(nextMsg?.content);
+    const rawContent = typeof nextMsg?.content === "string" ? nextMsg.content : typeof nextMsg?.displayContent === "string" ? nextMsg.displayContent : typeof nextMsg?.text === "string" ? nextMsg.text : "";
+    const check = inspectAndFilterText(rawContent, policy);
+    if (check.blocked || check.hitCount > 0 || contentIsArray) {
+      if (check.blocked || check.hitCount > 0) {
+        filteredCount += 1;
+        isMixedSession = true;
+      }
+      result.push({
+        ...nextMsg,
+        ...typeof nextMsg.content === "string" ? { content: inspectAndFilterText(nextMsg.content, policy).text } : contentIsArray ? { content: inspectAndFilterOutgoing(nextMsg.content, policy) } : {},
+        ...typeof nextMsg.displayContent === "string" ? { displayContent: inspectAndFilterText(nextMsg.displayContent, policy).text } : {},
+        ...typeof nextMsg.text === "string" ? { text: inspectAndFilterText(nextMsg.text, policy).text } : {},
+        ...nextMsg.reasoning ? { reasoning: inspectAndFilterText(String(nextMsg.reasoning), policy).text } : {}
+      });
+    } else {
+      result.push(nextMsg);
+    }
+  }
+  return { messages: result, isMixedSession, filteredCount };
+}
+function buildSafeForkSessionData(session, caller, policy, title) {
+  const { messages } = filterRemoteConversation(session, caller, policy);
+  const now = (/* @__PURE__ */ new Date()).toISOString();
+  return {
+    id: crypto5.randomUUID(),
+    title: String(title || `${session?.title || "\u4F1A\u8BDD"}\uFF08\u83B7\u51C6\u526F\u672C\uFF09`).slice(0, 80),
+    workspacePath: String(session?.workspacePath || ""),
+    createdAt: now,
+    updatedAt: now,
+    messages: messages.map((m) => ({
+      ...m,
+      id: crypto5.randomUUID(),
+      // 安全副本移除原始附件引用，防止绕过分级审查
+      attachments: void 0
+    }))
+  };
+}
+function createApprovalBinding({
+  actionId,
+  sessionId,
+  operationKind,
+  targetPath,
+  contentHash,
+  recipient,
+  ttlMs = 10 * 6e4,
+  diffPreview,
+  recoveryPath
+}) {
+  return {
+    actionId,
+    sessionId,
+    operationKind,
+    ...targetPath ? { targetPath } : {},
+    ...contentHash ? { contentHash } : {},
+    ...recipient ? { recipient } : {},
+    expiresAt: new Date(Date.now() + ttlMs).toISOString(),
+    ...diffPreview ? { diffPreview } : {},
+    ...recoveryPath ? { recoveryPath } : {},
+    consumed: false
+  };
+}
+async function verifyApprovalBinding(binding, expectedContentHash) {
+  if (!binding) return { ok: true };
+  if (binding.consumed) {
+    return { ok: false, code: "APPROVAL_ALREADY_USED", error: "\u8BE5\u5BA1\u6279\u5DF2\u5904\u7406\u5B8C\u6210\uFF0C\u4E0D\u53EF\u91CD\u590D\u6267\u884C" };
+  }
+  if (Date.parse(binding.expiresAt) <= Date.now()) {
+    return { ok: false, code: "APPROVAL_EXPIRED", error: "\u8BE5\u5BA1\u6279\u5DF2\u8D85\u8FC7\u6709\u6548\u671F\uFF0C\u8BF7\u91CD\u65B0\u53D1\u8D77" };
+  }
+  if (expectedContentHash && binding.contentHash && expectedContentHash !== binding.contentHash) {
+    return { ok: false, code: "CONTENT_VERSION_MISMATCH", error: "\u64CD\u4F5C\u5185\u5BB9\u7248\u672C\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u67E5\u770B\u5DEE\u5F02\u540E\u518D\u786E\u8BA4" };
+  }
+  if (binding.targetPath && binding.contentHash) {
+    try {
+      const buf = await fs4.readFile(binding.targetPath);
+      const currentHash = crypto5.createHash("sha256").update(buf).digest("hex");
+      if (currentHash !== binding.contentHash) {
+        return { ok: false, code: "FILE_VERSION_MISMATCH", error: "\u76EE\u6807\u6587\u4EF6\u5DF2\u88AB\u4FEE\u6539\uFF0C\u539F\u5BA1\u6279\u5931\u6548\uFF0C\u8BF7\u91CD\u65B0\u786E\u8BA4" };
+      }
+    } catch {
+      return { ok: false, code: "FILE_CHANGED", error: "\u76EE\u6807\u6587\u4EF6\u5DF2\u4E0D\u53EF\u8BFB\u53D6\uFF0C\u539F\u5BA1\u6279\u5931\u6548" };
+    }
+  }
+  return { ok: true };
+}
+
+// builtin-plugins/dyworker-remote-relay/host/remote-preview.mts
 var MAX_SINGLE_UPLOAD_BYTES = 6 * 1024 * 1024;
 var MAX_TOTAL_UPLOAD_BYTES = 8 * 1024 * 1024;
 var TEXT_SEGMENT_CHARS = 12e3;
@@ -3117,7 +3689,7 @@ function isSensitivePathSegment(relPath) {
   return false;
 }
 function guessMimeType2(filePath) {
-  const ext = path4.extname(filePath).toLowerCase();
+  const ext = path5.extname(filePath).toLowerCase();
   const map = {
     ".md": "text/markdown",
     ".markdown": "text/markdown",
@@ -3126,6 +3698,7 @@ function guessMimeType2(filePath) {
     ".ini": "text/plain",
     ".conf": "text/plain",
     ".json": "application/json",
+    ".echarts": "application/json",
     ".jsonl": "application/x-ndjson",
     ".js": "text/javascript",
     ".mjs": "text/javascript",
@@ -3166,9 +3739,9 @@ function guessMimeType2(filePath) {
   return map[ext] || "application/octet-stream";
 }
 async function readClassificationManifest(workspaceRoot) {
-  const manifestPath = path4.join(workspaceRoot, ".dyworker-classification.json");
+  const manifestPath = path5.join(workspaceRoot, ".dyworker-classification.json");
   try {
-    const raw = await fs4.readFile(manifestPath, "utf8");
+    const raw = await fs5.readFile(manifestPath, "utf8");
     const parsed = JSON.parse(raw);
     if (!parsed || typeof parsed !== "object") return {};
     return parsed;
@@ -3224,7 +3797,7 @@ async function authorizeWorkspaceFile({
 }) {
   let root;
   try {
-    root = await fs4.realpath(workspacePath);
+    root = await fs5.realpath(workspacePath);
   } catch {
     return { ok: false, code: "WORKSPACE_NOT_FOUND", error: "\u5DE5\u4F5C\u533A\u76EE\u5F55\u4E0D\u5B58\u5728" };
   }
@@ -3232,7 +3805,7 @@ async function authorizeWorkspaceFile({
     const allowedCanonical = [];
     for (const ws of caller.effective.workspaces) {
       try {
-        allowedCanonical.push(await fs4.realpath(ws));
+        allowedCanonical.push(await fs5.realpath(ws));
       } catch {
         allowedCanonical.push(ws);
       }
@@ -3241,23 +3814,23 @@ async function authorizeWorkspaceFile({
       return { ok: false, code: "WORKSPACE_FORBIDDEN", error: "\u65E0\u6743\u8BBF\u95EE\u8BE5\u5DE5\u4F5C\u533A" };
     }
   }
-  const candidate = path4.resolve(root, filePath || ".");
+  const candidate = path5.resolve(root, filePath || ".");
   let resolved;
   try {
-    resolved = await fs4.realpath(candidate);
+    resolved = await fs5.realpath(candidate);
   } catch {
     return { ok: false, code: "FILE_NOT_FOUND", error: "\u6587\u4EF6\u4E0D\u5B58\u5728\u6216\u65E0\u6743\u8BFB\u53D6" };
   }
   if (!isPathInsideRoot(root, resolved)) {
     return { ok: false, code: "PATH_TRAVERSAL", error: "\u6587\u4EF6\u8D85\u51FA\u5DE5\u4F5C\u533A\u8303\u56F4" };
   }
-  const relPath = path4.relative(root, resolved);
+  const relPath = path5.relative(root, resolved);
   if (isSensitivePathSegment(relPath)) {
     return { ok: false, code: "SENSITIVE_FILE_BLOCKED", error: "\u654F\u611F\u914D\u7F6E\u6216\u51ED\u636E\u6587\u4EF6\u7981\u6B62\u8FDC\u7A0B\u8BBF\u95EE" };
   }
   let stat;
   try {
-    stat = await fs4.stat(resolved);
+    stat = await fs5.stat(resolved);
   } catch {
     return { ok: false, code: "FILE_NOT_FOUND", error: "\u65E0\u6CD5\u83B7\u53D6\u6587\u4EF6\u4FE1\u606F" };
   }
@@ -3285,14 +3858,14 @@ async function authorizeWorkspaceFile({
 }
 async function verifyFileUnchanged(resolvedPath, before) {
   try {
-    const after = await fs4.stat(resolvedPath);
+    const after = await fs5.stat(resolvedPath);
     return after.size === before.size && after.mtimeMs === before.mtimeMs && Number(after.ino) === before.ino;
   } catch {
     return false;
   }
 }
 function sha256Buffer(buf) {
-  return crypto5.createHash("sha256").update(buf).digest("hex");
+  return crypto6.createHash("sha256").update(buf).digest("hex");
 }
 function decodeXmlEntities(raw) {
   return String(raw || "").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&#x([0-9a-fA-F]+);/g, (_m, hex) => String.fromCodePoint(parseInt(hex, 16))).replace(/&#(\d+);/g, (_m, dec) => String.fromCodePoint(parseInt(dec, 10))).replace(/&amp;/g, "&");
@@ -3309,6 +3882,414 @@ function sanitizeStaticHtmlForPreview(raw) {
   out = out.replace(/\b(src|xlink:href)\s*=\s*(["'])https?:\/\/[^"']*\2/gi, '$1=""');
   out = out.replace(/url\(\s*["']?https?:\/\/[^)"']*["']?\s*\)/gi, "none");
   return out;
+}
+var MAX_EXTRACTED_ECHARTS = 12;
+var STATIC_UNPARSABLE = Symbol("static_unparsable");
+function skipJsWsAndComments(src, start) {
+  let i = start;
+  const n = src.length;
+  while (i < n) {
+    const ch = src[i];
+    if (ch === " " || ch === "	" || ch === "\n" || ch === "\r" || ch === "\xA0") {
+      i += 1;
+      continue;
+    }
+    if (ch === "/" && src[i + 1] === "/") {
+      i += 2;
+      while (i < n && src[i] !== "\n") i += 1;
+      continue;
+    }
+    if (ch === "/" && src[i + 1] === "*") {
+      const end = src.indexOf("*/", i + 2);
+      i = end >= 0 ? end + 2 : n;
+      continue;
+    }
+    break;
+  }
+  return i;
+}
+function readJsStringLiteral(src, start) {
+  const quote = src[start];
+  if (quote !== "'" && quote !== '"' && quote !== "`") return null;
+  let i = start + 1;
+  let out = "";
+  while (i < src.length) {
+    const ch = src[i];
+    if (quote === "`" && ch === "$" && src[i + 1] === "{") {
+      return null;
+    }
+    if (ch === "\\") {
+      const next = src[i + 1];
+      if (next === void 0) return null;
+      if (next === "n") out += "\n";
+      else if (next === "r") out += "\r";
+      else if (next === "t") out += "	";
+      else if (next === "b") out += "\b";
+      else if (next === "f") out += "\f";
+      else if (next === "u" && /^[0-9a-fA-F]{4}$/.test(src.slice(i + 2, i + 6))) {
+        out += String.fromCharCode(parseInt(src.slice(i + 2, i + 6), 16));
+        i += 6;
+        continue;
+      } else if (next === "\n" || next === "\r") {
+      } else {
+        out += next;
+      }
+      i += 2;
+      continue;
+    }
+    if (ch === quote) {
+      return { value: out, end: i + 1 };
+    }
+    out += ch;
+    i += 1;
+  }
+  return null;
+}
+function findMatchingDelimiter(src, openIdx, openChar, closeChar) {
+  if (src[openIdx] !== openChar) return -1;
+  let depth = 0;
+  let i = openIdx;
+  while (i < src.length) {
+    const ch = src[i];
+    if (ch === "/" && src[i + 1] === "/") {
+      i += 2;
+      while (i < src.length && src[i] !== "\n") i += 1;
+      continue;
+    }
+    if (ch === "/" && src[i + 1] === "*") {
+      const end = src.indexOf("*/", i + 2);
+      if (end < 0) return -1;
+      i = end + 2;
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === "`") {
+      i += 1;
+      while (i < src.length) {
+        if (src[i] === "\\") {
+          i += 2;
+          continue;
+        }
+        if (src[i] === ch) {
+          i += 1;
+          break;
+        }
+        i += 1;
+      }
+      continue;
+    }
+    if (ch === openChar) depth += 1;
+    else if (ch === closeChar) {
+      depth -= 1;
+      if (depth === 0) return i;
+    }
+    i += 1;
+  }
+  return -1;
+}
+function skipUnknownExpression(src, start, stopChars) {
+  let i = start;
+  let paren = 0;
+  let bracket = 0;
+  let brace = 0;
+  while (i < src.length) {
+    const ch = src[i];
+    if (ch === "/" && src[i + 1] === "/") {
+      i += 2;
+      while (i < src.length && src[i] !== "\n") i += 1;
+      continue;
+    }
+    if (ch === "/" && src[i + 1] === "*") {
+      const end = src.indexOf("*/", i + 2);
+      if (end < 0) return src.length;
+      i = end + 2;
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === "`") {
+      i += 1;
+      while (i < src.length) {
+        if (src[i] === "\\") {
+          i += 2;
+          continue;
+        }
+        if (src[i] === ch) {
+          i += 1;
+          break;
+        }
+        i += 1;
+      }
+      continue;
+    }
+    if (paren === 0 && bracket === 0 && brace === 0 && stopChars.includes(ch)) {
+      return i;
+    }
+    if (ch === "(") paren += 1;
+    else if (ch === ")") paren = Math.max(0, paren - 1);
+    else if (ch === "[") bracket += 1;
+    else if (ch === "]") bracket = Math.max(0, bracket - 1);
+    else if (ch === "{") brace += 1;
+    else if (ch === "}") brace = Math.max(0, brace - 1);
+    i += 1;
+  }
+  return i;
+}
+function parseStaticJsValue(src, start, env, depth = 0) {
+  if (depth > 24) return null;
+  const i = skipJsWsAndComments(src, start);
+  if (i >= src.length) return null;
+  const ch = src[i];
+  if (ch === "'" || ch === '"' || ch === "`") {
+    return readJsStringLiteral(src, i);
+  }
+  if (ch === "{") {
+    const obj = /* @__PURE__ */ Object.create(null);
+    let p = skipJsWsAndComments(src, i + 1);
+    while (p < src.length && src[p] !== "}") {
+      let key = "";
+      if (src[p] === "'" || src[p] === '"') {
+        const keyLit = readJsStringLiteral(src, p);
+        if (!keyLit) return null;
+        key = keyLit.value;
+        p = keyLit.end;
+      } else {
+        const keyMatch = /^[A-Za-z_$][\w$-]*/.exec(src.slice(p));
+        if (!keyMatch) return null;
+        key = keyMatch[0];
+        p += key.length;
+      }
+      p = skipJsWsAndComments(src, p);
+      if (src[p] === "(") {
+        const closeParen = findMatchingDelimiter(src, p, "(", ")");
+        if (closeParen < 0) return null;
+        p = skipJsWsAndComments(src, closeParen + 1);
+        if (src[p] === "{") {
+          const closeBrace = findMatchingDelimiter(src, p, "{", "}");
+          if (closeBrace < 0) return null;
+          p = skipJsWsAndComments(src, closeBrace + 1);
+        }
+        if (src[p] === ",") p = skipJsWsAndComments(src, p + 1);
+        continue;
+      }
+      if (src[p] !== ":") return null;
+      p = skipJsWsAndComments(src, p + 1);
+      const valParsed = parseStaticJsValue(src, p, env, depth + 1);
+      if (valParsed && valParsed.value !== STATIC_UNPARSABLE) {
+        const nextPos = skipJsWsAndComments(src, valParsed.end);
+        if (src[nextPos] === "," || src[nextPos] === "}") {
+          if (key !== "__proto__" && key !== "constructor" && key !== "prototype") {
+            obj[key] = valParsed.value;
+          }
+          p = nextPos;
+        } else {
+          p = skipUnknownExpression(src, p, ",}");
+        }
+      } else {
+        p = skipUnknownExpression(src, p, ",}");
+      }
+      if (src[p] === ",") p = skipJsWsAndComments(src, p + 1);
+    }
+    if (p >= src.length || src[p] !== "}") return null;
+    return { value: obj, end: p + 1 };
+  }
+  if (ch === "[") {
+    const arr = [];
+    let p = skipJsWsAndComments(src, i + 1);
+    while (p < src.length && src[p] !== "]") {
+      const elem = parseStaticJsValue(src, p, env, depth + 1);
+      if (!elem || elem.value === STATIC_UNPARSABLE) return null;
+      const nextPos = skipJsWsAndComments(src, elem.end);
+      if (src[nextPos] !== "," && src[nextPos] !== "]") return null;
+      arr.push(elem.value);
+      p = nextPos;
+      if (src[p] === ",") p = skipJsWsAndComments(src, p + 1);
+    }
+    if (p >= src.length || src[p] !== "]") return null;
+    return { value: arr, end: p + 1 };
+  }
+  const numMatch = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?/.exec(src.slice(i));
+  if (numMatch) {
+    const num = Number(numMatch[0]);
+    if (Number.isFinite(num)) {
+      return { value: num, end: i + numMatch[0].length };
+    }
+  }
+  if (src.startsWith("JSON.parse", i)) {
+    const openIdx = skipJsWsAndComments(src, i + "JSON.parse".length);
+    if (src[openIdx] === "(") {
+      const closeIdx = findMatchingDelimiter(src, openIdx, "(", ")");
+      if (closeIdx > openIdx) {
+        const inner = parseStaticJsValue(src, openIdx + 1, env, depth + 1);
+        if (inner && typeof inner.value === "string") {
+          try {
+            return { value: JSON.parse(inner.value), end: closeIdx + 1 };
+          } catch {
+            return null;
+          }
+        }
+      }
+    }
+  }
+  const lgMatch = /^new\s+echarts\s*\.\s*graphic\s*\.\s*LinearGradient\s*\(/.exec(src.slice(i));
+  if (lgMatch) {
+    const openIdx = i + lgMatch[0].length - 1;
+    const closeIdx = findMatchingDelimiter(src, openIdx, "(", ")");
+    if (closeIdx > openIdx) {
+      const argsStr = src.slice(openIdx + 1, closeIdx);
+      const args = [];
+      let ap = skipJsWsAndComments(argsStr, 0);
+      while (ap < argsStr.length) {
+        const parsedArg = parseStaticJsValue(argsStr, ap, env, depth + 1);
+        if (!parsedArg || parsedArg.value === STATIC_UNPARSABLE) return null;
+        args.push(parsedArg.value);
+        ap = skipJsWsAndComments(argsStr, parsedArg.end);
+        if (argsStr[ap] === ",") ap = skipJsWsAndComments(argsStr, ap + 1);
+      }
+      if (args.length >= 5) {
+        return {
+          value: {
+            type: "linear",
+            x: args[0],
+            y: args[1],
+            x2: args[2],
+            y2: args[3],
+            colorStops: args[4]
+          },
+          end: closeIdx + 1
+        };
+      }
+    }
+  }
+  const identMatch = /^[A-Za-z_$][\w$]*/.exec(src.slice(i));
+  if (identMatch) {
+    const ident = identMatch[0];
+    if (ident === "true") return { value: true, end: i + 4 };
+    if (ident === "false") return { value: false, end: i + 5 };
+    if (ident === "null") return { value: null, end: i + 4 };
+    if (ident === "function" || ident === "new") return null;
+    const afterIdent = skipJsWsAndComments(src, i + ident.length);
+    if (src.startsWith("=>", afterIdent)) return null;
+    if (env.has(ident)) {
+      return { value: env.get(ident), end: i + ident.length };
+    }
+  }
+  return null;
+}
+function resolveContainerIdFromArg(argText, elementVars) {
+  const clean = argText.trim();
+  const byId = /document\s*\.\s*getElementById\s*\(\s*(['"])([^'"]+)\1\s*\)/.exec(clean);
+  if (byId?.[2]) return byId[2].trim();
+  const byQuery = /document\s*\.\s*querySelector\s*\(\s*(['"])#([A-Za-z0-9_.:-]+)\1\s*\)/.exec(clean);
+  if (byQuery?.[2]) return byQuery[2].trim();
+  if (/^[A-Za-z_$][\w$]*$/.test(clean) && elementVars.has(clean)) {
+    return elementVars.get(clean);
+  }
+  return void 0;
+}
+function sanitizeJsonOption(option) {
+  if (!option || typeof option !== "object" || Array.isArray(option)) return null;
+  try {
+    const roundTripped = JSON.parse(JSON.stringify(option));
+    if (!roundTripped || typeof roundTripped !== "object" || Array.isArray(roundTripped)) return null;
+    if (Object.keys(roundTripped).length === 0) return null;
+    return roundTripped;
+  } catch {
+    return null;
+  }
+}
+function extractSafeEChartsFromHtml(rawHtml) {
+  const raw = String(rawHtml || "");
+  const hasEChartsHint = /\becharts\s*\.\s*(?:init|setOption|registerMap|registerTheme|graphic|getInstanceByDom)\b/i.test(raw) || /<script\b[^>]*\bsrc\s*=\s*["'][^"']*echarts[^"']*["']/i.test(raw);
+  if (!hasEChartsHint) {
+    return { charts: [], hasEChartsHint: false };
+  }
+  const inlineScripts = [];
+  const scriptRe = /<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi;
+  for (const match of raw.matchAll(scriptRe)) {
+    const attrs = match[1] || "";
+    if (/\bsrc\s*=/i.test(attrs)) continue;
+    const body = match[2] || "";
+    if (body.trim()) inlineScripts.push(body);
+  }
+  const combined = inlineScripts.join("\n;\n");
+  if (!combined.trim()) {
+    return { charts: [], hasEChartsHint: true };
+  }
+  const env = /* @__PURE__ */ new Map();
+  const elementVars = /* @__PURE__ */ new Map();
+  const chartVars = /* @__PURE__ */ new Map();
+  const elVarRe = /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*document\s*\.\s*(?:getElementById|querySelector)\s*\(\s*(['"])(#?[A-Za-z0-9_.:-]+)\2\s*\)/g;
+  for (const m of combined.matchAll(elVarRe)) {
+    const varName = m[1];
+    const idVal = m[3].replace(/^#/, "").trim();
+    if (varName && idVal) elementVars.set(varName, idVal);
+  }
+  const constVarRe = /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*/g;
+  for (const m of combined.matchAll(constVarRe)) {
+    const varName = m[1];
+    const rhsStart = (m.index ?? 0) + m[0].length;
+    if (combined.slice(rhsStart, rhsStart + 40).trimStart().startsWith("echarts")) continue;
+    if (combined.slice(rhsStart, rhsStart + 40).trimStart().startsWith("document.")) continue;
+    const parsed = parseStaticJsValue(combined, rhsStart, env);
+    if (parsed && parsed.value !== STATIC_UNPARSABLE) {
+      const nextPos = skipJsWsAndComments(combined, parsed.end);
+      const nextCh = combined[nextPos];
+      if (!nextCh || nextCh === ";" || nextCh === "\n" || nextCh === ",") {
+        env.set(varName, parsed.value);
+      }
+    }
+  }
+  const initVarRe = /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*echarts\s*\.\s*init\s*\(/g;
+  for (const m of combined.matchAll(initVarRe)) {
+    const varName = m[1];
+    const openIdx = (m.index ?? 0) + m[0].length - 1;
+    const closeIdx = findMatchingDelimiter(combined, openIdx, "(", ")");
+    if (closeIdx < 0) continue;
+    const inside = combined.slice(openIdx + 1, closeIdx);
+    const firstArgEnd = skipUnknownExpression(inside, 0, ",");
+    const containerId = resolveContainerIdFromArg(inside.slice(0, firstArgEnd), elementVars);
+    chartVars.set(varName, containerId);
+  }
+  const charts = [];
+  const chainRe = /echarts\s*\.\s*init\s*\(/g;
+  for (const m of combined.matchAll(chainRe)) {
+    if (charts.length >= MAX_EXTRACTED_ECHARTS) break;
+    const initOpen = (m.index ?? 0) + m[0].length - 1;
+    const initClose = findMatchingDelimiter(combined, initOpen, "(", ")");
+    if (initClose < 0) continue;
+    const afterInit = skipJsWsAndComments(combined, initClose + 1);
+    const setOptMatch = /^\.\s*setOption\s*\(/.exec(combined.slice(afterInit));
+    if (!setOptMatch) continue;
+    const optOpen = afterInit + setOptMatch[0].length - 1;
+    const optClose = findMatchingDelimiter(combined, optOpen, "(", ")");
+    if (optClose < 0) continue;
+    const insideInit = combined.slice(initOpen + 1, initClose);
+    const firstInitArg = insideInit.slice(0, skipUnknownExpression(insideInit, 0, ","));
+    const containerId = resolveContainerIdFromArg(firstInitArg, elementVars);
+    const parsedOpt = parseStaticJsValue(combined, optOpen + 1, env);
+    if (parsedOpt) {
+      const cleanOpt = sanitizeJsonOption(parsedOpt.value);
+      if (cleanOpt) {
+        charts.push({ ...containerId ? { containerId } : {}, option: cleanOpt });
+      }
+    }
+  }
+  const setOptionRe = /\b([A-Za-z_$][\w$]*)\s*\.\s*setOption\s*\(/g;
+  for (const m of combined.matchAll(setOptionRe)) {
+    if (charts.length >= MAX_EXTRACTED_ECHARTS) break;
+    const varName = m[1];
+    if (!chartVars.has(varName)) continue;
+    const optOpen = (m.index ?? 0) + m[0].length - 1;
+    const optClose = findMatchingDelimiter(combined, optOpen, "(", ")");
+    if (optClose < 0) continue;
+    const parsedOpt = parseStaticJsValue(combined, optOpen + 1, env);
+    if (parsedOpt) {
+      const cleanOpt = sanitizeJsonOption(parsedOpt.value);
+      if (cleanOpt) {
+        const containerId = chartVars.get(varName);
+        charts.push({ ...containerId ? { containerId } : {}, option: cleanOpt });
+      }
+    }
+  }
+  return { charts, hasEChartsHint: true };
 }
 function paginateText(fullText, requestedPage = 1, search) {
   const chunks = [];
@@ -3749,7 +4730,7 @@ async function generateSafePreviewFromFile({
   watermarkText
 }) {
   const mimeType = guessMimeType2(displayName);
-  const ext = path4.extname(displayName).toLowerCase();
+  const ext = path5.extname(displayName).toLowerCase();
   const allowCopy = Boolean(caller?.effective.allowCopyPreview);
   const watermark = caller?.effective.watermarkEnabled ? { enabled: true, text: watermarkText || "\u53D7\u63A7\u9884\u89C8" } : void 0;
   const baseFields = {
@@ -3773,13 +4754,21 @@ async function generateSafePreviewFromFile({
       reason: `\u683C\u5F0F ${ext || "\u4E8C\u8FDB\u5236\u6587\u4EF6"} \u6682\u4E0D\u652F\u6301\u7535\u8111\u7AEF\u5B89\u5168\u9884\u89C8\uFF0C\u4E14\u9ED8\u8BA4\u4E0D\u4F20\u8F93\u539F\u4EF6\uFF0C\u8BF7\u5728\u7535\u8111\u7AEF\u6253\u5F00\u67E5\u770B`
     };
   }
-  const buffer = await fs4.readFile(resolvedPath);
+  const buffer = await fs5.readFile(resolvedPath);
   const fileVersionHash = sha256Buffer(buffer);
   const restrictedFieldNames = [
     ...caller?.policy.summaryOnlyFieldNames || [],
     ...Array.isArray(manifest.summaryOnlyFields) ? manifest.summaryOnlyFields : []
   ];
   if (mimeType.startsWith("image/") && mimeType !== "image/svg+xml") {
+    if (summaryOnly) {
+      return {
+        ...baseFields,
+        previewMode: "unsupported",
+        fileVersionHash,
+        reason: "\u8BE5\u56FE\u7247\u6587\u4EF6\u53D7\u300C\u4EC5\u6C47\u603B\u300D\u7B56\u7565\u4FDD\u62A4\uFF0C\u65E0\u6CD5\u5728\u7535\u8111\u7AEF\u81EA\u52A8\u5254\u9664\u753B\u9762\u4E2D\u7684\u9010\u6761\u660E\u7EC6\uFF0C\u5DF2\u963B\u6B62\u4F20\u8F93\u9884\u89C8\u56FE\u4E0E\u7F29\u7565\u56FE"
+      };
+    }
     if (imagePreviewLoader) {
       const img = await imagePreviewLoader(resolvedPath);
       if (img.ok && img.dataBase64) {
@@ -3806,19 +4795,58 @@ async function generateSafePreviewFromFile({
     };
   }
   if (ext === ".html" || ext === ".htm" || ext === ".xhtml" || ext === ".svg") {
-    const clean = sanitizeStaticHtmlForPreview(buffer.toString("utf8"));
+    const rawHtml = buffer.toString("utf8");
+    const clean = sanitizeStaticHtmlForPreview(rawHtml);
+    if (summaryOnly) {
+      const plainText = clean.replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, " ").replace(/<[^>]+>/g, " ");
+      const lines = plainText.split(/\r?\n/).filter((l) => l.trim());
+      const charCount = plainText.replace(/\s+/g, "").length;
+      return {
+        ...baseFields,
+        previewMode: "document-pages",
+        page: 1,
+        totalPages: 1,
+        searchMatches: [],
+        content: [
+          `[\u6C47\u603B\u6A21\u5F0F] \u8BE5\u7F51\u9875/\u77E2\u91CF\u6587\u4EF6\u53D7\u300C\u4EC5\u6C47\u603B\u300D\u7B56\u7565\u4FDD\u62A4\uFF0C\u672A\u5411\u624B\u673A\u4F20\u8F93\u539F\u59CB\u9875\u9762\u5185\u5BB9\u3002`,
+          `- \u6587\u4EF6\uFF1A${displayName}`,
+          `- \u89C4\u6A21\uFF1A\u7EA6 ${lines.length} \u4E2A\u6587\u672C\u884C\uFF0C${charCount} \u4E2A\u5B57\u7B26\uFF08${size} \u5B57\u8282\uFF09`,
+          `- \u539F\u56E0\uFF1A\u975E\u7ED3\u6784\u5316\u9875\u9762\u65E0\u6CD5\u5728\u7535\u8111\u7AEF\u81EA\u52A8\u5265\u79BB\u5168\u90E8\u9010\u6761\u660E\u7EC6\uFF1B\u5982\u9700\u67E5\u770B\u8BE6\u60C5\u8BF7\u5728\u7535\u8111\u7AEF\u6253\u5F00\u6216\u7533\u8BF7\u5355\u6B21\u5BA1\u6279\u3002`
+        ].join("\n"),
+        fileVersionHash
+      };
+    }
+    const extracted = ext === ".svg" ? { charts: [], hasEChartsHint: false } : extractSafeEChartsFromHtml(rawHtml);
     return {
       ...baseFields,
       previewMode: "static-html",
       isSVG: ext === ".svg",
       content: clean,
+      ...extracted.charts.length > 0 ? { echartsCharts: extracted.charts } : {},
+      ...extracted.charts.length === 0 && extracted.hasEChartsHint ? { hasDynamicCharts: true } : {},
       fileVersionHash
     };
   }
   if (ext === ".pdf" || mimeType === "application/pdf") {
-    const parsed = await extractPdfPage(buffer, page, search);
+    const parsed = await extractPdfPage(buffer, page, summaryOnly ? void 0 : search);
     if (parsed.ok === false) {
       return { ...baseFields, previewMode: "unsupported", fileVersionHash, reason: parsed.error };
+    }
+    if (summaryOnly) {
+      return {
+        ...baseFields,
+        previewMode: "document-pages",
+        page: 1,
+        totalPages: 1,
+        searchMatches: [],
+        content: [
+          `[\u6C47\u603B\u6A21\u5F0F] \u8BE5 PDF \u6587\u6863\u53D7\u300C\u4EC5\u6C47\u603B\u300D\u7B56\u7565\u4FDD\u62A4\uFF0C\u672A\u5411\u624B\u673A\u4F20\u8F93\u539F\u6587\u6BB5\u843D\u3002`,
+          `- \u6587\u4EF6\uFF1A${displayName}`,
+          `- \u89C4\u6A21\uFF1A\u5171 ${parsed.totalPages} \u9875\uFF08${size} \u5B57\u8282\uFF09`,
+          `- \u539F\u56E0\uFF1APDF \u6587\u6863\u65E0\u6CD5\u5728\u7535\u8111\u7AEF\u81EA\u52A8\u5265\u79BB\u5168\u90E8\u4EBA\u540D\u3001\u7F16\u53F7\u53CA\u9010\u6761\u660E\u7EC6\uFF1B\u5982\u9700\u67E5\u770B\u8BE6\u60C5\u8BF7\u5728\u7535\u8111\u7AEF\u6253\u5F00\u6216\u7533\u8BF7\u5355\u6B21\u5BA1\u6279\u3002`
+        ].join("\n"),
+        fileVersionHash
+      };
     }
     return {
       ...baseFields,
@@ -3835,6 +4863,23 @@ async function generateSafePreviewFromFile({
     const parsed = extractDocxPages(buffer);
     if (parsed.ok === false) {
       return { ...baseFields, previewMode: "unsupported", fileVersionHash, reason: parsed.error };
+    }
+    if (summaryOnly) {
+      const charCount = parsed.pages.join("").replace(/\s+/g, "").length;
+      return {
+        ...baseFields,
+        previewMode: "document-pages",
+        page: 1,
+        totalPages: 1,
+        searchMatches: [],
+        content: [
+          `[\u6C47\u603B\u6A21\u5F0F] \u8BE5 Word \u6587\u6863\u53D7\u300C\u4EC5\u6C47\u603B\u300D\u7B56\u7565\u4FDD\u62A4\uFF0C\u672A\u5411\u624B\u673A\u4F20\u8F93\u539F\u6587\u6BB5\u843D\u3002`,
+          `- \u6587\u4EF6\uFF1A${displayName}`,
+          `- \u89C4\u6A21\uFF1A\u5171 ${parsed.pages.length} \u4E2A\u53EF\u89C1\u5206\u9875\uFF0C\u7EA6 ${charCount} \u4E2A\u5B57\u7B26\uFF08${size} \u5B57\u8282\uFF09`,
+          `- \u539F\u56E0\uFF1AWord \u6587\u6863\u65E0\u6CD5\u5728\u7535\u8111\u7AEF\u81EA\u52A8\u5265\u79BB\u5168\u90E8\u4EBA\u540D\u3001\u7F16\u53F7\u53CA\u9010\u6761\u660E\u7EC6\uFF1B\u5982\u9700\u67E5\u770B\u8BE6\u60C5\u8BF7\u5728\u7535\u8111\u7AEF\u6253\u5F00\u6216\u7533\u8BF7\u5355\u6B21\u5BA1\u6279\u3002`
+        ].join("\n"),
+        fileVersionHash
+      };
     }
     const p = Math.max(1, Math.min(parsed.pages.length, Math.floor(page || 1)));
     const q = String(search || "").trim().toLowerCase();
@@ -3865,6 +4910,22 @@ async function generateSafePreviewFromFile({
     if (parsed.ok === false) {
       return { ...baseFields, previewMode: "unsupported", fileVersionHash, reason: parsed.error };
     }
+    if (summaryOnly) {
+      return {
+        ...baseFields,
+        previewMode: "document-pages",
+        page: 1,
+        totalPages: 1,
+        searchMatches: [],
+        content: [
+          `[\u6C47\u603B\u6A21\u5F0F] \u8BE5\u5E7B\u706F\u7247\u53D7\u300C\u4EC5\u6C47\u603B\u300D\u7B56\u7565\u4FDD\u62A4\uFF0C\u672A\u5411\u624B\u673A\u4F20\u8F93\u539F\u6587\u5185\u5BB9\u3002`,
+          `- \u6587\u4EF6\uFF1A${displayName}`,
+          `- \u89C4\u6A21\uFF1A\u5171 ${parsed.pages.length} \u5F20\u53EF\u89C1\u5E7B\u706F\u7247\uFF08${size} \u5B57\u8282\uFF09`,
+          `- \u539F\u56E0\uFF1A\u5E7B\u706F\u7247\u65E0\u6CD5\u5728\u7535\u8111\u7AEF\u81EA\u52A8\u5265\u79BB\u5168\u90E8\u4EBA\u540D\u3001\u7F16\u53F7\u53CA\u9010\u6761\u660E\u7EC6\uFF1B\u5982\u9700\u67E5\u770B\u8BE6\u60C5\u8BF7\u5728\u7535\u8111\u7AEF\u6253\u5F00\u6216\u7533\u8BF7\u5355\u6B21\u5BA1\u6279\u3002`
+        ].join("\n"),
+        fileVersionHash
+      };
+    }
     const p = Math.max(1, Math.min(parsed.pages.length, Math.floor(page || 1)));
     return {
       ...baseFields,
@@ -3893,7 +4954,30 @@ async function generateSafePreviewFromFile({
     }
     const safeIdx = Math.max(0, Math.min(parsed.sheets.length - 1, Math.floor(sheetIndex || 0)));
     const active = parsed.sheets[safeIdx];
-    const table = filterTableColumns(active.rows, summaryOnly ? restrictedFieldNames : restrictedFieldNames, rowOffset, rowLimit, search);
+    if (summaryOnly) {
+      const agg = summarizeStructuredTable(active.rows, active.name, restrictedFieldNames);
+      return {
+        ...baseFields,
+        previewMode: "spreadsheet-table",
+        sheets: parsed.sheets.map((s, idx) => ({
+          index: idx,
+          name: s.name,
+          rowCount: Math.max(0, s.rows.length - 1),
+          columnCount: s.rows[0]?.length || 0
+        })),
+        activeSheetIndex: safeIdx,
+        headers: ["\u6C47\u603B\u7EF4\u5EA6 / \u6307\u6807", "\u7EDF\u8BA1\u7ED3\u679C"],
+        rows: agg.summaryRows,
+        totalRows: agg.summaryRows.length,
+        rowOffset: 0,
+        rowLimit: agg.summaryRows.length,
+        redactedColumns: agg.redactedColumns,
+        content: agg.summaryText,
+        searchMatches: [],
+        fileVersionHash
+      };
+    }
+    const table = filterTableColumns(active.rows, restrictedFieldNames, rowOffset, rowLimit, search);
     return {
       ...baseFields,
       previewMode: "spreadsheet-table",
@@ -3910,6 +4994,24 @@ async function generateSafePreviewFromFile({
   }
   if (ext === ".csv" || ext === ".tsv") {
     const rawRows = parseCsvRows(buffer.toString("utf8"), ext === ".tsv" ? "	" : ",");
+    if (summaryOnly) {
+      const agg = summarizeStructuredTable(rawRows, displayName, restrictedFieldNames);
+      return {
+        ...baseFields,
+        previewMode: "spreadsheet-table",
+        sheets: [{ index: 0, name: displayName, rowCount: agg.totalRows, columnCount: agg.totalColumns }],
+        activeSheetIndex: 0,
+        headers: ["\u6C47\u603B\u7EF4\u5EA6 / \u6307\u6807", "\u7EDF\u8BA1\u7ED3\u679C"],
+        rows: agg.summaryRows,
+        totalRows: agg.summaryRows.length,
+        rowOffset: 0,
+        rowLimit: agg.summaryRows.length,
+        redactedColumns: agg.redactedColumns,
+        content: agg.summaryText,
+        searchMatches: [],
+        fileVersionHash
+      };
+    }
     const table = filterTableColumns(rawRows, restrictedFieldNames, rowOffset, rowLimit, search);
     return {
       ...baseFields,
@@ -3928,7 +5030,56 @@ async function generateSafePreviewFromFile({
       reason: "\u8BE5\u6587\u4EF6\u4E3A\u4E8C\u8FDB\u5236\u683C\u5F0F\uFF0C\u6682\u4E0D\u652F\u6301\u7535\u8111\u7AEF\u5B89\u5168\u9884\u89C8\uFF0C\u4E14\u9ED8\u8BA4\u4E0D\u4F20\u8F93\u539F\u4EF6"
     };
   }
-  const paged = paginateText(buffer.toString("utf8"), page, search);
+  const fullText = buffer.toString("utf8");
+  if (summaryOnly) {
+    if (ext === ".json") {
+      try {
+        const parsed = JSON.parse(fullText.trim());
+        if (Array.isArray(parsed) && parsed.length > 0 && parsed.every((item) => item && typeof item === "object" && !Array.isArray(item))) {
+          const keySet = /* @__PURE__ */ new Set();
+          for (const row of parsed) {
+            for (const k of Object.keys(row)) keySet.add(k);
+          }
+          const headers = [...keySet];
+          const tableRows = [
+            headers,
+            ...parsed.map((row) => headers.map((h) => {
+              const v = row[h];
+              return v === null || v === void 0 ? "" : typeof v === "object" ? JSON.stringify(v) : String(v);
+            }))
+          ];
+          const agg = summarizeStructuredTable(tableRows, displayName, restrictedFieldNames);
+          return {
+            ...baseFields,
+            previewMode: "spreadsheet-table",
+            sheets: [{ index: 0, name: displayName, rowCount: agg.totalRows, columnCount: agg.totalColumns }],
+            activeSheetIndex: 0,
+            headers: ["\u6C47\u603B\u7EF4\u5EA6 / \u6307\u6807", "\u7EDF\u8BA1\u7ED3\u679C"],
+            rows: agg.summaryRows,
+            totalRows: agg.summaryRows.length,
+            rowOffset: 0,
+            rowLimit: agg.summaryRows.length,
+            redactedColumns: agg.redactedColumns,
+            content: agg.summaryText,
+            searchMatches: [],
+            fileVersionHash
+          };
+        }
+      } catch {
+      }
+    }
+    const summary = buildSummaryOnlyMaterial(fullText, caller?.policy || DEFAULT_PERSONAL_POLICY, displayName);
+    return {
+      ...baseFields,
+      previewMode: "document-pages",
+      page: 1,
+      totalPages: 1,
+      content: summary.summaryText,
+      searchMatches: [],
+      fileVersionHash
+    };
+  }
+  const paged = paginateText(fullText, page, search);
   return {
     ...baseFields,
     previewMode: "text-segments",
@@ -3953,8 +5104,8 @@ function isExecutableMagic(buf) {
   return false;
 }
 function validateMobileUploadAttachment(att) {
-  const baseName = path4.basename(String(att.name || "attachment")).replace(/[^a-zA-Z0-9._\-\u4e00-\u9fa5]/g, "_").slice(0, 80) || "attachment";
-  const ext = path4.extname(baseName).toLowerCase();
+  const baseName = path5.basename(String(att.name || "attachment")).replace(/[^a-zA-Z0-9._\-\u4e00-\u9fa5]/g, "_").slice(0, 80) || "attachment";
+  const ext = path5.extname(baseName).toLowerCase();
   if (BLOCKED_UPLOAD_EXTENSIONS.has(ext)) {
     return { ok: false, error: `\u7981\u6B62\u4E0A\u4F20\u53EF\u6267\u884C\u6216\u811A\u672C\u6587\u4EF6\uFF08${ext}\uFF09` };
   }
@@ -3981,11 +5132,11 @@ async function saveUploadToInboxArea({
 }) {
   const cleanSession = String(sessionId || "default").replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 64);
   const cleanRun = String(runId || "run").replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 64);
-  const inboxDir = path4.join(userDataDir, "remote-inbox-uploads", cleanSession, cleanRun);
-  await fs4.mkdir(inboxDir, { recursive: true, mode: 448 });
-  const fileName = `${Date.now()}-${crypto5.randomUUID().slice(0, 8)}-${safeName}`;
-  const fullPath = path4.join(inboxDir, fileName);
-  const handle = await fs4.open(fullPath, "wx", 384);
+  const inboxDir = path5.join(userDataDir, "remote-inbox-uploads", cleanSession, cleanRun);
+  await fs5.mkdir(inboxDir, { recursive: true, mode: 448 });
+  const fileName = `${Date.now()}-${crypto6.randomUUID().slice(0, 8)}-${safeName}`;
+  const fullPath = path5.join(inboxDir, fileName);
+  const handle = await fs5.open(fullPath, "wx", 384);
   try {
     await handle.writeFile(data);
   } finally {
@@ -4008,9 +5159,9 @@ function createExportApprovalStore() {
       caller
     });
     if (auth.ok === false) throw Object.assign(new Error(auth.error), { code: auth.code });
-    const buf = await fs4.readFile(auth.resolved);
+    const buf = await fs5.readFile(auth.resolved);
     const fileSha256 = sha256Buffer(buf);
-    const requestId = crypto5.randomUUID();
+    const requestId = crypto6.randomUUID();
     const ttlMs = Math.max(6e4, Math.min(24 * 36e5, (Number(params.ttlMinutes) || 15) * 6e4));
     const rec = {
       requestId,
@@ -4072,14 +5223,14 @@ function createExportApprovalStore() {
       caller
     });
     if (auth.ok === false) throw Object.assign(new Error(auth.error), { code: auth.code });
-    const buf = await fs4.readFile(auth.resolved);
+    const buf = await fs5.readFile(auth.resolved);
     const currentHash = sha256Buffer(buf);
     if (currentHash !== rec.fileSha256) {
       throw Object.assign(new Error("\u6587\u4EF6\u7248\u672C\u5DF2\u53D8\u66F4\uFF0C\u539F\u5916\u53D1\u6279\u51C6\u5DF2\u5931\u6548\uFF0C\u8BF7\u91CD\u65B0\u7533\u8BF7"), { code: "FILE_VERSION_MISMATCH" });
     }
     rec.status = "consumed";
     return {
-      name: path4.basename(auth.resolved),
+      name: path5.basename(auth.resolved),
       mimeType: guessMimeType2(auth.resolved),
       size: buf.length,
       fileSha256: currentHash,
@@ -4087,342 +5238,6 @@ function createExportApprovalStore() {
     };
   }
   return { requestExport, approveExport, consumeApprovedExport };
-}
-
-// builtin-plugins/dyworker-remote-relay/host/remote-agent-guard.mts
-import crypto6 from "node:crypto";
-import { promises as fs5 } from "node:fs";
-import path5 from "node:path";
-var BLOCKED_PLACEHOLDER = "[\u53D7\u9650\u5185\u5BB9\u5DF2\u7531\u5B89\u5168\u7B56\u7565\u62E6\u622A]";
-function clampRemoteApprovalMode(desktopMode, _policy) {
-  if (desktopMode === "deny-changes") return "deny-changes";
-  return "interactive";
-}
-function validateRemoteModelEndpoint(endpoint, policy) {
-  if (!policy.allowedModelEndpoints || policy.allowedModelEndpoints.length === 0) return { ok: true };
-  const targetOrigin = normalizeOrigin(endpoint);
-  const allowed = policy.allowedModelEndpoints.map(normalizeOrigin).filter(Boolean);
-  if (!targetOrigin || !allowed.includes(targetOrigin)) {
-    return { ok: false, error: `\u8FDC\u7A0B\u4EFB\u52A1\u7981\u6B62\u8C03\u7528\u672A\u6279\u51C6\u7684\u6A21\u578B\u7AEF\u70B9\uFF1A${targetOrigin || endpoint}` };
-  }
-  return { ok: true };
-}
-var HIGH_RISK_TOOL_PREFIXES = [
-  "computer_use",
-  "cua_",
-  "browser_",
-  "clipboard",
-  "delete_",
-  "remove_",
-  "bash_admin",
-  "netdisk",
-  "personal_drive"
-];
-var DESTRUCTIVE_CMD_PATTERNS = [
-  /\brm\s+(-[a-zA-Z]*r[a-zA-Z]*f|-[a-zA-Z]*f[a-zA-Z]*r|-rf|-r)\b/i,
-  /\bsudo\b/i,
-  /\bcurl\b|\bwget\b/i,
-  /\bpbpaste\b|\bpbcopy\b|\bxclip\b/i,
-  /\bgit\s+push\b/i,
-  /\bopen\s+/i,
-  /\bosascript\b/i
-];
-function extractCandidatePaths(args) {
-  if (!args || typeof args !== "object") return [];
-  const keys = ["path", "filePath", "file_path", "targetPath", "target", "dir", "directory", "cwd", "from", "to", "source", "destination", "paths"];
-  const found = [];
-  for (const key of keys) {
-    const v = args[key];
-    if (typeof v === "string" && v.trim()) found.push(v.trim());
-    else if (Array.isArray(v)) {
-      for (const item of v) {
-        if (typeof item === "string" && item.trim()) found.push(item.trim());
-      }
-    }
-  }
-  return found;
-}
-async function backupOriginalForRecovery(workspacePath, targetPath) {
-  try {
-    const root = await fs5.realpath(workspacePath);
-    const resolved = await fs5.realpath(path5.resolve(root, targetPath));
-    if (!isPathInsideRoot(root, resolved)) return null;
-    const stat = await fs5.stat(resolved);
-    if (!stat.isFile()) return null;
-    const recoveryDir = path5.join(root, ".dyworker-recovery");
-    await fs5.mkdir(recoveryDir, { recursive: true, mode: 448 });
-    const stamp = (/* @__PURE__ */ new Date()).toISOString().replace(/[:.]/g, "-");
-    const safeName = path5.basename(resolved).replace(/[^a-zA-Z0-9._\-\u4e00-\u9fa5]/g, "_").slice(0, 64);
-    const backupPath = path5.join(recoveryDir, `${stamp}-${safeName}`);
-    await fs5.copyFile(resolved, backupPath);
-    await fs5.chmod(backupPath, 384).catch(() => {
-    });
-    return path5.relative(root, backupPath);
-  } catch {
-    return null;
-  }
-}
-function buildDiffPreview(oldContent, newContent) {
-  const oldLines = oldContent.split(/\r?\n/).slice(0, 40);
-  const newLines = newContent.split(/\r?\n/).slice(0, 40);
-  const out = [];
-  const max = Math.max(oldLines.length, newLines.length);
-  for (let i = 0; i < max; i++) {
-    const o = oldLines[i];
-    const n = newLines[i];
-    if (o === n) continue;
-    if (o !== void 0) out.push(`- ${o.slice(0, 120)}`);
-    if (n !== void 0) out.push(`+ ${n.slice(0, 120)}`);
-    if (out.length >= 20) break;
-  }
-  return out.join("\n") || "\uFF08\u5185\u5BB9\u6709\u53D8\u66F4\uFF09";
-}
-function createRemoteToolGuard({
-  workspacePath,
-  allowedWorkspaces,
-  policy
-}) {
-  const roots = allowedWorkspaces.length > 0 ? allowedWorkspaces : workspacePath ? [workspacePath] : [];
-  return async function remoteBeforeToolExecute(info) {
-    const toolName = String(info?.name || "").toLowerCase();
-    const args = info?.args || {};
-    if (HIGH_RISK_TOOL_PREFIXES.some((prefix) => toolName.startsWith(prefix) || toolName.includes(prefix))) {
-      return {
-        action: "block",
-        message: `\u8FDC\u7A0B\u4EFB\u52A1\u5DF2\u7981\u7528\u9AD8\u98CE\u9669\u5DE5\u5177\uFF08${info.name}\uFF09\uFF0C\u8BF7\u76F4\u63A5\u5728\u7535\u8111\u7AEF\u64CD\u4F5C`
-      };
-    }
-    if (toolName === "run_command" || toolName === "execute_command" || toolName === "shell" || toolName.includes("exec")) {
-      const cmd = String(args.command || args.cmd || "");
-      if (DESTRUCTIVE_CMD_PATTERNS.some((re) => re.test(cmd))) {
-        return {
-          action: "block",
-          message: "\u8FDC\u7A0B\u4EFB\u52A1\u7981\u6B62\u6267\u884C\u53EF\u80FD\u5916\u53D1\u6570\u636E\u3001\u8BFB\u53D6\u526A\u8D34\u677F\u6216\u7834\u574F\u6027\u5220\u9664\u7684\u547D\u4EE4"
-        };
-      }
-      return {
-        action: "require_approval",
-        message: `\u8FDC\u7A0B\u4EFB\u52A1\u8BF7\u6C42\u6267\u884C\u547D\u4EE4\uFF0C\u8BF7\u786E\u8BA4\uFF1A${cmd.slice(0, 120)}`
-      };
-    }
-    const canonicalRoots = await Promise.all(roots.map((r) => fs5.realpath(r).catch(() => path5.resolve(r))));
-    const allAllowedRoots = [.../* @__PURE__ */ new Set([...roots.map((r) => path5.resolve(r)), ...canonicalRoots])];
-    const candidatePaths = extractCandidatePaths(args);
-    for (const rawP of candidatePaths) {
-      const resolvedCandidate = path5.isAbsolute(rawP) ? path5.resolve(rawP) : path5.resolve(workspacePath, rawP);
-      if (!isPathWithinWorkspaces(resolvedCandidate, allAllowedRoots)) {
-        return {
-          action: "block",
-          message: `\u8FDC\u7A0B\u4EFB\u52A1\u65E0\u6743\u8BBF\u95EE\u6388\u6743\u76EE\u5F55\u4E4B\u5916\u7684\u8DEF\u5F84\uFF1A${path5.basename(resolvedCandidate)}`
-        };
-      }
-      try {
-        const real = await fs5.realpath(resolvedCandidate);
-        if (!isPathWithinWorkspaces(real, allAllowedRoots)) {
-          return {
-            action: "block",
-            message: "\u68C0\u6D4B\u5230\u7B26\u53F7\u94FE\u63A5\u6307\u5411\u6388\u6743\u76EE\u5F55\u4E4B\u5916\uFF0C\u5DF2\u963B\u6B62\u8BBF\u95EE"
-          };
-        }
-      } catch {
-      }
-    }
-    if (["write_file", "edit_file", "replace_file", "patch_file", "modify_file"].some((t) => toolName.includes(t))) {
-      const targetRaw = String(args.path || args.filePath || args.file_path || args.target || "").trim();
-      if (targetRaw && workspacePath) {
-        const resolved = path5.isAbsolute(targetRaw) ? path5.resolve(targetRaw) : path5.resolve(workspacePath, targetRaw);
-        try {
-          const stat = await fs5.stat(resolved);
-          if (stat.isFile()) {
-            const oldBuf = await fs5.readFile(resolved);
-            const contentHash = crypto6.createHash("sha256").update(oldBuf).digest("hex");
-            const newText = String(args.content ?? args.replacement ?? "");
-            const diffPreview = buildDiffPreview(oldBuf.toString("utf8"), newText);
-            const recoveryPath = await backupOriginalForRecovery(workspacePath, resolved);
-            return {
-              action: "require_approval",
-              message: `\u4FEE\u6539\u5DF2\u6709\u539F\u4EF6\u300C${path5.basename(resolved)}\u300D\u9700\u8981\u786E\u8BA4\u5177\u4F53\u53D8\u66F4${recoveryPath ? `\uFF08\u5DF2\u81EA\u52A8\u5907\u4EFD\u81F3 ${recoveryPath}\uFF09` : ""}`,
-              diffPreview,
-              ...recoveryPath ? { recoveryPath } : {},
-              contentHash,
-              targetPath: resolved
-            };
-          }
-        } catch {
-        }
-      }
-    }
-    if (toolName.includes("fetch") || toolName.includes("http") || toolName.includes("web_")) {
-      const url = String(args.url || "");
-      if (url && policy.allowedModelEndpoints.length > 0) {
-        const origin = normalizeOrigin(url);
-        const allowed = policy.allowedModelEndpoints.map(normalizeOrigin).filter(Boolean);
-        if (!origin || !allowed.includes(origin)) {
-          return {
-            action: "block",
-            message: "\u8FDC\u7A0B\u4EFB\u52A1\u7981\u6B62\u5411\u672A\u6279\u51C6\u7684\u5916\u90E8\u5730\u5740\u53D1\u9001\u8BF7\u6C42"
-          };
-        }
-      } else if (url) {
-        return {
-          action: "block",
-          message: "\u8FDC\u7A0B\u4EFB\u52A1\u9ED8\u8BA4\u7981\u6B62\u76F4\u63A5\u8BBF\u95EE\u5916\u90E8\u7F51\u7EDC"
-        };
-      }
-    }
-    return null;
-  };
-}
-function inspectAndFilterText(input, policy) {
-  let text = String(input || "");
-  if (!text) return { text, hitCount: 0, blocked: false, hitRuleIds: [] };
-  let hitCount = 0;
-  let blocked = false;
-  const hitRuleIds = [];
-  for (const rule of policy.sensitivePatterns || []) {
-    try {
-      const re = new RegExp(rule.pattern, rule.flags || "gi");
-      if (!re.test(text)) continue;
-      re.lastIndex = 0;
-      hitRuleIds.push(rule.id);
-      if (rule.action === "block") {
-        blocked = true;
-        hitCount += 1;
-        text = text.replace(re, BLOCKED_PLACEHOLDER);
-      } else {
-        text = text.replace(re, () => {
-          hitCount += 1;
-          return rule.replacement ?? "[\u5DF2\u8131\u654F]";
-        });
-      }
-    } catch {
-    }
-  }
-  const secretRegexes = [
-    /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g,
-    /\bsk-[A-Za-z0-9_-]{20,}\b/g,
-    /\beyJ[A-Za-z0-9_-]{12,}\.[A-Za-z0-9_-]{12,}\.[A-Za-z0-9_-]{12,}\b/g
-  ];
-  for (const re of secretRegexes) {
-    if (re.test(text)) {
-      re.lastIndex = 0;
-      text = text.replace(re, () => {
-        hitCount += 1;
-        return "[\u5DF2\u9690\u85CF\u5BC6\u94A5]";
-      });
-    }
-  }
-  return { text, hitCount, blocked, hitRuleIds };
-}
-function inspectAndFilterOutgoing(value, policy) {
-  if (typeof value === "string") {
-    return inspectAndFilterText(value, policy).text;
-  }
-  if (Array.isArray(value)) {
-    return value.map((item) => inspectAndFilterOutgoing(item, policy));
-  }
-  if (value && typeof value === "object") {
-    const out = {};
-    for (const [k, v] of Object.entries(value)) {
-      out[k] = inspectAndFilterOutgoing(v, policy);
-    }
-    return out;
-  }
-  return value;
-}
-function filterRemoteConversation(session, caller, policy) {
-  const allMessages = Array.isArray(session?.messages) ? session.messages : [];
-  let filteredCount = 0;
-  let isMixedSession = false;
-  const result = [];
-  for (const m of allMessages) {
-    if (caller && m?.workspacePath && !isPathWithinWorkspaces(String(m.workspacePath), caller.effective.workspaces)) {
-      filteredCount += 1;
-      isMixedSession = true;
-      continue;
-    }
-    const rawContent = typeof m?.content === "string" ? m.content : typeof m?.displayContent === "string" ? m.displayContent : typeof m?.text === "string" ? m.text : "";
-    const check = inspectAndFilterText(rawContent, policy);
-    if (check.blocked || check.hitCount > 0) {
-      filteredCount += 1;
-      isMixedSession = true;
-      result.push({
-        ...m,
-        ...typeof m.content === "string" ? { content: check.text } : {},
-        ...typeof m.displayContent === "string" ? { displayContent: check.text } : {},
-        ...typeof m.text === "string" ? { text: check.text } : {},
-        ...m.reasoning ? { reasoning: inspectAndFilterText(String(m.reasoning), policy).text } : {}
-      });
-    } else {
-      result.push(m);
-    }
-  }
-  return { messages: result, isMixedSession, filteredCount };
-}
-function buildSafeForkSessionData(session, caller, policy, title) {
-  const { messages } = filterRemoteConversation(session, caller, policy);
-  const now = (/* @__PURE__ */ new Date()).toISOString();
-  return {
-    id: crypto6.randomUUID(),
-    title: String(title || `${session?.title || "\u4F1A\u8BDD"}\uFF08\u83B7\u51C6\u526F\u672C\uFF09`).slice(0, 80),
-    workspacePath: String(session?.workspacePath || ""),
-    createdAt: now,
-    updatedAt: now,
-    messages: messages.map((m) => ({
-      ...m,
-      id: crypto6.randomUUID(),
-      // 安全副本移除原始附件引用，防止绕过分级审查
-      attachments: void 0
-    }))
-  };
-}
-function createApprovalBinding({
-  actionId,
-  sessionId,
-  operationKind,
-  targetPath,
-  contentHash,
-  recipient,
-  ttlMs = 10 * 6e4,
-  diffPreview,
-  recoveryPath
-}) {
-  return {
-    actionId,
-    sessionId,
-    operationKind,
-    ...targetPath ? { targetPath } : {},
-    ...contentHash ? { contentHash } : {},
-    ...recipient ? { recipient } : {},
-    expiresAt: new Date(Date.now() + ttlMs).toISOString(),
-    ...diffPreview ? { diffPreview } : {},
-    ...recoveryPath ? { recoveryPath } : {},
-    consumed: false
-  };
-}
-async function verifyApprovalBinding(binding, expectedContentHash) {
-  if (!binding) return { ok: true };
-  if (binding.consumed) {
-    return { ok: false, code: "APPROVAL_ALREADY_USED", error: "\u8BE5\u5BA1\u6279\u5DF2\u5904\u7406\u5B8C\u6210\uFF0C\u4E0D\u53EF\u91CD\u590D\u6267\u884C" };
-  }
-  if (Date.parse(binding.expiresAt) <= Date.now()) {
-    return { ok: false, code: "APPROVAL_EXPIRED", error: "\u8BE5\u5BA1\u6279\u5DF2\u8D85\u8FC7\u6709\u6548\u671F\uFF0C\u8BF7\u91CD\u65B0\u53D1\u8D77" };
-  }
-  if (expectedContentHash && binding.contentHash && expectedContentHash !== binding.contentHash) {
-    return { ok: false, code: "CONTENT_VERSION_MISMATCH", error: "\u64CD\u4F5C\u5185\u5BB9\u7248\u672C\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u67E5\u770B\u5DEE\u5F02\u540E\u518D\u786E\u8BA4" };
-  }
-  if (binding.targetPath && binding.contentHash) {
-    try {
-      const buf = await fs5.readFile(binding.targetPath);
-      const currentHash = crypto6.createHash("sha256").update(buf).digest("hex");
-      if (currentHash !== binding.contentHash) {
-        return { ok: false, code: "FILE_VERSION_MISMATCH", error: "\u76EE\u6807\u6587\u4EF6\u5DF2\u88AB\u4FEE\u6539\uFF0C\u539F\u5BA1\u6279\u5931\u6548\uFF0C\u8BF7\u91CD\u65B0\u786E\u8BA4" };
-      }
-    } catch {
-      return { ok: false, code: "FILE_CHANGED", error: "\u76EE\u6807\u6587\u4EF6\u5DF2\u4E0D\u53EF\u8BFB\u53D6\uFF0C\u539F\u5BA1\u6279\u5931\u6548" };
-    }
-  }
-  return { ok: true };
 }
 
 // builtin-plugins/dyworker-remote-relay/host/remote-relay-desktop.mts
@@ -4440,6 +5255,7 @@ function guessMime(filePath) {
     ".ini": "text/plain",
     ".conf": "text/plain",
     ".json": "application/json",
+    ".echarts": "application/json",
     ".jsonl": "application/x-ndjson",
     ".js": "text/javascript",
     ".mjs": "text/javascript",
@@ -4520,10 +5336,10 @@ function extractMessageText(message) {
   }
   return "";
 }
-function lastMessagePreview(session) {
-  const messages = Array.isArray(session?.messages) ? session.messages : [];
-  for (let i = messages.length - 1; i >= 0; i--) {
-    const raw = extractMessageText(messages[i]).replace(/[`#>*_\-\[\]]+/g, " ").replace(/\s+/g, " ").trim();
+function lastMessagePreview(messages) {
+  const list = Array.isArray(messages) ? messages : [];
+  for (let i = list.length - 1; i >= 0; i--) {
+    const raw = extractMessageText(list[i]).replace(/[`#>*_\-\[\]]+/g, " ").replace(/\s+/g, " ").trim();
     if (raw) return raw.slice(0, 120);
   }
   return "";
@@ -4645,20 +5461,241 @@ function createDesktopRemoteRelayHandlers(deps) {
     }
     return count;
   }
-  function summarizeSession(session) {
+  function summarizeSession(session, caller) {
     const id = String(session?.id || "");
+    const policy = getPolicy(caller);
     const agentState = activeAgents.get(id);
     const pendingMeta = agentState?.pendingMeta instanceof Map ? [...agentState.pendingMeta.values()] : [];
     const pendingApprovalCount = pendingMeta.filter((m) => m?.kind === "approval" || m?.kind === "question").length;
+    const { messages: visibleMessages, isMixedSession } = caller ? filterRemoteConversation(session, caller, policy) : { messages: Array.isArray(session?.messages) ? session.messages : [], isMixedSession: false };
+    const preview = lastMessagePreview(visibleMessages);
     return {
       id,
-      title: String(session?.title || "\u65B0\u4EFB\u52A1"),
+      title: caller ? inspectAndFilterOutgoing(String(session?.title || "\u65B0\u4EFB\u52A1"), policy) : String(session?.title || "\u65B0\u4EFB\u52A1"),
       workspacePath: String(session?.workspacePath || ""),
       updatedAt: String(session?.updatedAt || session?.createdAt || (/* @__PURE__ */ new Date()).toISOString()),
-      messageCount: Array.isArray(session?.messages) ? session.messages.length : 0,
+      messageCount: visibleMessages.length,
       running: isSessionBusy(id),
       pendingApprovalCount,
-      preview: lastMessagePreview(session)
+      preview: caller ? inspectAndFilterOutgoing(preview, policy) : preview,
+      ...isMixedSession ? { isMixedSession: true } : {}
+    };
+  }
+  function formatPreviewAsText(preview) {
+    if (typeof preview?.content === "string" && preview.content.trim()) {
+      return preview.content;
+    }
+    if (preview?.previewMode === "spreadsheet-table" && Array.isArray(preview?.rows)) {
+      const lines = preview.rows.map((r) => r.join("\uFF1A"));
+      return lines.join("\n");
+    }
+    return String(preview?.reason || "\u8BE5\u6587\u4EF6\u53D7\u300C\u4EC5\u6C47\u603B\u300D\u7B56\u7565\u4FDD\u62A4\uFF0C\u65E0\u6CD5\u63D0\u4F9B\u539F\u59CB\u660E\u7EC6\u3002");
+  }
+  async function findAuthorizedWorkspaceRoot(resolvedPath, caller) {
+    for (const ws of caller.effective.workspaces) {
+      const canonicalWs = await fs6.realpath(ws).catch(() => ws);
+      if (isPathWithinWorkspaces(resolvedPath, [ws, canonicalWs])) {
+        return canonicalWs;
+      }
+    }
+    return void 0;
+  }
+  async function inspectRemoteFileAccess(resolvedFilePath, caller) {
+    if (!caller) return { blocked: false, summaryOnly: false };
+    const inboxRoot = path6.join(userDataDir, "remote-inbox-uploads");
+    let canonicalInbox = inboxRoot;
+    try {
+      canonicalInbox = await fs6.realpath(inboxRoot);
+    } catch {
+    }
+    if (isInsideRoot(canonicalInbox, resolvedFilePath)) {
+      const level = "internal";
+      const classCheck = isClassificationAllowed(level, caller.effective.maxClassification, caller.policy);
+      if (!classCheck.ok) {
+        return { blocked: true, summaryOnly: false, reason: classCheck.error || "\u9644\u4EF6\u8D44\u6599\u7B49\u7EA7\u8D85\u51FA\u6388\u6743" };
+      }
+      const isSummaryOnly = Boolean(caller.policy.summaryOnlyClassificationLevels?.includes(level));
+      if (!isSummaryOnly) return { blocked: false, summaryOnly: false };
+      const stat = await fs6.stat(resolvedFilePath).catch(() => null);
+      const preview2 = stat ? await generateSafePreviewFromFile({
+        resolvedPath: resolvedFilePath,
+        relPath: path6.basename(resolvedFilePath),
+        displayName: path6.basename(resolvedFilePath),
+        size: stat.size,
+        classification: level,
+        summaryOnly: true,
+        manifest: {},
+        caller
+      }) : null;
+      return { blocked: false, summaryOnly: true, summaryText: preview2 ? formatPreviewAsText(preview2) : void 0 };
+    }
+    const matchingWs = await findAuthorizedWorkspaceRoot(resolvedFilePath, caller);
+    if (!matchingWs) {
+      return { blocked: true, summaryOnly: false, reason: "\u65E0\u6743\u8BBF\u95EE\u6388\u6743\u76EE\u5F55\u4E4B\u5916\u7684\u6587\u4EF6" };
+    }
+    const auth = await authorizeWorkspaceFile({
+      workspacePath: matchingWs,
+      filePath: resolvedFilePath,
+      caller
+    });
+    if (auth.ok === false) {
+      return { blocked: true, summaryOnly: false, reason: auth.error };
+    }
+    if (!auth.summaryOnly) return { blocked: false, summaryOnly: false };
+    const preview = await generateSafePreviewFromFile({
+      resolvedPath: auth.resolved,
+      relPath: auth.relPath,
+      displayName: path6.basename(auth.resolved),
+      size: auth.stat.size,
+      classification: auth.classification,
+      summaryOnly: true,
+      manifest: auth.manifest,
+      caller
+    });
+    return { blocked: false, summaryOnly: true, summaryText: formatPreviewAsText(preview) };
+  }
+  async function sanitizeMessageAttachmentsForRemoteRun(messages, caller) {
+    if (!caller) return messages;
+    const inboxRoot = path6.join(userDataDir, "remote-inbox-uploads");
+    let canonicalInbox = inboxRoot;
+    try {
+      canonicalInbox = await fs6.realpath(inboxRoot);
+    } catch {
+    }
+    const out = [];
+    for (const msg of messages) {
+      const atts = Array.isArray(msg?.attachments) ? msg.attachments : [];
+      if (atts.length === 0) {
+        out.push(msg);
+        continue;
+      }
+      const safeAtts = [];
+      const extraNotes = [];
+      for (const att of atts) {
+        const rawPath = String(att?.path || "").trim();
+        if (!rawPath) continue;
+        let resolved;
+        try {
+          resolved = await fs6.realpath(rawPath);
+        } catch {
+          continue;
+        }
+        const displayName = String(att?.name || path6.basename(resolved));
+        const inInbox = isInsideRoot(canonicalInbox, resolved);
+        const matchingWs = !inInbox ? await findAuthorizedWorkspaceRoot(resolved, caller) : void 0;
+        if (!inInbox && !matchingWs) {
+          extraNotes.push(`[\u53D7\u9650\u9644\u4EF6 ${displayName} \u5DF2\u6309\u5DE5\u4F5C\u533A\u6743\u9650\u62E6\u622A]`);
+          continue;
+        }
+        const access = await inspectRemoteFileAccess(resolved, caller);
+        if (access.blocked) {
+          extraNotes.push(`[\u53D7\u9650\u9644\u4EF6 ${displayName} \u5DF2\u6309\u5B89\u5168\u7B56\u7565\u62E6\u622A\uFF1A${access.reason || "\u7981\u6B62\u8BBF\u95EE"}]`);
+          continue;
+        }
+        if (access.summaryOnly) {
+          extraNotes.push(`[\u9644\u4EF6 ${displayName} \u4EC5\u5141\u8BB8\u6C47\u603B\u6A21\u5F0F]
+${access.summaryText || "\u65E0\u6CD5\u5728\u7535\u8111\u7AEF\u81EA\u52A8\u5B89\u5168\u6C47\u603B"}`);
+          continue;
+        }
+        safeAtts.push(att);
+      }
+      const baseText = typeof msg?.content === "string" ? msg.content : extractMessageText(msg);
+      const nextContent = extraNotes.length > 0 ? [baseText, ...extraNotes].filter(Boolean).join("\n\n") : msg.content;
+      out.push({
+        ...msg,
+        content: nextContent,
+        ...safeAtts.length > 0 ? { attachments: safeAtts } : { attachments: void 0 }
+      });
+    }
+    return out;
+  }
+  async function authorizeSessionAttachmentForCaller(sessionId, messageId, attachmentIndex, caller) {
+    if (!Number.isInteger(attachmentIndex) || attachmentIndex < 0) {
+      return { ok: false, code: "INVALID_ARGUMENT", error: "\u9644\u4EF6\u7D22\u5F15\u65E0\u6548" };
+    }
+    const target = await readSessionById(sessionId);
+    if (!target || !isSessionAllowedForCaller(target, caller)) {
+      return { ok: false, code: "WORKSPACE_FORBIDDEN", error: "\u672A\u627E\u5230\u6307\u5B9A\u4F1A\u8BDD\u6216\u65E0\u6743\u8BBF\u95EE" };
+    }
+    const visibleMessages = caller ? filterRemoteConversation(target, caller, getPolicy(caller)).messages : Array.isArray(target.messages) ? target.messages : [];
+    const allMessages = Array.isArray(target.messages) ? target.messages : [];
+    const targetIdx = allMessages.findIndex((m, idx) => String(m?.id || `msg-${idx}`) === String(messageId));
+    if (targetIdx < 0) return { ok: false, code: "NOT_FOUND", error: "\u672A\u627E\u5230\u6307\u5B9A\u6D88\u606F" };
+    const rawMessage = allMessages[targetIdx];
+    const messageIsVisible = !caller || visibleMessages.some((m) => m?.id && m.id === rawMessage?.id) || visibleMessages.includes(rawMessage);
+    if (!messageIsVisible) {
+      return { ok: false, code: "WORKSPACE_FORBIDDEN", error: "\u65E0\u6743\u8BBF\u95EE\u8BE5\u6D88\u606F\u4E2D\u7684\u9644\u4EF6" };
+    }
+    const attachments = Array.isArray(rawMessage.attachments) ? rawMessage.attachments : [];
+    const att = attachments[attachmentIndex];
+    if (!att) return { ok: false, code: "NOT_FOUND", error: "\u672A\u627E\u5230\u6307\u5B9A\u9644\u4EF6" };
+    const rawFilePath = String(att.path || "").trim();
+    if (!rawFilePath) return { ok: false, code: "NOT_FOUND", error: "\u9644\u4EF6\u6587\u4EF6\u8DEF\u5F84\u4E3A\u7A7A" };
+    let resolved;
+    try {
+      resolved = await fs6.realpath(rawFilePath);
+    } catch {
+      return { ok: false, code: "NOT_FOUND", error: "\u9644\u4EF6\u6587\u4EF6\u4E0D\u5B58\u5728\u6216\u65E0\u6CD5\u8BFB\u53D6" };
+    }
+    const stat = await fs6.stat(resolved).catch(() => null);
+    if (!stat?.isFile()) return { ok: false, code: "NOT_A_FILE", error: "\u9644\u4EF6\u76EE\u6807\u4E0D\u662F\u6587\u4EF6" };
+    const name2 = String(att.name || path6.basename(resolved));
+    const mimeType = String(att.mimeType || guessMime(resolved));
+    if (!caller) {
+      return {
+        ok: true,
+        filePath: resolved,
+        name: name2,
+        size: stat.size,
+        mimeType,
+        att,
+        classification: "internal",
+        summaryOnly: false,
+        manifest: {}
+      };
+    }
+    const inboxRoot = path6.join(userDataDir, "remote-inbox-uploads");
+    let canonicalInbox = inboxRoot;
+    try {
+      canonicalInbox = await fs6.realpath(inboxRoot);
+    } catch {
+    }
+    if (isInsideRoot(canonicalInbox, resolved)) {
+      const level = "internal";
+      const classCheck = isClassificationAllowed(level, caller.effective.maxClassification, caller.policy);
+      if (!classCheck.ok) {
+        return { ok: false, code: "CLASSIFICATION_DENIED", error: classCheck.error || "\u9644\u4EF6\u8D44\u6599\u7B49\u7EA7\u8D85\u51FA\u6388\u6743" };
+      }
+      return {
+        ok: true,
+        filePath: resolved,
+        name: name2,
+        size: stat.size,
+        mimeType,
+        att,
+        classification: level,
+        summaryOnly: Boolean(caller.policy.summaryOnlyClassificationLevels?.includes(level)),
+        manifest: {}
+      };
+    }
+    const matchingWs = await findAuthorizedWorkspaceRoot(resolved, caller);
+    if (!matchingWs) {
+      return { ok: false, code: "WORKSPACE_FORBIDDEN", error: "\u9644\u4EF6\u4E0D\u5728\u6388\u6743\u5DE5\u4F5C\u533A\u5185\uFF0C\u5DF2\u62D2\u7EDD\u8BBF\u95EE" };
+    }
+    const auth = await authorizeWorkspaceFile({ workspacePath: matchingWs, filePath: resolved, caller });
+    if (auth.ok === false) {
+      return { ok: false, code: auth.code, error: auth.error };
+    }
+    return {
+      ok: true,
+      filePath: auth.resolved,
+      name: name2,
+      size: auth.stat.size,
+      mimeType,
+      att,
+      classification: auth.classification,
+      summaryOnly: auth.summaryOnly,
+      manifest: auth.manifest
     };
   }
   function formatSessionDetail(session, caller) {
@@ -4752,7 +5789,14 @@ function createDesktopRemoteRelayHandlers(deps) {
     },
     countPendingInboxForCaller,
     sanitizeOutgoingEvent: (event, data, caller) => {
-      if (event === "agent.event" || event === "sessions.updated") {
+      if (event === "agent.event") {
+        const evWs = data?.event?.workspacePath ? String(data.event.workspacePath).trim() : "";
+        if (evWs && !isPathWithinWorkspaces(evWs, caller.effective.workspaces)) {
+          return null;
+        }
+        return inspectAndFilterOutgoing(data, caller.policy);
+      }
+      if (event === "sessions.updated") {
         return inspectAndFilterOutgoing(data, caller.policy);
       }
       return data;
@@ -4835,17 +5879,8 @@ function createDesktopRemoteRelayHandlers(deps) {
       };
     },
     async listSessions(caller) {
-      const policy = getPolicy(caller);
       const sessions = await readAllSessions();
-      return (Array.isArray(sessions) ? sessions : []).filter((s) => s?.archived !== true && isSessionAllowedForCaller(s, caller)).sort((a, b) => String(b?.updatedAt || "").localeCompare(String(a?.updatedAt || ""))).slice(0, 80).map((s) => {
-        const summary = summarizeSession(s);
-        if (!caller) return summary;
-        return {
-          ...summary,
-          title: inspectAndFilterOutgoing(summary.title, policy),
-          preview: inspectAndFilterOutgoing(summary.preview, policy)
-        };
-      });
+      return (Array.isArray(sessions) ? sessions : []).filter((s) => s?.archived !== true && isSessionAllowedForCaller(s, caller)).sort((a, b) => String(b?.updatedAt || "").localeCompare(String(a?.updatedAt || ""))).slice(0, 80).map((s) => summarizeSession(s, caller));
     },
     async getSession(sessionId, caller) {
       const target = await readSessionById(sessionId);
@@ -4974,12 +6009,16 @@ function createDesktopRemoteRelayHandlers(deps) {
         id: crypto7.randomUUID(),
         role: "user",
         content: prompt,
+        workspacePath: session.workspacePath,
         createdAt: now,
         runId,
         ...savedAttachments.length ? { attachments: savedAttachments } : {}
       };
       const prevMessages = Array.isArray(session.messages) ? session.messages : [];
       const nextTitle = (!session.title || session.title === "\u65B0\u4EFB\u52A1") && prompt ? prompt.slice(0, 18) : session.title;
+      const filteredPrev = caller ? filterRemoteConversation({ ...session, messages: prevMessages }, caller, policy) : { messages: prevMessages, isMixedSession: false, filteredCount: 0 };
+      const sanitizedPrevMessages = caller ? await sanitizeMessageAttachmentsForRemoteRun(filteredPrev.messages, caller) : prevMessages;
+      const remoteMessages = [...sanitizedPrevMessages, userMessage];
       session = {
         ...session,
         title: nextTitle,
@@ -4998,7 +6037,8 @@ function createDesktopRemoteRelayHandlers(deps) {
       const remoteToolGuard = createRemoteToolGuard({
         workspacePath: session.workspacePath,
         allowedWorkspaces,
-        policy
+        policy,
+        inspectFileAccess: caller ? (resolvedPath) => inspectRemoteFileAccess(resolvedPath, caller) : void 0
       });
       const formatRemoteApprovalAction = (action, info) => ({
         ...inspectAndFilterOutgoing(action, policy),
@@ -5032,9 +6072,9 @@ function createDesktopRemoteRelayHandlers(deps) {
             endpoint: sessionSettings?.endpoint,
             overrides: sessionSettings?.contextLimitOverrides
           }),
-          workingContext: session.workingContext,
-          goal: session.goal,
-          messages: session.messages,
+          workingContext: filteredPrev.isMixedSession ? "" : session.workingContext,
+          goal: filteredPrev.isMixedSession ? "" : session.goal,
+          messages: remoteMessages,
           approvalMode: remoteApprovalMode,
           creationMode: false
         }
@@ -5068,6 +6108,7 @@ function createDesktopRemoteRelayHandlers(deps) {
               id: crypto7.randomUUID(),
               role: "assistant",
               content: replyText,
+              workspacePath: session.workspacePath,
               createdAt: (/* @__PURE__ */ new Date()).toISOString(),
               runId,
               taskStatus: res.result.status,
@@ -5373,6 +6414,33 @@ function createDesktopRemoteRelayHandlers(deps) {
       if (auth.ok === false) throw Object.assign(new Error(auth.error), { code: auth.code });
       const mimeType = guessMime(auth.resolved);
       const ext = path6.extname(auth.resolved).toLowerCase();
+      if (auth.summaryOnly) {
+        const preview = await generateSafePreviewFromFile({
+          resolvedPath: auth.resolved,
+          relPath: auth.relPath,
+          displayName: path6.basename(auth.resolved),
+          size: auth.stat.size,
+          classification: auth.classification,
+          summaryOnly: true,
+          manifest: auth.manifest,
+          caller,
+          watermarkText: formatWatermarkForCaller(caller)
+        });
+        if (preview.previewMode === "unsupported") {
+          throw Object.assign(new Error(preview.reason || "\u8BE5\u6587\u4EF6\u53D7\u300C\u4EC5\u6C47\u603B\u300D\u7B56\u7565\u4FDD\u62A4\uFF0C\u65E0\u6CD5\u8FD4\u56DE\u539F\u4EF6\u6216\u9884\u89C8\u56FE"), { code: "SUMMARY_ONLY_REQUIRED" });
+        }
+        const summaryText = inspectAndFilterOutgoing(formatPreviewAsText(preview), getPolicy(caller));
+        return {
+          path: auth.relPath,
+          name: path6.basename(auth.resolved),
+          size: Buffer.byteLength(summaryText, "utf8"),
+          mimeType: "text/plain",
+          isBinary: false,
+          previewOnly: true,
+          summaryOnly: true,
+          contentText: summaryText
+        };
+      }
       const canDownloadOriginal = Boolean(caller?.effective.allowDownloadOriginal);
       if (!canDownloadOriginal) {
         if ([".pdf", ".docx", ".xlsx", ".pptx", ".doc", ".xls", ".ppt"].includes(ext) || mimeType === "application/pdf" || mimeType.includes("officedocument")) {
@@ -5438,32 +6506,18 @@ function createDesktopRemoteRelayHandlers(deps) {
       };
     },
     async previewSessionAttachment({ sessionId, messageId, attachmentIndex, page, sheetIndex, rowOffset, rowLimit, search, thumbnail = false }, caller) {
-      if (!Number.isInteger(attachmentIndex) || attachmentIndex < 0) {
-        throw new Error("\u9644\u4EF6\u7D22\u5F15\u65E0\u6548");
+      const attAuth = await authorizeSessionAttachmentForCaller(sessionId, messageId, attachmentIndex, caller);
+      if (attAuth.ok === false) {
+        throw Object.assign(new Error(attAuth.error), { code: attAuth.code });
       }
-      const target = await readSessionById(sessionId);
-      if (!target || !isSessionAllowedForCaller(target, caller)) {
-        throw Object.assign(new Error("\u672A\u627E\u5230\u6307\u5B9A\u4F1A\u8BDD\u6216\u65E0\u6743\u8BBF\u95EE"), { code: "WORKSPACE_FORBIDDEN" });
-      }
-      const allMessages = Array.isArray(target.messages) ? target.messages : [];
-      const message = allMessages.find((m, idx) => String(m?.id || `msg-${idx}`) === String(messageId));
-      if (!message) throw new Error("\u672A\u627E\u5230\u6307\u5B9A\u6D88\u606F");
-      const attachments = Array.isArray(message.attachments) ? message.attachments : [];
-      const att = attachments[attachmentIndex];
-      if (!att) throw new Error("\u672A\u627E\u5230\u6307\u5B9A\u9644\u4EF6");
-      const filePath = String(att.path || "").trim();
-      if (!filePath) throw new Error("\u9644\u4EF6\u6587\u4EF6\u8DEF\u5F84\u4E3A\u7A7A");
-      const stat = await fs6.stat(filePath);
-      if (!stat.isFile()) throw new Error("\u9644\u4EF6\u76EE\u6807\u4E0D\u662F\u6587\u4EF6");
-      const name2 = String(att.name || path6.basename(filePath));
       const preview = await generateSafePreviewFromFile({
-        resolvedPath: filePath,
-        relPath: name2,
-        displayName: name2,
-        size: stat.size,
-        classification: "internal",
-        summaryOnly: false,
-        manifest: {},
+        resolvedPath: attAuth.filePath,
+        relPath: attAuth.name,
+        displayName: attAuth.name,
+        size: attAuth.size,
+        classification: attAuth.classification,
+        summaryOnly: attAuth.summaryOnly,
+        manifest: attAuth.manifest,
         caller,
         page,
         sheetIndex,
@@ -5484,25 +6538,17 @@ function createDesktopRemoteRelayHandlers(deps) {
       return inspectAndFilterOutgoing(preview, getPolicy(caller));
     },
     async readSessionAttachment({ sessionId, messageId, attachmentIndex, thumbnail = true }, caller) {
-      if (!Number.isInteger(attachmentIndex) || attachmentIndex < 0) {
-        throw new Error("\u9644\u4EF6\u7D22\u5F15\u65E0\u6548");
+      const attAuth = await authorizeSessionAttachmentForCaller(sessionId, messageId, attachmentIndex, caller);
+      if (attAuth.ok === false) {
+        throw Object.assign(new Error(attAuth.error), { code: attAuth.code });
       }
-      const target = await readSessionById(sessionId);
-      if (!target || !isSessionAllowedForCaller(target, caller)) {
-        throw Object.assign(new Error("\u672A\u627E\u5230\u6307\u5B9A\u4F1A\u8BDD\u6216\u65E0\u6743\u8BBF\u95EE"), { code: "WORKSPACE_FORBIDDEN" });
+      const { filePath, name: name2, size, mimeType: fallbackMime, att, summaryOnly } = attAuth;
+      if (summaryOnly) {
+        throw Object.assign(
+          new Error("\u8BE5\u9644\u4EF6\u53D7\u300C\u4EC5\u6C47\u603B\u300D\u7B56\u7565\u4FDD\u62A4\uFF0C\u7981\u6B62\u4F20\u8F93\u539F\u4EF6\u3001\u7F29\u7565\u56FE\u6216\u539F\u59CB\u660E\u7EC6\uFF0C\u8BF7\u4F7F\u7528\u5B89\u5168\u6C47\u603B\u9884\u89C8"),
+          { code: "SUMMARY_ONLY_REQUIRED" }
+        );
       }
-      const allMessages = Array.isArray(target.messages) ? target.messages : [];
-      const message = allMessages.find((m, idx) => String(m?.id || `msg-${idx}`) === String(messageId));
-      if (!message) throw new Error("\u672A\u627E\u5230\u6307\u5B9A\u6D88\u606F");
-      const attachments = Array.isArray(message.attachments) ? message.attachments : [];
-      const att = attachments[attachmentIndex];
-      if (!att) throw new Error("\u672A\u627E\u5230\u6307\u5B9A\u9644\u4EF6");
-      const filePath = String(att.path || "").trim();
-      if (!filePath) throw new Error("\u9644\u4EF6\u6587\u4EF6\u8DEF\u5F84\u4E3A\u7A7A");
-      const stat = await fs6.stat(filePath);
-      if (!stat.isFile()) throw new Error("\u9644\u4EF6\u76EE\u6807\u4E0D\u662F\u6587\u4EF6");
-      const name2 = String(att.name || path6.basename(filePath));
-      const fallbackMime = String(att.mimeType || guessMime(filePath));
       if (isAttachmentImage(att)) {
         const imgOptions = thumbnail ? { maxEdge: 480, targetBytes: 9e4, hardMaxBytes: 35e4 } : { maxEdge: 1600, targetBytes: 9e5, hardMaxBytes: 3e6 };
         const img = await readLocalImage(filePath, imgOptions);
@@ -5531,7 +6577,7 @@ function createDesktopRemoteRelayHandlers(deps) {
           );
         }
       }
-      if (stat.size > MAX_REMOTE_FILE_BYTES) {
+      if (size > MAX_REMOTE_FILE_BYTES) {
         throw new Error("\u6587\u4EF6\u8D85\u8FC7 8MB \u9884\u89C8\u4E0A\u9650");
       }
       const buffer = await fs6.readFile(filePath);

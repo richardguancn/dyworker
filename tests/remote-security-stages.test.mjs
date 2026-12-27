@@ -984,3 +984,323 @@ test("Hardening: broad workspace rejection, static download/export denial, polic
     await fs.rm(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("Acceptance b840d359 regression: mixed history isolation, summary-only across all formats/attachments, managed first-pair confirmation, and iOS plist", async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "dyworker-acc-fix-"));
+  const wsA = path.join(tmpDir, "ProjectA");
+  const wsB = path.join(tmpDir, "ProjectB");
+  await fs.mkdir(wsA, { recursive: true });
+  await fs.mkdir(wsB, { recursive: true });
+
+  let relay;
+  let mgr;
+  let phoneWs;
+  try {
+    // 1. 混合会话：列表摘要、消息数、详情、来源不清旧消息、追问历史隔离与本地完整历史保留
+    await fs.writeFile(path.join(wsA, "report.txt"), "模拟名单，第一条是 红枫 2718，第二条是 蓝杉 3141。", "utf8");
+    await fs.writeFile(path.join(wsA, "table.csv"), "姓名,类别\nBOOKTEST001,甲\nBOOKTEST002,乙", "utf8");
+    await fs.writeFile(path.join(wsA, "summary.xlsx"), buildFakeXlsxBuffer({
+      visibleSheetName: "汇总表",
+      hiddenSheetName: "HIDDEN",
+      hiddenSecret: "HIDDEN_VAL",
+      restrictedHeader: "姓名",
+      restrictedVal: "XLSX_PERSON_SECRET_8899",
+      visibleVal: "安全组",
+    }));
+    await fs.writeFile(path.join(wsA, "scan.png"), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+    await fs.writeFile(path.join(wsA, "normal.txt"), "ALPHA7301", "utf8");
+    await fs.writeFile(path.join(wsB, "b-secret.txt"), "BETA_FILE_SECRET", "utf8");
+
+    let session = {
+      id: "mix-1",
+      workspacePath: wsA,
+      title: "ReviewAlpha",
+      workingContext: "可能包含乙项目上下文 BETA_CTX_999",
+      goal: "可能包含乙项目目标",
+      messages: [
+        { id: "m1", workspacePath: wsA, role: "user", content: "Review work" },
+        { id: "m2", workspacePath: wsA, role: "assistant", content: "ALPHA7301" },
+        { id: "m-unknown", role: "assistant", content: "来源不清旧消息 UNKNOWN_ORIGIN_777" },
+        { id: "m3", workspacePath: wsB, role: "assistant", content: "项目乙样例 BETA9031" },
+        {
+          id: "m4",
+          workspacePath: wsA,
+          role: "user",
+          content: "查看附件",
+          attachments: [
+            { id: "a1", name: "table.csv", path: path.join(wsA, "table.csv"), mimeType: "text/csv", size: 45 },
+            { id: "a2", name: "scan.png", path: path.join(wsA, "scan.png"), mimeType: "image/png", size: 8, isImage: true },
+            { id: "a3", name: "b-secret.txt", path: path.join(wsB, "b-secret.txt"), mimeType: "text/plain", size: 16 },
+          ],
+        },
+      ],
+    };
+
+    const capturedPayloads = [];
+    const handlers = createDesktopRemoteRelayHandlers({
+      ctx: {
+        sessions: {
+          getAsync: async (id) => (id === session.id ? session : null),
+          replace: async (val) => { if (val?.id === session.id) session = val; },
+          flush: async () => {},
+        },
+        inbox: { list: async () => [], resolve: async () => null },
+        scheduler: { cancelForSession: async () => {} },
+      },
+      userDataDir: tmpDir,
+      appVersion: "0.5.0",
+      readSettings: async () => ({ model: "mock", approvalMode: "interactive" }),
+      readAllSessions: async () => [session],
+      readPinnedWorkspaces: async () => [wsA],
+      activeAgents: new Map(),
+      isSessionBusy: () => false,
+      executeAgentRun: async ({ payload }) => {
+        capturedPayloads.push(payload);
+        return { ok: true, result: { status: "done", finalText: "QA-Reply" } };
+      },
+      getMainWindow: () => null,
+      broadcastSessionsUpdated: () => {},
+      broadcastInboxChanged: () => {},
+      readLocalImageForModel: async () => ({ ok: true, dataUrl: "data:image/png;base64,SU1BR0VfU0VDUkVU" }),
+    });
+
+    const normalCaller = {
+      deviceId: "acc-dev",
+      deviceName: "验收手机",
+      userSub: "u1",
+      issuer: "",
+      hostId: "h1",
+      grant: { workspaces: [wsA], maxClassification: "internal", deviceTrust: "personal-phone", actions: {}, status: "approved", deviceId: "acc-dev", deviceName: "验收手机", publicKey: "pk", hostId: "h1", hostFingerprint: "fp", issuer: "", userSub: "u1", grantVersion: 1 },
+      effective: { workspaces: [wsA], maxClassification: "internal", actions: { viewSessions: true, sendMessages: true, previewFiles: true }, watermarkEnabled: false, allowDownloadOriginal: false, allowShareOrExport: false, allowCopyPreview: false, requireReauthForSensitive: false },
+      policy: structuredClone(DEFAULT_PERSONAL_POLICY),
+      mode: "personal",
+      requestId: "r1",
+    };
+
+    const listRows = await handlers.listSessions(normalCaller);
+    assert.equal(listRows.length, 1);
+    assert.equal(listRows[0].messageCount, 3, "混合会话列表只计入可见且来源明确的 3 条甲消息");
+    assert.ok(!JSON.stringify(listRows).includes("BETA9031"));
+    assert.ok(!JSON.stringify(listRows).includes("UNKNOWN_ORIGIN_777"));
+
+    const detail = await handlers.getSession(session.id, normalCaller);
+    assert.equal(detail.isMixedSession, true);
+    assert.ok(JSON.stringify(detail).includes("ALPHA7301"));
+    assert.ok(!JSON.stringify(detail).includes("BETA9031"));
+    assert.ok(!JSON.stringify(detail).includes("UNKNOWN_ORIGIN_777"));
+
+    // 追问：AI 输入不含乙消息/来源不清消息/混合 workingContext/乙附件，本地完整历史保持原样
+    const sendRes = await handlers.sendAgentPrompt({ sessionId: session.id, prompt: "QAOK", clientRequestId: "acc-1" }, normalCaller);
+    assert.equal(sendRes.ok, true);
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(capturedPayloads.length, 1);
+    const sentJson = JSON.stringify(capturedPayloads[0].messages);
+    assert.ok(sentJson.includes("ALPHA7301"));
+    assert.ok(sentJson.includes("QAOK"));
+    assert.ok(!sentJson.includes("BETA9031"));
+    assert.ok(!sentJson.includes("UNKNOWN_ORIGIN_777"));
+    assert.ok(!sentJson.includes("b-secret.txt"));
+    assert.equal(capturedPayloads[0].workingContext, "");
+    assert.equal(capturedPayloads[0].goal, "");
+    assert.ok(session.messages.some((m) => String(m.content || "").includes("BETA9031")), "电脑端本地完整历史应保留");
+
+    // 2. 仅汇总策略全链路（文本、CSV、XLSX、图片、readWorkspaceFile、聊天附件与缩略图、AI 工具守卫）
+    const summaryCaller = structuredClone(normalCaller);
+    summaryCaller.policy.summaryOnlyClassificationLevels = ["public", "internal"];
+
+    const txtSum = await handlers.previewWorkspaceFile({ workspacePath: wsA, filePath: "report.txt" }, summaryCaller);
+    assert.equal(txtSum.summaryOnly, true);
+    assert.ok(txtSum.content.includes("非结构化文本"));
+    assert.ok(!JSON.stringify(txtSum).includes("红枫 2718"));
+    assert.ok(!JSON.stringify(txtSum).includes("蓝杉 3141"));
+
+    const csvSum = await handlers.previewWorkspaceFile({ workspacePath: wsA, filePath: "table.csv" }, summaryCaller);
+    assert.equal(csvSum.summaryOnly, true);
+    assert.equal(csvSum.previewMode, "spreadsheet-table");
+    assert.ok(JSON.stringify(csvSum).includes("2 条"));
+    assert.ok(JSON.stringify(csvSum).includes("甲 1 条"));
+    assert.ok(!JSON.stringify(csvSum).includes("BOOKTEST001"));
+    assert.ok(!JSON.stringify(csvSum).includes("BOOKTEST002"));
+
+    const xlsxSum = await handlers.previewWorkspaceFile({ workspacePath: wsA, filePath: "summary.xlsx" }, summaryCaller);
+    assert.equal(xlsxSum.summaryOnly, true);
+    assert.ok(!JSON.stringify(xlsxSum).includes("XLSX_PERSON_SECRET_8899"));
+
+    const imgSum = await handlers.previewWorkspaceFile({ workspacePath: wsA, filePath: "scan.png" }, summaryCaller);
+    assert.equal(imgSum.previewMode, "unsupported");
+    assert.equal(imgSum.dataBase64, undefined);
+
+    const readSum = await handlers.readWorkspaceFile({ workspacePath: wsA, filePath: "table.csv" }, summaryCaller);
+    assert.equal(readSum.summaryOnly, true);
+    assert.ok(readSum.contentText.includes("2 条"));
+    assert.ok(!readSum.contentText.includes("BOOKTEST001"));
+
+    const attCsvSum = await handlers.previewSessionAttachment({ sessionId: session.id, messageId: "m4", attachmentIndex: 0 }, summaryCaller);
+    assert.equal(attCsvSum.summaryOnly, true);
+    assert.ok(!JSON.stringify(attCsvSum).includes("BOOKTEST001"));
+
+    await assert.rejects(
+      () => handlers.readSessionAttachment({ sessionId: session.id, messageId: "m4", attachmentIndex: 1, thumbnail: true }, summaryCaller),
+      /仅汇总/,
+    );
+    await assert.rejects(
+      () => handlers.previewSessionAttachment({ sessionId: session.id, messageId: "m4", attachmentIndex: 2 }, normalCaller),
+      /不在授权工作区内|无权访问/,
+    );
+
+    // AI 工具守卫阻止直接读取仅汇总文件并返回安全汇总
+    await handlers.sendAgentPrompt({ sessionId: session.id, prompt: "检查守卫", clientRequestId: "acc-guard" }, summaryCaller);
+    await new Promise((r) => setTimeout(r, 30));
+    const latestGuard = capturedPayloads.at(-1).remoteToolGuard;
+    const guardVerdict = await latestGuard({ name: "read_file", args: { path: path.join(wsA, "table.csv") } });
+    assert.equal(guardVerdict.action, "block");
+    assert.ok(guardVerdict.message.includes("仅汇总"));
+    assert.ok(guardVerdict.message.includes("2 条"));
+    assert.ok(!guardVerdict.message.includes("BOOKTEST001"));
+
+    // 3. 受管模式首次配对即使带 preapproved 也必须进入待核准队列展示指纹；同公钥重连免确认
+    relay = createRelayServer({ host: "127.0.0.1", port: 0, logger: { info() {} } });
+    const relayInfo = await relay.listen();
+    mgr = createRemoteRelayManager({
+      stateFile: path.join(tmpDir, "managed-pair.json"),
+      appVersion: "0.5.0",
+      allowPlaintextSecretsForTests: true,
+      managedPolicyProvider: async () => ({
+        managed: true,
+        orgName: "验收单位",
+        policyVersion: "v1",
+        enforceTls: true,
+        allowLoopbackWsForTest: true,
+        allowedRelayOrigins: [relayInfo.wsUrl.replace(/^ws:/, "http:").replace(/\/api\/.*$/, "")],
+        requireIam: false,
+        allowedWorkspaces: [wsA],
+      }),
+      readSettings: async () => ({ remoteRelay: { enabled: true, relayUrl: relayInfo.wsUrl, hostName: "受管电脑" } }),
+      ...handlers,
+    });
+    await mgr.start();
+    for (let i = 0; i < 40 && !mgr.getState().connected; i++) await new Promise((r) => setTimeout(r, 25));
+    const pair1 = await mgr.createPairCode({ workspaces: [wsA] });
+    const devKeys = generateX25519KeyPair();
+    phoneWs = new WebSocket(relayInfo.wsUrl);
+    const msgs = [];
+    await new Promise((r) => phoneWs.addEventListener("open", r));
+    phoneWs.addEventListener("message", (ev) => msgs.push(JSON.parse(String(ev.data))));
+    phoneWs.send(JSON.stringify({
+      type: "pair.claim",
+      code: pair1.pairCode.code,
+      deviceId: "managed-phone-1",
+      deviceName: "新员工手机",
+      devicePublicKey: devKeys.publicKeyBase64,
+    }));
+    const pendingMsg = await waitMsg(msgs, (m) => m.type === "pair.pending");
+    assert.equal(pendingMsg.code, "PENDING_APPROVAL");
+    assert.ok(pendingMsg.deviceFingerprint);
+    await mgr.approvePendingDevice(pendingMsg.pairId, { workspaces: [wsA] });
+    await waitMsg(msgs, (m) => m.type === "pair.completed");
+
+    // 同一已核准设备重连免确认
+    const pair2 = await mgr.createPairCode({ workspaces: [wsA] });
+    phoneWs.send(JSON.stringify({
+      type: "pair.claim",
+      code: pair2.pairCode.code,
+      deviceId: "managed-phone-1",
+      deviceName: "新员工手机",
+      devicePublicKey: devKeys.publicKeyBase64,
+    }));
+    await waitMsg(msgs, (m) => m.type === "pair.completed");
+
+    // 4. iOS Info.plist 核对：含 Face ID 说明且无示例占位连接地址或 token
+    const plist = await fs.readFile(path.resolve("apps/ios/DYWorkerMobile/App/Info.plist"), "utf8");
+    assert.ok(plist.includes("NSFaceIDUsageDescription"));
+    assert.ok(!plist.includes("YOUR_RELAY_TOKEN"));
+    assert.ok(!plist.includes("your-relay-host"));
+  } finally {
+    phoneWs?.close();
+    await mgr?.stop();
+    await relay?.close();
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("generateSafePreviewFromFile strips all scripts from ECharts HTML and extracts pure JSON option safely", async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "dyworker-echarts-preview-"));
+  try {
+    const htmlPath = path.join(tmpDir, "quarterly-echarts.html");
+    const html = `<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <script src="https://cdn.jsdelivr.net/npm/echarts@5/dist/echarts.min.js"></script>
+</head>
+<body>
+  <div id="bar" style="height:260px"></div>
+  <script>alert('XSS')</script>
+  <script>
+    // 月度隐患统计
+    const months = ['1月', '2月', '3月'];
+    const barChart = echarts.init(document.getElementById('bar'));
+    barChart.setOption({
+      title: { text: '季度隐患对比', left: 'center' },
+      tooltip: {
+        trigger: 'axis',
+        formatter: function (params) { return params[0].name; },
+      },
+      xAxis: { type: 'category', data: months },
+      yAxis: { type: 'value' },
+      series: [{
+        type: 'bar',
+        name: '数量',
+        data: [12, 18, 9],
+        itemStyle: {
+          color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
+            { offset: 0, color: '#256f3d' },
+            { offset: 1, color: '#86efac' },
+          ]),
+        },
+      }],
+    });
+  </script>
+</body>
+</html>`;
+    await fs.writeFile(htmlPath, html, "utf8");
+    const caller = {
+      deviceId: "dev-echarts",
+      deviceName: "测试手机",
+      userSub: "emp-1",
+      issuer: "",
+      hostId: "h1",
+      grant: { workspaces: [tmpDir], maxClassification: "internal", deviceTrust: "personal-phone", actions: {}, status: "approved", deviceId: "dev-echarts", deviceName: "测试手机", publicKey: "pk", hostId: "h1", hostFingerprint: "fp", issuer: "", userSub: "emp-1", grantVersion: 1 },
+      effective: { workspaces: [tmpDir], actions: {}, maxClassification: "internal", watermarkEnabled: true, allowDownloadOriginal: false, allowShareOrExport: false, allowCopyPreview: false, requireReauthForSensitive: true },
+      policy: DEFAULT_PERSONAL_POLICY,
+      mode: "personal",
+      requestId: "r-echarts",
+    };
+    const preview = await generateSafePreviewFromFile({
+      resolvedPath: htmlPath,
+      relPath: "quarterly-echarts.html",
+      displayName: "quarterly-echarts.html",
+      size: Buffer.byteLength(html, "utf8"),
+      classification: "internal",
+      summaryOnly: false,
+      manifest: {},
+      caller,
+    });
+    assert.equal(preview.previewMode, "static-html");
+    assert.ok(!preview.content.includes("<script"));
+    assert.ok(!preview.content.includes("cdn.jsdelivr.net"));
+    assert.ok(!preview.content.includes("alert('XSS')"));
+    assert.ok(Array.isArray(preview.echartsCharts));
+    assert.equal(preview.echartsCharts.length, 1);
+    const chart = preview.echartsCharts[0];
+    assert.equal(chart.containerId, "bar");
+    assert.equal(chart.option.title.text, "季度隐患对比");
+    assert.deepEqual(chart.option.xAxis.data, ["1月", "2月", "3月"]);
+    assert.equal(chart.option.tooltip.formatter, undefined);
+    assert.equal(chart.option.series[0].type, "bar");
+    assert.equal(chart.option.series[0].itemStyle.color.type, "linear");
+    assert.equal(chart.option.series[0].itemStyle.color.colorStops.length, 2);
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});

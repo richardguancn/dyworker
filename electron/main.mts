@@ -1386,6 +1386,8 @@ function emitToSession(sender, sessionId, runId, agentEvent, extra?: Record<stri
 // 并截断到本条用户消息为止，避免把后面仍在排队的消息提前带进本轮对话。
 async function queuedPayloadFromSession({ sessionId, runId, payload }) {
   const freshPayload = { ...(payload || {}) };
+  // 远程任务已在适配器内完成跨工作区消息与附件隔离，禁止用磁盘完整历史覆盖回去
+  if (freshPayload.remoteRun) return freshPayload;
   try {
     const stored = await readAllSessions();
     const session = Array.isArray(stored) ? stored.find((item) => String(item?.id) === String(sessionId)) : null;

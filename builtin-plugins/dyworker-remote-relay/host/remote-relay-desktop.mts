@@ -50,6 +50,7 @@ function guessMime(filePath: string): string {
     ".ini": "text/plain",
     ".conf": "text/plain",
     ".json": "application/json",
+    ".echarts": "application/json",
     ".jsonl": "application/x-ndjson",
     ".js": "text/javascript",
     ".mjs": "text/javascript",
@@ -143,10 +144,10 @@ export function extractMessageText(message: any): string {
   return "";
 }
 
-function lastMessagePreview(session: any): string {
-  const messages = Array.isArray(session?.messages) ? session.messages : [];
-  for (let i = messages.length - 1; i >= 0; i--) {
-    const raw = extractMessageText(messages[i]).replace(/[`#>*_\-\[\]]+/g, " ").replace(/\s+/g, " ").trim();
+function lastMessagePreview(messages: any[]): string {
+  const list = Array.isArray(messages) ? messages : [];
+  for (let i = list.length - 1; i >= 0; i--) {
+    const raw = extractMessageText(list[i]).replace(/[`#>*_\-\[\]]+/g, " ").replace(/\s+/g, " ").trim();
     if (raw) return raw.slice(0, 120);
   }
   return "";
@@ -294,20 +295,270 @@ export function createDesktopRemoteRelayHandlers(deps: {
     return count;
   }
 
-  function summarizeSession(session: any) {
+  function summarizeSession(session: any, caller?: RemoteCallerContext) {
     const id = String(session?.id || "");
+    const policy = getPolicy(caller);
     const agentState = activeAgents.get(id);
     const pendingMeta = agentState?.pendingMeta instanceof Map ? [...agentState.pendingMeta.values()] : [];
     const pendingApprovalCount = pendingMeta.filter((m: any) => m?.kind === "approval" || m?.kind === "question").length;
+    const { messages: visibleMessages, isMixedSession } = caller
+      ? filterRemoteConversation(session, caller, policy)
+      : { messages: Array.isArray(session?.messages) ? session.messages : [], isMixedSession: false };
+    const preview = lastMessagePreview(visibleMessages);
     return {
       id,
-      title: String(session?.title || "新任务"),
+      title: caller ? inspectAndFilterOutgoing(String(session?.title || "新任务"), policy) : String(session?.title || "新任务"),
       workspacePath: String(session?.workspacePath || ""),
       updatedAt: String(session?.updatedAt || session?.createdAt || new Date().toISOString()),
-      messageCount: Array.isArray(session?.messages) ? session.messages.length : 0,
+      messageCount: visibleMessages.length,
       running: isSessionBusy(id),
       pendingApprovalCount,
-      preview: lastMessagePreview(session),
+      preview: caller ? inspectAndFilterOutgoing(preview, policy) : preview,
+      ...(isMixedSession ? { isMixedSession: true } : {}),
+    };
+  }
+
+  function formatPreviewAsText(preview: any): string {
+    if (typeof preview?.content === "string" && preview.content.trim()) {
+      return preview.content;
+    }
+    if (preview?.previewMode === "spreadsheet-table" && Array.isArray(preview?.rows)) {
+      const lines = preview.rows.map((r: any[]) => r.join("："));
+      return lines.join("\n");
+    }
+    return String(preview?.reason || "该文件受「仅汇总」策略保护，无法提供原始明细。");
+  }
+
+  async function findAuthorizedWorkspaceRoot(resolvedPath: string, caller: RemoteCallerContext): Promise<string | undefined> {
+    for (const ws of caller.effective.workspaces) {
+      const canonicalWs = await fs.realpath(ws).catch(() => ws);
+      if (isPathWithinWorkspaces(resolvedPath, [ws, canonicalWs])) {
+        return canonicalWs;
+      }
+    }
+    return undefined;
+  }
+
+  async function inspectRemoteFileAccess(resolvedFilePath: string, caller?: RemoteCallerContext): Promise<{
+    blocked: boolean;
+    summaryOnly: boolean;
+    reason?: string;
+    summaryText?: string;
+  }> {
+    if (!caller) return { blocked: false, summaryOnly: false };
+    const inboxRoot = path.join(userDataDir, "remote-inbox-uploads");
+    let canonicalInbox = inboxRoot;
+    try { canonicalInbox = await fs.realpath(inboxRoot); } catch {}
+    if (isInsideRoot(canonicalInbox, resolvedFilePath)) {
+      const level = "internal" as const;
+      const classCheck = isClassificationAllowed(level, caller.effective.maxClassification, caller.policy);
+      if (!classCheck.ok) {
+        return { blocked: true, summaryOnly: false, reason: classCheck.error || "附件资料等级超出授权" };
+      }
+      const isSummaryOnly = Boolean(caller.policy.summaryOnlyClassificationLevels?.includes(level));
+      if (!isSummaryOnly) return { blocked: false, summaryOnly: false };
+      const stat = await fs.stat(resolvedFilePath).catch(() => null);
+      const preview = stat
+        ? await generateSafePreviewFromFile({
+            resolvedPath: resolvedFilePath,
+            relPath: path.basename(resolvedFilePath),
+            displayName: path.basename(resolvedFilePath),
+            size: stat.size,
+            classification: level,
+            summaryOnly: true,
+            manifest: {},
+            caller,
+          })
+        : null;
+      return { blocked: false, summaryOnly: true, summaryText: preview ? formatPreviewAsText(preview) : undefined };
+    }
+
+    const matchingWs = await findAuthorizedWorkspaceRoot(resolvedFilePath, caller);
+    if (!matchingWs) {
+      return { blocked: true, summaryOnly: false, reason: "无权访问授权目录之外的文件" };
+    }
+    const auth = await authorizeWorkspaceFile({
+      workspacePath: matchingWs,
+      filePath: resolvedFilePath,
+      caller,
+    });
+    if (auth.ok === false) {
+      return { blocked: true, summaryOnly: false, reason: auth.error };
+    }
+    if (!auth.summaryOnly) return { blocked: false, summaryOnly: false };
+    const preview = await generateSafePreviewFromFile({
+      resolvedPath: auth.resolved,
+      relPath: auth.relPath,
+      displayName: path.basename(auth.resolved),
+      size: auth.stat.size,
+      classification: auth.classification,
+      summaryOnly: true,
+      manifest: auth.manifest,
+      caller,
+    });
+    return { blocked: false, summaryOnly: true, summaryText: formatPreviewAsText(preview) };
+  }
+
+  async function sanitizeMessageAttachmentsForRemoteRun(messages: any[], caller?: RemoteCallerContext): Promise<any[]> {
+    if (!caller) return messages;
+    const inboxRoot = path.join(userDataDir, "remote-inbox-uploads");
+    let canonicalInbox = inboxRoot;
+    try { canonicalInbox = await fs.realpath(inboxRoot); } catch {}
+    const out: any[] = [];
+    for (const msg of messages) {
+      const atts = Array.isArray(msg?.attachments) ? msg.attachments : [];
+      if (atts.length === 0) {
+        out.push(msg);
+        continue;
+      }
+      const safeAtts: any[] = [];
+      const extraNotes: string[] = [];
+      for (const att of atts) {
+        const rawPath = String(att?.path || "").trim();
+        if (!rawPath) continue;
+        let resolved: string;
+        try {
+          resolved = await fs.realpath(rawPath);
+        } catch {
+          continue;
+        }
+        const displayName = String(att?.name || path.basename(resolved));
+        const inInbox = isInsideRoot(canonicalInbox, resolved);
+        const matchingWs = !inInbox
+          ? await findAuthorizedWorkspaceRoot(resolved, caller)
+          : undefined;
+        if (!inInbox && !matchingWs) {
+          extraNotes.push(`[受限附件 ${displayName} 已按工作区权限拦截]`);
+          continue;
+        }
+        const access = await inspectRemoteFileAccess(resolved, caller);
+        if (access.blocked) {
+          extraNotes.push(`[受限附件 ${displayName} 已按安全策略拦截：${access.reason || "禁止访问"}]`);
+          continue;
+        }
+        if (access.summaryOnly) {
+          extraNotes.push(`[附件 ${displayName} 仅允许汇总模式]\n${access.summaryText || "无法在电脑端自动安全汇总"}`);
+          continue;
+        }
+        safeAtts.push(att);
+      }
+      const baseText = typeof msg?.content === "string" ? msg.content : extractMessageText(msg);
+      const nextContent = extraNotes.length > 0
+        ? [baseText, ...extraNotes].filter(Boolean).join("\n\n")
+        : msg.content;
+      out.push({
+        ...msg,
+        content: nextContent,
+        ...(safeAtts.length > 0 ? { attachments: safeAtts } : { attachments: undefined }),
+      });
+    }
+    return out;
+  }
+
+  async function authorizeSessionAttachmentForCaller(
+    sessionId: string,
+    messageId: string,
+    attachmentIndex: number,
+    caller?: RemoteCallerContext,
+  ): Promise<{
+    ok: true;
+    filePath: string;
+    name: string;
+    size: number;
+    mimeType: string;
+    att: any;
+    classification: "public" | "internal" | "restricted" | "secret";
+    summaryOnly: boolean;
+    manifest: any;
+  } | { ok: false; code: string; error: string }> {
+    if (!Number.isInteger(attachmentIndex) || attachmentIndex < 0) {
+      return { ok: false, code: "INVALID_ARGUMENT", error: "附件索引无效" };
+    }
+    const target = await readSessionById(sessionId);
+    if (!target || !isSessionAllowedForCaller(target, caller)) {
+      return { ok: false, code: "WORKSPACE_FORBIDDEN", error: "未找到指定会话或无权访问" };
+    }
+    const visibleMessages = caller
+      ? filterRemoteConversation(target, caller, getPolicy(caller)).messages
+      : (Array.isArray(target.messages) ? target.messages : []);
+    const allMessages = Array.isArray(target.messages) ? target.messages : [];
+    const targetIdx = allMessages.findIndex((m: any, idx: number) => String(m?.id || `msg-${idx}`) === String(messageId));
+    if (targetIdx < 0) return { ok: false, code: "NOT_FOUND", error: "未找到指定消息" };
+    const rawMessage = allMessages[targetIdx];
+    const messageIsVisible = !caller || visibleMessages.some((m: any) => m?.id && m.id === rawMessage?.id)
+      || visibleMessages.includes(rawMessage);
+    if (!messageIsVisible) {
+      return { ok: false, code: "WORKSPACE_FORBIDDEN", error: "无权访问该消息中的附件" };
+    }
+    const attachments = Array.isArray(rawMessage.attachments) ? rawMessage.attachments : [];
+    const att = attachments[attachmentIndex];
+    if (!att) return { ok: false, code: "NOT_FOUND", error: "未找到指定附件" };
+    const rawFilePath = String(att.path || "").trim();
+    if (!rawFilePath) return { ok: false, code: "NOT_FOUND", error: "附件文件路径为空" };
+    let resolved: string;
+    try {
+      resolved = await fs.realpath(rawFilePath);
+    } catch {
+      return { ok: false, code: "NOT_FOUND", error: "附件文件不存在或无法读取" };
+    }
+    const stat = await fs.stat(resolved).catch(() => null);
+    if (!stat?.isFile()) return { ok: false, code: "NOT_A_FILE", error: "附件目标不是文件" };
+    const name = String(att.name || path.basename(resolved));
+    const mimeType = String(att.mimeType || guessMime(resolved));
+    if (!caller) {
+      return {
+        ok: true,
+        filePath: resolved,
+        name,
+        size: stat.size,
+        mimeType,
+        att,
+        classification: "internal",
+        summaryOnly: false,
+        manifest: {},
+      };
+    }
+
+    const inboxRoot = path.join(userDataDir, "remote-inbox-uploads");
+    let canonicalInbox = inboxRoot;
+    try { canonicalInbox = await fs.realpath(inboxRoot); } catch {}
+    if (isInsideRoot(canonicalInbox, resolved)) {
+      const level = "internal" as const;
+      const classCheck = isClassificationAllowed(level, caller.effective.maxClassification, caller.policy);
+      if (!classCheck.ok) {
+        return { ok: false, code: "CLASSIFICATION_DENIED", error: classCheck.error || "附件资料等级超出授权" };
+      }
+      return {
+        ok: true,
+        filePath: resolved,
+        name,
+        size: stat.size,
+        mimeType,
+        att,
+        classification: level,
+        summaryOnly: Boolean(caller.policy.summaryOnlyClassificationLevels?.includes(level)),
+        manifest: {},
+      };
+    }
+
+    const matchingWs = await findAuthorizedWorkspaceRoot(resolved, caller);
+    if (!matchingWs) {
+      return { ok: false, code: "WORKSPACE_FORBIDDEN", error: "附件不在授权工作区内，已拒绝访问" };
+    }
+    const auth = await authorizeWorkspaceFile({ workspacePath: matchingWs, filePath: resolved, caller });
+    if (auth.ok === false) {
+      return { ok: false, code: auth.code, error: auth.error };
+    }
+    return {
+      ok: true,
+      filePath: auth.resolved,
+      name,
+      size: auth.stat.size,
+      mimeType,
+      att,
+      classification: auth.classification,
+      summaryOnly: auth.summaryOnly,
+      manifest: auth.manifest,
     };
   }
 
@@ -417,7 +668,14 @@ export function createDesktopRemoteRelayHandlers(deps: {
     },
     countPendingInboxForCaller,
     sanitizeOutgoingEvent: (event: string, data: any, caller: RemoteCallerContext) => {
-      if (event === "agent.event" || event === "sessions.updated") {
+      if (event === "agent.event") {
+        const evWs = data?.event?.workspacePath ? String(data.event.workspacePath).trim() : "";
+        if (evWs && !isPathWithinWorkspaces(evWs, caller.effective.workspaces)) {
+          return null;
+        }
+        return inspectAndFilterOutgoing(data, caller.policy);
+      }
+      if (event === "sessions.updated") {
         return inspectAndFilterOutgoing(data, caller.policy);
       }
       return data;
@@ -514,21 +772,12 @@ export function createDesktopRemoteRelayHandlers(deps: {
     },
 
     async listSessions(caller?: RemoteCallerContext) {
-      const policy = getPolicy(caller);
       const sessions = await readAllSessions();
       return (Array.isArray(sessions) ? sessions : [])
         .filter((s: any) => s?.archived !== true && isSessionAllowedForCaller(s, caller))
         .sort((a: any, b: any) => String(b?.updatedAt || "").localeCompare(String(a?.updatedAt || "")))
         .slice(0, 80)
-        .map((s: any) => {
-          const summary = summarizeSession(s);
-          if (!caller) return summary;
-          return {
-            ...summary,
-            title: inspectAndFilterOutgoing(summary.title, policy),
-            preview: inspectAndFilterOutgoing(summary.preview, policy),
-          };
-        });
+        .map((s: any) => summarizeSession(s, caller));
     },
 
     async getSession(sessionId: string, caller?: RemoteCallerContext) {
@@ -673,6 +922,7 @@ export function createDesktopRemoteRelayHandlers(deps: {
         id: crypto.randomUUID(),
         role: "user",
         content: prompt,
+        workspacePath: session.workspacePath,
         createdAt: now,
         runId,
         ...(savedAttachments.length ? { attachments: savedAttachments } : {}),
@@ -681,6 +931,14 @@ export function createDesktopRemoteRelayHandlers(deps: {
       const nextTitle = (!session.title || session.title === "新任务") && prompt
         ? prompt.slice(0, 18)
         : session.title;
+      // 构造专供远程 AI 执行的安全隔离历史（绝不夹带异项目/来源不清消息及未获准附件），电脑端本地完整历史保持原样
+      const filteredPrev = caller
+        ? filterRemoteConversation({ ...session, messages: prevMessages }, caller, policy)
+        : { messages: prevMessages, isMixedSession: false, filteredCount: 0 };
+      const sanitizedPrevMessages = caller
+        ? await sanitizeMessageAttachmentsForRemoteRun(filteredPrev.messages, caller)
+        : prevMessages;
+      const remoteMessages = [...sanitizedPrevMessages, userMessage];
       session = {
         ...session,
         title: nextTitle,
@@ -701,6 +959,7 @@ export function createDesktopRemoteRelayHandlers(deps: {
         workspacePath: session.workspacePath,
         allowedWorkspaces,
         policy,
+        inspectFileAccess: caller ? (resolvedPath) => inspectRemoteFileAccess(resolvedPath, caller) : undefined,
       });
       const formatRemoteApprovalAction = (action: any, info: { sessionId: string; runId: string }) => ({
         ...inspectAndFilterOutgoing(action, policy),
@@ -735,9 +994,9 @@ export function createDesktopRemoteRelayHandlers(deps: {
             endpoint: sessionSettings?.endpoint,
             overrides: sessionSettings?.contextLimitOverrides,
           }),
-          workingContext: session.workingContext,
-          goal: session.goal,
-          messages: session.messages,
+          workingContext: filteredPrev.isMixedSession ? "" : session.workingContext,
+          goal: filteredPrev.isMixedSession ? "" : session.goal,
+          messages: remoteMessages,
           approvalMode: remoteApprovalMode,
           creationMode: false,
         },
@@ -771,6 +1030,7 @@ export function createDesktopRemoteRelayHandlers(deps: {
               id: crypto.randomUUID(),
               role: "assistant",
               content: replyText,
+              workspacePath: session.workspacePath,
               createdAt: new Date().toISOString(),
               runId,
               taskStatus: res.result.status,
@@ -1105,6 +1365,33 @@ export function createDesktopRemoteRelayHandlers(deps: {
       if (auth.ok === false) throw Object.assign(new Error(auth.error), { code: auth.code });
       const mimeType = guessMime(auth.resolved);
       const ext = path.extname(auth.resolved).toLowerCase();
+      if (auth.summaryOnly) {
+        const preview = await generateSafePreviewFromFile({
+          resolvedPath: auth.resolved,
+          relPath: auth.relPath,
+          displayName: path.basename(auth.resolved),
+          size: auth.stat.size,
+          classification: auth.classification,
+          summaryOnly: true,
+          manifest: auth.manifest,
+          caller,
+          watermarkText: formatWatermarkForCaller(caller),
+        });
+        if (preview.previewMode === "unsupported") {
+          throw Object.assign(new Error(preview.reason || "该文件受「仅汇总」策略保护，无法返回原件或预览图"), { code: "SUMMARY_ONLY_REQUIRED" });
+        }
+        const summaryText = inspectAndFilterOutgoing(formatPreviewAsText(preview), getPolicy(caller));
+        return {
+          path: auth.relPath,
+          name: path.basename(auth.resolved),
+          size: Buffer.byteLength(summaryText, "utf8"),
+          mimeType: "text/plain",
+          isBinary: false,
+          previewOnly: true,
+          summaryOnly: true,
+          contentText: summaryText,
+        };
+      }
       const canDownloadOriginal = Boolean(caller?.effective.allowDownloadOriginal);
 
       // 兼容旧版手机客户端：默认严禁通过 workspace.readFile 取得 PDF / Office 原件二进制或未经消毒的 HTML
@@ -1192,33 +1479,18 @@ export function createDesktopRemoteRelayHandlers(deps: {
       search?: string;
       thumbnail?: boolean;
     }, caller?: RemoteCallerContext) {
-      if (!Number.isInteger(attachmentIndex) || attachmentIndex < 0) {
-        throw new Error("附件索引无效");
+      const attAuth = await authorizeSessionAttachmentForCaller(sessionId, messageId, attachmentIndex, caller);
+      if (attAuth.ok === false) {
+        throw Object.assign(new Error(attAuth.error), { code: attAuth.code });
       }
-      const target = await readSessionById(sessionId);
-      if (!target || !isSessionAllowedForCaller(target, caller)) {
-        throw Object.assign(new Error("未找到指定会话或无权访问"), { code: "WORKSPACE_FORBIDDEN" });
-      }
-      const allMessages = Array.isArray(target.messages) ? target.messages : [];
-      const message = allMessages.find((m: any, idx: number) => String(m?.id || `msg-${idx}`) === String(messageId));
-      if (!message) throw new Error("未找到指定消息");
-      const attachments = Array.isArray(message.attachments) ? message.attachments : [];
-      const att = attachments[attachmentIndex];
-      if (!att) throw new Error("未找到指定附件");
-      const filePath = String(att.path || "").trim();
-      if (!filePath) throw new Error("附件文件路径为空");
-      const stat = await fs.stat(filePath);
-      if (!stat.isFile()) throw new Error("附件目标不是文件");
-
-      const name = String(att.name || path.basename(filePath));
       const preview = await generateSafePreviewFromFile({
-        resolvedPath: filePath,
-        relPath: name,
-        displayName: name,
-        size: stat.size,
-        classification: "internal",
-        summaryOnly: false,
-        manifest: {},
+        resolvedPath: attAuth.filePath,
+        relPath: attAuth.name,
+        displayName: attAuth.name,
+        size: attAuth.size,
+        classification: attAuth.classification,
+        summaryOnly: attAuth.summaryOnly,
+        manifest: attAuth.manifest,
         caller,
         page,
         sheetIndex,
@@ -1247,26 +1519,17 @@ export function createDesktopRemoteRelayHandlers(deps: {
       attachmentIndex: number;
       thumbnail?: boolean;
     }, caller?: RemoteCallerContext) {
-      if (!Number.isInteger(attachmentIndex) || attachmentIndex < 0) {
-        throw new Error("附件索引无效");
+      const attAuth = await authorizeSessionAttachmentForCaller(sessionId, messageId, attachmentIndex, caller);
+      if (attAuth.ok === false) {
+        throw Object.assign(new Error(attAuth.error), { code: attAuth.code });
       }
-      const target = await readSessionById(sessionId);
-      if (!target || !isSessionAllowedForCaller(target, caller)) {
-        throw Object.assign(new Error("未找到指定会话或无权访问"), { code: "WORKSPACE_FORBIDDEN" });
+      const { filePath, name, size, mimeType: fallbackMime, att, summaryOnly } = attAuth;
+      if (summaryOnly) {
+        throw Object.assign(
+          new Error("该附件受「仅汇总」策略保护，禁止传输原件、缩略图或原始明细，请使用安全汇总预览"),
+          { code: "SUMMARY_ONLY_REQUIRED" },
+        );
       }
-      const allMessages = Array.isArray(target.messages) ? target.messages : [];
-      const message = allMessages.find((m: any, idx: number) => String(m?.id || `msg-${idx}`) === String(messageId));
-      if (!message) throw new Error("未找到指定消息");
-      const attachments = Array.isArray(message.attachments) ? message.attachments : [];
-      const att = attachments[attachmentIndex];
-      if (!att) throw new Error("未找到指定附件");
-      const filePath = String(att.path || "").trim();
-      if (!filePath) throw new Error("附件文件路径为空");
-      const stat = await fs.stat(filePath);
-      if (!stat.isFile()) throw new Error("附件目标不是文件");
-
-      const name = String(att.name || path.basename(filePath));
-      const fallbackMime = String(att.mimeType || guessMime(filePath));
 
       if (isAttachmentImage(att)) {
         const imgOptions = thumbnail
@@ -1300,7 +1563,7 @@ export function createDesktopRemoteRelayHandlers(deps: {
         }
       }
 
-      if (stat.size > MAX_REMOTE_FILE_BYTES) {
+      if (size > MAX_REMOTE_FILE_BYTES) {
         throw new Error("文件超过 8MB 预览上限");
       }
       const buffer = await fs.readFile(filePath);

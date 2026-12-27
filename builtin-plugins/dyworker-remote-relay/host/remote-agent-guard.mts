@@ -124,15 +124,24 @@ export interface RemoteToolGuardResult {
   targetPath?: string;
 }
 
+export type RemoteFileAccessInspector = (resolvedFilePath: string) => Promise<{
+  blocked: boolean;
+  summaryOnly: boolean;
+  reason?: string;
+  summaryText?: string;
+}>;
+
 /** 创建仅对 remoteRun 生效的工具守卫（extraBeforeToolExecute） */
 export function createRemoteToolGuard({
   workspacePath,
   allowedWorkspaces,
   policy,
+  inspectFileAccess,
 }: {
   workspacePath: string;
   allowedWorkspaces: string[];
   policy: EnterpriseRemotePolicy;
+  inspectFileAccess?: RemoteFileAccessInspector;
 }) {
   const roots = allowedWorkspaces.length > 0 ? allowedWorkspaces : (workspacePath ? [workspacePath] : []);
 
@@ -176,7 +185,7 @@ export function createRemoteToolGuard({
           message: `远程任务无权访问授权目录之外的路径：${path.basename(resolvedCandidate)}`,
         };
       }
-      // 若路径指向真实存在的文件，检查 realpath 防符号链接逃逸
+      // 若路径指向真实存在的文件，检查 realpath 防符号链接逃逸及分级/仅汇总保护
       try {
         const real = await fs.realpath(resolvedCandidate);
         if (!isPathWithinWorkspaces(real, allAllowedRoots)) {
@@ -184,6 +193,27 @@ export function createRemoteToolGuard({
             action: "block",
             message: "检测到符号链接指向授权目录之外，已阻止访问",
           };
+        }
+        if (
+          inspectFileAccess
+          && /(read|view|open|cat|grep|search|find|inspect|load|stat|list)/i.test(toolName)
+        ) {
+          const stat = await fs.stat(real).catch(() => null);
+          if (stat?.isFile()) {
+            const access = await inspectFileAccess(real);
+            if (access.blocked) {
+              return {
+                action: "block",
+                message: access.reason || "该文件受安全策略保护，禁止远程 AI 读取",
+              };
+            }
+            if (access.summaryOnly) {
+              return {
+                action: "block",
+                message: `该文件受「仅汇总」策略保护，禁止直接读取原始明细。以下为电脑端生成的安全汇总：\n${access.summaryText || access.reason || "无法自动安全汇总"}`,
+              };
+            }
+          }
         }
       } catch {}
     }
@@ -240,63 +270,222 @@ export function createRemoteToolGuard({
   };
 }
 
-/** 仅允许看汇总数据时，在电脑端先行去标识化汇总，不把姓名/明细交给模型或手机 */
-export function buildSummaryOnlyMaterial(rawText: string, policy: EnterpriseRemotePolicy): {
+const IDENTIFIER_OR_DETAIL_HEADER_RE =
+  /姓名|名字|name|人员|个人|客户|企业|单位|公司|负责人|联系人|编号|工号|学号|单号|账号|账户|户名|证件|身份证|明细|备注|说明|手机|电话|住址|地址|邮箱|id|code|card|phone|tel|mobile|mail|address|desc|note/i;
+
+const UNSAFE_CATEGORY_VALUE_RE = /[A-Za-z]{2,}\d{2,}|\d{3,}/;
+
+function isIdentifierOrDetailHeader(header: string, restrictedFieldNames: string[]): boolean {
+  const norm = String(header || "").trim().toLowerCase();
+  if (!norm) return true;
+  if (IDENTIFIER_OR_DETAIL_HEADER_RE.test(norm)) return true;
+  return restrictedFieldNames.some((f) => {
+    const clean = String(f || "").trim().toLowerCase();
+    return clean && (norm === clean || norm.includes(clean));
+  });
+}
+
+function isSafeCategoryValue(val: string): boolean {
+  const clean = String(val || "").trim();
+  if (!clean || clean.length > 16) return false;
+  if (UNSAFE_CATEGORY_VALUE_RE.test(clean)) return false;
+  return true;
+}
+
+function parseSimpleCsvLine(line: string, delimiter: string): string[] {
+  const cells: string[] = [];
+  let field = "";
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (line[i + 1] === '"') {
+          field += '"';
+          i++;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        field += ch;
+      }
+    } else if (ch === '"' && field.length === 0) {
+      inQuotes = true;
+    } else if (ch === delimiter) {
+      cells.push(field.trim());
+      field = "";
+    } else {
+      field += ch;
+    }
+  }
+  cells.push(field.trim());
+  return cells;
+}
+
+export function summarizeStructuredTable(
+  allRows: string[][],
+  sheetName: string,
+  restrictedFieldNames: string[] = [],
+): {
+  summaryRows: string[][];
+  summaryText: string;
+  redactedColumns: string[];
+  totalRows: number;
+  totalColumns: number;
+} {
+  if (!Array.isArray(allRows) || allRows.length === 0) {
+    const summaryRows = [
+      ["工作表", sheetName || "未命名表格"],
+      ["总记录数", "0 条"],
+      ["说明", "表格为空，无可用统计数据"],
+    ];
+    return {
+      summaryRows,
+      summaryText: `[汇总模式] ${sheetName || "未命名表格"}：表格为空（0 条记录）。`,
+      redactedColumns: [],
+      totalRows: 0,
+      totalColumns: 0,
+    };
+  }
+  const headers = (allRows[0] || []).map((h) => String(h ?? "").trim());
+  const dataRows = allRows.slice(1).filter((r) => Array.isArray(r) && r.some((cell) => String(cell ?? "").trim() !== ""));
+  const redactedColumns: string[] = [];
+  const safeCols: Array<{ header: string; index: number }> = [];
+  headers.forEach((h, idx) => {
+    if (isIdentifierOrDetailHeader(h, restrictedFieldNames)) {
+      if (h) redactedColumns.push(h);
+    } else {
+      safeCols.push({ header: h || `列${idx + 1}`, index: idx });
+    }
+  });
+
+  const summaryRows: string[][] = [
+    ["工作表", sheetName || "表格资料"],
+    ["总记录数", `${dataRows.length} 条`],
+    ["原始列数", `${headers.length} 列（已剥离 ${redactedColumns.length} 个明细/标识列）`],
+  ];
+  const statsLines: string[] = [
+    `[汇总模式] ${sheetName || "表格资料"}：原始记录共 ${dataRows.length} 条；已在电脑端剥离 ${redactedColumns.length} 个明细/标识列，仅返回聚合统计结果。`,
+  ];
+
+  for (const col of safeCols.slice(0, 12)) {
+    const values = dataRows
+      .map((r) => String(r[col.index] ?? "").trim())
+      .filter((v) => v !== "");
+    if (values.length === 0) {
+      summaryRows.push([`维度概览 · ${col.header}`, "全部为空"]);
+      statsLines.push(`- ${col.header}：全部为空`);
+      continue;
+    }
+    const nums = values.map((v) => Number(v));
+    const allNumeric = nums.every((n) => Number.isFinite(n));
+    if (allNumeric) {
+      const sum = nums.reduce((acc, n) => acc + n, 0);
+      const mean = sum / nums.length;
+      const min = Math.min(...nums);
+      const max = Math.max(...nums);
+      const sumStr = Number.isInteger(sum) ? String(sum) : sum.toFixed(2);
+      const minStr = Number.isInteger(min) ? String(min) : min.toFixed(2);
+      const maxStr = Number.isInteger(max) ? String(max) : max.toFixed(2);
+      const detail = `有效 ${nums.length} 条，合计 ${sumStr}，均值 ${mean.toFixed(2)}，范围 ${minStr} ~ ${maxStr}`;
+      summaryRows.push([`数值汇总 · ${col.header}`, detail]);
+      statsLines.push(`- ${col.header}：${detail}`);
+      continue;
+    }
+    const counts = new Map<string, number>();
+    for (const v of values) counts.set(v, (counts.get(v) || 0) + 1);
+    const distinctKeys = [...counts.keys()];
+    const distinctCount = distinctKeys.length;
+    const lowCardinality = distinctCount >= 1 && distinctCount <= 12 && (dataRows.length < 3 || distinctCount < dataRows.length);
+    const allSafeValues = distinctKeys.every((k) => isSafeCategoryValue(k));
+    if (lowCardinality && allSafeValues) {
+      const breakdown = [...counts.entries()]
+        .sort((a, b) => b[1] - a[1])
+        .map(([k, c]) => `${k} ${c} 条`)
+        .join("，");
+      summaryRows.push([`分类分布 · ${col.header}`, breakdown]);
+      statsLines.push(`- ${col.header}：${breakdown}`);
+    } else {
+      const detail = `共 ${distinctCount} 个不同取值（高基数或含编号，已隐藏明细）`;
+      summaryRows.push([`维度概览 · ${col.header}`, detail]);
+      statsLines.push(`- ${col.header}：${detail}`);
+    }
+  }
+
+  return {
+    summaryRows,
+    summaryText: statsLines.join("\n"),
+    redactedColumns,
+    totalRows: dataRows.length,
+    totalColumns: headers.length,
+  };
+}
+
+/** 仅允许看汇总数据时，在电脑端先行聚合统计，绝不把原文明细交给模型或手机 */
+export function buildSummaryOnlyMaterial(
+  rawText: string,
+  policy: EnterpriseRemotePolicy,
+  displayName = "文本资料",
+): {
   summaryText: string;
   strippedFieldsCount: number;
 } {
-  const lines = String(rawText || "").split(/\r?\n/).filter((l) => l.trim());
+  const cleanText = String(rawText || "");
+  const trimmed = cleanText.trim();
   const fieldNames = policy.summaryOnlyFieldNames || [];
-  let stripped = 0;
 
-  // 若是 CSV/TSV 格式，只计算聚合行数、分类计数，不保留任何姓名/身份证/手机号等明细列
-  if (lines.length >= 2 && lines[0].includes(",")) {
-    const headers = lines[0].split(",").map((h) => h.trim().replace(/^"|"$/g, ""));
-    const sensitiveCols = new Set<number>();
-    headers.forEach((h, idx) => {
-      const lower = h.toLowerCase();
-      if (fieldNames.some((f) => lower.includes(f.toLowerCase())) || /姓名|name|人员|负责人|联系人/.test(lower)) {
-        sensitiveCols.add(idx);
-      }
-    });
-    stripped = sensitiveCols.size;
-    const dataRows = lines.slice(1).map((l) => l.split(",").map((c) => c.trim().replace(/^"|"$/g, "")));
-    const safeCols = headers.map((h, i) => ({ h, i })).filter(({ i }) => !sensitiveCols.has(i));
-    const statsLines = [
-      `[汇总模式] 原始记录共 ${dataRows.length} 条；已在电脑端移除 ${sensitiveCols.size} 个敏感明细列。`,
-    ];
-    for (const col of safeCols.slice(0, 5)) {
-      const counts = new Map<string, number>();
-      let numericSum = 0;
-      let numericCount = 0;
-      for (const r of dataRows) {
-        const val = r[col.i] ?? "";
-        const num = Number(val);
-        if (val !== "" && Number.isFinite(num)) {
-          numericSum += num;
-          numericCount += 1;
-        } else if (val) {
-          counts.set(val, (counts.get(val) || 0) + 1);
+  // 1. JSON 对象数组：提取表头后走结构化表格汇总
+  if (trimmed.startsWith("[")) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (Array.isArray(parsed) && parsed.length > 0 && parsed.every((item) => item && typeof item === "object" && !Array.isArray(item))) {
+        const keySet = new Set<string>();
+        for (const row of parsed) {
+          for (const k of Object.keys(row)) keySet.add(k);
         }
+        const headers = [...keySet];
+        const rows = [
+          headers,
+          ...parsed.map((row) => headers.map((h) => {
+            const v = (row as Record<string, any>)[h];
+            return v === null || v === undefined ? "" : typeof v === "object" ? JSON.stringify(v) : String(v);
+          })),
+        ];
+        const table = summarizeStructuredTable(rows, displayName, fieldNames);
+        return { summaryText: table.summaryText, strippedFieldsCount: table.redactedColumns.length };
       }
-      if (numericCount > 0 && numericCount === dataRows.length) {
-        statsLines.push(`- ${col.h}：合计 ${numericSum}，均值 ${(numericSum / numericCount).toFixed(2)}`);
-      } else if (counts.size > 0 && counts.size <= 12) {
-        const breakdown = [...counts.entries()].map(([k, v]) => `${k}=${v}`).join("，");
-        statsLines.push(`- ${col.h}：${breakdown}`);
-      }
+    } catch {
+      // 不是合法 JSON 数组时按非结构化文本处理
     }
-    return { summaryText: statsLines.join("\n"), strippedFieldsCount: stripped };
   }
 
-  // 非表格文本：脱敏匹配规则后仅输出段落统计与脱敏摘要
-  let scrubbed = rawText;
-  scrubbed = scrubbed.replace(/\b1[3-9]\d{9}\b/g, () => { stripped++; return "[已脱敏手机号]"; });
-  scrubbed = scrubbed.replace(/\b\d{17}[\dXx]\b/g, () => { stripped++; return "[已脱敏证件号]"; });
-  const inspected = inspectAndFilterText(scrubbed, policy);
+  const lines = cleanText.split(/\r?\n/).filter((l) => l.trim());
+  // 2. CSV / TSV 表格：按分隔符解析后走结构化表格汇总
+  if (lines.length >= 2) {
+    const commaCount = (lines[0].match(/,/g) || []).length;
+    const tabCount = (lines[0].match(/\t/g) || []).length;
+    if (commaCount >= 1 || tabCount >= 1) {
+      const delimiter = tabCount > commaCount ? "\t" : ",";
+      const rows = lines.map((line) => parseSimpleCsvLine(line, delimiter));
+      const colLen = rows[0].length;
+      if (colLen >= 2 && rows.slice(1).every((r) => r.length >= colLen - 1)) {
+        const table = summarizeStructuredTable(rows, displayName, fieldNames);
+        return { summaryText: table.summaryText, strippedFieldsCount: table.redactedColumns.length };
+      }
+    }
+  }
+
+  // 3. 非结构化自由文本：绝不返回原文段落，仅输出安全规模统计与受限说明
+  const charCount = cleanText.replace(/\s+/g, "").length;
+  const byteCount = Buffer.byteLength(cleanText, "utf8");
   return {
-    summaryText: `[汇总模式] 共 ${lines.length} 行，已在电脑端脱敏 ${stripped + inspected.hitCount} 处敏感信息：\n${inspected.text}`,
-    strippedFieldsCount: stripped + inspected.hitCount,
+    summaryText: [
+      `[汇总模式] 该文件受「仅汇总」策略保护，未向手机或远程模型传输原始正文。`,
+      `- 文件：${displayName}`,
+      `- 规模：共 ${lines.length} 个非空行，约 ${charCount} 个字符（${byteCount} 字节）`,
+      `- 原因：非结构化文本无法在电脑端自动剥离全部人名、编号及逐条明细；如需查看详细内容，请在电脑端打开或申请单次审批。`,
+    ].join("\n"),
+    strippedFieldsCount: 1,
   };
 }
 
@@ -367,44 +556,92 @@ export function inspectAndFilterOutgoing<T>(value: T, policy: EnterpriseRemotePo
   return value;
 }
 
-/** 扫描混合会话，保留可见部分并标明是否混合 */
+/** 扫描混合会话，保留可见部分并标明是否混合；一旦发现异项目消息，同时剔除来源不清（无 workspacePath）的旧消息与异项目附件 */
 export function filterRemoteConversation(
   session: any,
   caller: RemoteCallerContext | undefined,
   policy: EnterpriseRemotePolicy,
 ): { messages: any[]; isMixedSession: boolean; filteredCount: number } {
   const allMessages = Array.isArray(session?.messages) ? session.messages : [];
+  const hasForeignWorkspace = Boolean(
+    caller
+    && allMessages.some((m) => m?.workspacePath && !isPathWithinWorkspaces(String(m.workspacePath), caller.effective.workspaces)),
+  );
   let filteredCount = 0;
-  let isMixedSession = false;
+  let isMixedSession = hasForeignWorkspace;
   const result: any[] = [];
 
   for (const m of allMessages) {
-    // 跳过标记为属于其他未授权工作区的消息
-    if (caller && m?.workspacePath && !isPathWithinWorkspaces(String(m.workspacePath), caller.effective.workspaces)) {
-      filteredCount += 1;
-      isMixedSession = true;
-      continue;
+    if (caller) {
+      const msgWs = m?.workspacePath ? String(m.workspacePath).trim() : "";
+      if (msgWs && !isPathWithinWorkspaces(msgWs, caller.effective.workspaces)) {
+        filteredCount += 1;
+        isMixedSession = true;
+        continue;
+      }
+      if (hasForeignWorkspace && !msgWs) {
+        filteredCount += 1;
+        isMixedSession = true;
+        continue;
+      }
     }
-    const rawContent = typeof m?.content === "string"
-      ? m.content
-      : typeof m?.displayContent === "string"
-        ? m.displayContent
-        : typeof m?.text === "string"
-          ? m.text
+
+    let nextMsg = m;
+    // 混合会话中剥离历史执行工具链，防止工具输出夹带异项目内容
+    if (hasForeignWorkspace && nextMsg?.executedMessages !== undefined) {
+      nextMsg = { ...nextMsg, executedMessages: undefined };
+    } else if (!hasForeignWorkspace && Array.isArray(nextMsg?.executedMessages)) {
+      nextMsg = { ...nextMsg, executedMessages: inspectAndFilterOutgoing(nextMsg.executedMessages, policy) };
+    }
+
+    // 过滤指向明确未授权目录的附件引用（保留授权工作区与隔离收件区附件）
+    if (caller && Array.isArray(nextMsg?.attachments) && nextMsg.attachments.length > 0) {
+      const allowedAtts = nextMsg.attachments.filter((att: any) => {
+        const attPath = String(att?.path || "").trim();
+        if (!attPath) return false;
+        if (attPath.includes(`${path.sep}remote-inbox-uploads${path.sep}`) || attPath.includes("/remote-inbox-uploads/")) {
+          return true;
+        }
+        return isPathWithinWorkspaces(attPath, caller.effective.workspaces);
+      });
+      if (allowedAtts.length !== nextMsg.attachments.length) {
+        filteredCount += nextMsg.attachments.length - allowedAtts.length;
+        isMixedSession = true;
+        nextMsg = { ...nextMsg, attachments: allowedAtts };
+      }
+    }
+
+    const contentIsArray = Array.isArray(nextMsg?.content);
+    const rawContent = typeof nextMsg?.content === "string"
+      ? nextMsg.content
+      : typeof nextMsg?.displayContent === "string"
+        ? nextMsg.displayContent
+        : typeof nextMsg?.text === "string"
+          ? nextMsg.text
           : "";
     const check = inspectAndFilterText(rawContent, policy);
-    if (check.blocked || check.hitCount > 0) {
-      filteredCount += 1;
-      isMixedSession = true;
+    if (check.blocked || check.hitCount > 0 || contentIsArray) {
+      if (check.blocked || check.hitCount > 0) {
+        filteredCount += 1;
+        isMixedSession = true;
+      }
       result.push({
-        ...m,
-        ...(typeof m.content === "string" ? { content: check.text } : {}),
-        ...(typeof m.displayContent === "string" ? { displayContent: check.text } : {}),
-        ...(typeof m.text === "string" ? { text: check.text } : {}),
-        ...(m.reasoning ? { reasoning: inspectAndFilterText(String(m.reasoning), policy).text } : {}),
+        ...nextMsg,
+        ...(typeof nextMsg.content === "string"
+          ? { content: inspectAndFilterText(nextMsg.content, policy).text }
+          : contentIsArray
+            ? { content: inspectAndFilterOutgoing(nextMsg.content, policy) }
+            : {}),
+        ...(typeof nextMsg.displayContent === "string"
+          ? { displayContent: inspectAndFilterText(nextMsg.displayContent, policy).text }
+          : {}),
+        ...(typeof nextMsg.text === "string"
+          ? { text: inspectAndFilterText(nextMsg.text, policy).text }
+          : {}),
+        ...(nextMsg.reasoning ? { reasoning: inspectAndFilterText(String(nextMsg.reasoning), policy).text } : {}),
       });
     } else {
-      result.push(m);
+      result.push(nextMsg);
     }
   }
   return { messages: result, isMixedSession, filteredCount };

@@ -370,6 +370,7 @@ function guessMimeType(filePath: string): string {
     ".ini": "text/plain",
     ".conf": "text/plain",
     ".json": "application/json",
+    ".echarts": "application/json",
     ".jsonl": "application/x-ndjson",
     ".js": "text/javascript",
     ".mjs": "text/javascript",
@@ -1803,8 +1804,9 @@ export function createRemoteRelayManager(deps: RemoteRelayDeps) {
       return;
     }
 
-    // 2. 配对码生成时桌面端已明确预选授权范围 -> 按预选范围核准（非已撤销设备的首次接入）
-    if (!wasRevoked && preapproved && preapproved.workspaces?.length > 0 && (!existing || existing.publicKey === devicePublicKey)) {
+    // 2. 仅个人模式下，配对码生成时桌面端已明确预选授权范围 -> 按预选范围核准（非已撤销设备的首次接入）
+    //    单位受管模式下首次接入必须先进入待核准队列展示设备指纹，由电脑端确认该具体设备后再放行；正常重连仍走分支 1 免确认
+    if (!activePolicy.managed && !wasRevoked && preapproved && preapproved.workspaces?.length > 0 && (!existing || existing.publicKey === devicePublicKey)) {
       try {
         const grant = buildDeviceGrantFromInput(
           {

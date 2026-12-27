@@ -13,12 +13,14 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 import {
   CLASSIFICATION_RANK,
+  DEFAULT_PERSONAL_POLICY,
   isPathInsideRoot,
   isPathWithinWorkspaces,
   normalizeClassification,
   type EnterpriseRemotePolicy,
   type RemoteClassification,
 } from "./remote-security.mts";
+import { buildSummaryOnlyMaterial, summarizeStructuredTable } from "./remote-agent-guard.mts";
 import type { RemoteCallerContext } from "./remote-relay.mts";
 
 export const MAX_UPLOAD_FILES = 5;
@@ -76,6 +78,8 @@ export interface SafeFilePreviewResult {
   searchMatches?: Array<{ page: number; snippet: string }>;
   dataBase64?: string;
   isSVG?: boolean;
+  echartsCharts?: Array<{ containerId?: string; option: Record<string, unknown> }>;
+  hasDynamicCharts?: boolean;
   reason?: string;
   allowDownload: boolean;
   allowShare: boolean;
@@ -130,6 +134,7 @@ export function guessMimeType(filePath: string): string {
     ".ini": "text/plain",
     ".conf": "text/plain",
     ".json": "application/json",
+    ".echarts": "application/json",
     ".jsonl": "application/x-ndjson",
     ".js": "text/javascript",
     ".mjs": "text/javascript",
@@ -354,6 +359,469 @@ export function sanitizeStaticHtmlForPreview(raw: string): string {
   out = out.replace(/\b(src|xlink:href)\s*=\s*(["'])https?:\/\/[^"']*\2/gi, '$1=""');
   out = out.replace(/url\(\s*["']?https?:\/\/[^)"']*["']?\s*\)/gi, "none");
   return out;
+}
+
+const MAX_EXTRACTED_ECHARTS = 12;
+const STATIC_UNPARSABLE = Symbol("static_unparsable");
+
+function skipJsWsAndComments(src: string, start: number): number {
+  let i = start;
+  const n = src.length;
+  while (i < n) {
+    const ch = src[i];
+    if (ch === " " || ch === "\t" || ch === "\n" || ch === "\r" || ch === "\u00a0") {
+      i += 1;
+      continue;
+    }
+    if (ch === "/" && src[i + 1] === "/") {
+      i += 2;
+      while (i < n && src[i] !== "\n") i += 1;
+      continue;
+    }
+    if (ch === "/" && src[i + 1] === "*") {
+      const end = src.indexOf("*/", i + 2);
+      i = end >= 0 ? end + 2 : n;
+      continue;
+    }
+    break;
+  }
+  return i;
+}
+
+function readJsStringLiteral(src: string, start: number): { value: string; end: number } | null {
+  const quote = src[start];
+  if (quote !== "'" && quote !== '"' && quote !== "`") return null;
+  let i = start + 1;
+  let out = "";
+  while (i < src.length) {
+    const ch = src[i];
+    if (quote === "`" && ch === "$" && src[i + 1] === "{") {
+      // 含插值的模板字符串视为动态表达式
+      return null;
+    }
+    if (ch === "\\") {
+      const next = src[i + 1];
+      if (next === undefined) return null;
+      if (next === "n") out += "\n";
+      else if (next === "r") out += "\r";
+      else if (next === "t") out += "\t";
+      else if (next === "b") out += "\b";
+      else if (next === "f") out += "\f";
+      else if (next === "u" && /^[0-9a-fA-F]{4}$/.test(src.slice(i + 2, i + 6))) {
+        out += String.fromCharCode(parseInt(src.slice(i + 2, i + 6), 16));
+        i += 6;
+        continue;
+      } else if (next === "\n" || next === "\r") {
+        // 续行转义
+      } else {
+        out += next;
+      }
+      i += 2;
+      continue;
+    }
+    if (ch === quote) {
+      return { value: out, end: i + 1 };
+    }
+    out += ch;
+    i += 1;
+  }
+  return null;
+}
+
+function findMatchingDelimiter(src: string, openIdx: number, openChar: string, closeChar: string): number {
+  if (src[openIdx] !== openChar) return -1;
+  let depth = 0;
+  let i = openIdx;
+  while (i < src.length) {
+    const ch = src[i];
+    if (ch === "/" && src[i + 1] === "/") {
+      i += 2;
+      while (i < src.length && src[i] !== "\n") i += 1;
+      continue;
+    }
+    if (ch === "/" && src[i + 1] === "*") {
+      const end = src.indexOf("*/", i + 2);
+      if (end < 0) return -1;
+      i = end + 2;
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === "`") {
+      i += 1;
+      while (i < src.length) {
+        if (src[i] === "\\") {
+          i += 2;
+          continue;
+        }
+        if (src[i] === ch) {
+          i += 1;
+          break;
+        }
+        i += 1;
+      }
+      continue;
+    }
+    if (ch === openChar) depth += 1;
+    else if (ch === closeChar) {
+      depth -= 1;
+      if (depth === 0) return i;
+    }
+    i += 1;
+  }
+  return -1;
+}
+
+function skipUnknownExpression(src: string, start: number, stopChars: string): number {
+  let i = start;
+  let paren = 0;
+  let bracket = 0;
+  let brace = 0;
+  while (i < src.length) {
+    const ch = src[i];
+    if (ch === "/" && src[i + 1] === "/") {
+      i += 2;
+      while (i < src.length && src[i] !== "\n") i += 1;
+      continue;
+    }
+    if (ch === "/" && src[i + 1] === "*") {
+      const end = src.indexOf("*/", i + 2);
+      if (end < 0) return src.length;
+      i = end + 2;
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === "`") {
+      i += 1;
+      while (i < src.length) {
+        if (src[i] === "\\") {
+          i += 2;
+          continue;
+        }
+        if (src[i] === ch) {
+          i += 1;
+          break;
+        }
+        i += 1;
+      }
+      continue;
+    }
+    if (paren === 0 && bracket === 0 && brace === 0 && stopChars.includes(ch)) {
+      return i;
+    }
+    if (ch === "(") paren += 1;
+    else if (ch === ")") paren = Math.max(0, paren - 1);
+    else if (ch === "[") bracket += 1;
+    else if (ch === "]") bracket = Math.max(0, bracket - 1);
+    else if (ch === "{") brace += 1;
+    else if (ch === "}") brace = Math.max(0, brace - 1);
+    i += 1;
+  }
+  return i;
+}
+
+function parseStaticJsValue(
+  src: string,
+  start: number,
+  env: Map<string, unknown>,
+  depth = 0,
+): { value: unknown; end: number } | null {
+  if (depth > 24) return null;
+  const i = skipJsWsAndComments(src, start);
+  if (i >= src.length) return null;
+  const ch = src[i];
+
+  // 字符串
+  if (ch === "'" || ch === '"' || ch === "`") {
+    return readJsStringLiteral(src, i);
+  }
+
+  // 对象字面量（跳过包含函数或动态值的单个属性，保留其余数据）
+  if (ch === "{") {
+    const obj: Record<string, unknown> = Object.create(null);
+    let p = skipJsWsAndComments(src, i + 1);
+    while (p < src.length && src[p] !== "}") {
+      let key = "";
+      if (src[p] === "'" || src[p] === '"') {
+        const keyLit = readJsStringLiteral(src, p);
+        if (!keyLit) return null;
+        key = keyLit.value;
+        p = keyLit.end;
+      } else {
+        const keyMatch = /^[A-Za-z_$][\w$-]*/.exec(src.slice(p));
+        if (!keyMatch) return null;
+        key = keyMatch[0];
+        p += key.length;
+      }
+      p = skipJsWsAndComments(src, p);
+      if (src[p] === "(") {
+        // ES6 方法简写如 formatter(params) { ... }，直接跳过
+        const closeParen = findMatchingDelimiter(src, p, "(", ")");
+        if (closeParen < 0) return null;
+        p = skipJsWsAndComments(src, closeParen + 1);
+        if (src[p] === "{") {
+          const closeBrace = findMatchingDelimiter(src, p, "{", "}");
+          if (closeBrace < 0) return null;
+          p = skipJsWsAndComments(src, closeBrace + 1);
+        }
+        if (src[p] === ",") p = skipJsWsAndComments(src, p + 1);
+        continue;
+      }
+      if (src[p] !== ":") return null;
+      p = skipJsWsAndComments(src, p + 1);
+      const valParsed = parseStaticJsValue(src, p, env, depth + 1);
+      if (valParsed && valParsed.value !== STATIC_UNPARSABLE) {
+        const nextPos = skipJsWsAndComments(src, valParsed.end);
+        // 仅当后面确实是逗号或右花括号时才采纳（排除 `foo + bar` 之类复合表达式）
+        if (src[nextPos] === "," || src[nextPos] === "}") {
+          if (key !== "__proto__" && key !== "constructor" && key !== "prototype") {
+            obj[key] = valParsed.value;
+          }
+          p = nextPos;
+        } else {
+          p = skipUnknownExpression(src, p, ",}");
+        }
+      } else {
+        p = skipUnknownExpression(src, p, ",}");
+      }
+      if (src[p] === ",") p = skipJsWsAndComments(src, p + 1);
+    }
+    if (p >= src.length || src[p] !== "}") return null;
+    return { value: obj, end: p + 1 };
+  }
+
+  // 数组字面量
+  if (ch === "[") {
+    const arr: unknown[] = [];
+    let p = skipJsWsAndComments(src, i + 1);
+    while (p < src.length && src[p] !== "]") {
+      const elem = parseStaticJsValue(src, p, env, depth + 1);
+      if (!elem || elem.value === STATIC_UNPARSABLE) return null;
+      const nextPos = skipJsWsAndComments(src, elem.end);
+      if (src[nextPos] !== "," && src[nextPos] !== "]") return null;
+      arr.push(elem.value);
+      p = nextPos;
+      if (src[p] === ",") p = skipJsWsAndComments(src, p + 1);
+    }
+    if (p >= src.length || src[p] !== "]") return null;
+    return { value: arr, end: p + 1 };
+  }
+
+  // 数字（含正负号、小数与科学计数）
+  const numMatch = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?/.exec(src.slice(i));
+  if (numMatch) {
+    const num = Number(numMatch[0]);
+    if (Number.isFinite(num)) {
+      return { value: num, end: i + numMatch[0].length };
+    }
+  }
+
+  // JSON.parse("...")
+  if (src.startsWith("JSON.parse", i)) {
+    const openIdx = skipJsWsAndComments(src, i + "JSON.parse".length);
+    if (src[openIdx] === "(") {
+      const closeIdx = findMatchingDelimiter(src, openIdx, "(", ")");
+      if (closeIdx > openIdx) {
+        const inner = parseStaticJsValue(src, openIdx + 1, env, depth + 1);
+        if (inner && typeof inner.value === "string") {
+          try {
+            return { value: JSON.parse(inner.value), end: closeIdx + 1 };
+          } catch {
+            return null;
+          }
+        }
+      }
+    }
+  }
+
+  // new echarts.graphic.LinearGradient(x, y, x2, y2, colorStops)
+  const lgMatch = /^new\s+echarts\s*\.\s*graphic\s*\.\s*LinearGradient\s*\(/.exec(src.slice(i));
+  if (lgMatch) {
+    const openIdx = i + lgMatch[0].length - 1;
+    const closeIdx = findMatchingDelimiter(src, openIdx, "(", ")");
+    if (closeIdx > openIdx) {
+      const argsStr = src.slice(openIdx + 1, closeIdx);
+      const args: unknown[] = [];
+      let ap = skipJsWsAndComments(argsStr, 0);
+      while (ap < argsStr.length) {
+        const parsedArg = parseStaticJsValue(argsStr, ap, env, depth + 1);
+        if (!parsedArg || parsedArg.value === STATIC_UNPARSABLE) return null;
+        args.push(parsedArg.value);
+        ap = skipJsWsAndComments(argsStr, parsedArg.end);
+        if (argsStr[ap] === ",") ap = skipJsWsAndComments(argsStr, ap + 1);
+      }
+      if (args.length >= 5) {
+        return {
+          value: {
+            type: "linear",
+            x: args[0],
+            y: args[1],
+            x2: args[2],
+            y2: args[3],
+            colorStops: args[4],
+          },
+          end: closeIdx + 1,
+        };
+      }
+    }
+  }
+
+  // 关键字与顶层常量标识符（排除函数表达式）
+  const identMatch = /^[A-Za-z_$][\w$]*/.exec(src.slice(i));
+  if (identMatch) {
+    const ident = identMatch[0];
+    if (ident === "true") return { value: true, end: i + 4 };
+    if (ident === "false") return { value: false, end: i + 5 };
+    if (ident === "null") return { value: null, end: i + 4 };
+    if (ident === "function" || ident === "new") return null;
+    const afterIdent = skipJsWsAndComments(src, i + ident.length);
+    if (src.startsWith("=>", afterIdent)) return null;
+    if (env.has(ident)) {
+      return { value: env.get(ident), end: i + ident.length };
+    }
+  }
+
+  return null;
+}
+
+function resolveContainerIdFromArg(argText: string, elementVars: Map<string, string>): string | undefined {
+  const clean = argText.trim();
+  const byId = /document\s*\.\s*getElementById\s*\(\s*(['"])([^'"]+)\1\s*\)/.exec(clean);
+  if (byId?.[2]) return byId[2].trim();
+  const byQuery = /document\s*\.\s*querySelector\s*\(\s*(['"])#([A-Za-z0-9_.:-]+)\1\s*\)/.exec(clean);
+  if (byQuery?.[2]) return byQuery[2].trim();
+  if (/^[A-Za-z_$][\w$]*$/.test(clean) && elementVars.has(clean)) {
+    return elementVars.get(clean);
+  }
+  return undefined;
+}
+
+function sanitizeJsonOption(option: unknown): Record<string, unknown> | null {
+  if (!option || typeof option !== "object" || Array.isArray(option)) return null;
+  try {
+    const roundTripped = JSON.parse(JSON.stringify(option));
+    if (!roundTripped || typeof roundTripped !== "object" || Array.isArray(roundTripped)) return null;
+    if (Object.keys(roundTripped).length === 0) return null;
+    return roundTripped as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 纯词法静态提取 HTML 内联脚本中的 ECharts 配置（零代码执行、绝不放行 <script> 到移动端）。
+ */
+export function extractSafeEChartsFromHtml(rawHtml: string): {
+  charts: Array<{ containerId?: string; option: Record<string, unknown> }>;
+  hasEChartsHint: boolean;
+} {
+  const raw = String(rawHtml || "");
+  const hasEChartsHint = /\becharts\s*\.\s*(?:init|setOption|registerMap|registerTheme|graphic|getInstanceByDom)\b/i.test(raw)
+    || /<script\b[^>]*\bsrc\s*=\s*["'][^"']*echarts[^"']*["']/i.test(raw);
+  if (!hasEChartsHint) {
+    return { charts: [], hasEChartsHint: false };
+  }
+
+  // 仅收集无 src= 的内联脚本正文
+  const inlineScripts: string[] = [];
+  const scriptRe = /<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi;
+  for (const match of raw.matchAll(scriptRe)) {
+    const attrs = match[1] || "";
+    if (/\bsrc\s*=/i.test(attrs)) continue;
+    const body = match[2] || "";
+    if (body.trim()) inlineScripts.push(body);
+  }
+  const combined = inlineScripts.join("\n;\n");
+  if (!combined.trim()) {
+    return { charts: [], hasEChartsHint: true };
+  }
+
+  const env = new Map<string, unknown>();
+  const elementVars = new Map<string, string>();
+  const chartVars = new Map<string, string | undefined>();
+
+  // 1. 收集简单的 DOM 容器变量绑定
+  const elVarRe = /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*document\s*\.\s*(?:getElementById|querySelector)\s*\(\s*(['"])(#?[A-Za-z0-9_.:-]+)\2\s*\)/g;
+  for (const m of combined.matchAll(elVarRe)) {
+    const varName = m[1];
+    const idVal = m[3].replace(/^#/, "").trim();
+    if (varName && idVal) elementVars.set(varName, idVal);
+  }
+
+  // 2. 收集简单的顶层常量字面量绑定（避免匹配 echarts.init(...)）
+  const constVarRe = /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*/g;
+  for (const m of combined.matchAll(constVarRe)) {
+    const varName = m[1];
+    const rhsStart = (m.index ?? 0) + m[0].length;
+    if (combined.slice(rhsStart, rhsStart + 40).trimStart().startsWith("echarts")) continue;
+    if (combined.slice(rhsStart, rhsStart + 40).trimStart().startsWith("document.")) continue;
+    const parsed = parseStaticJsValue(combined, rhsStart, env);
+    if (parsed && parsed.value !== STATIC_UNPARSABLE) {
+      const nextPos = skipJsWsAndComments(combined, parsed.end);
+      const nextCh = combined[nextPos];
+      if (!nextCh || nextCh === ";" || nextCh === "\n" || nextCh === ",") {
+        env.set(varName, parsed.value);
+      }
+    }
+  }
+
+  // 3. 收集 echarts.init(container) 绑定的图表变量与容器 ID
+  const initVarRe = /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*echarts\s*\.\s*init\s*\(/g;
+  for (const m of combined.matchAll(initVarRe)) {
+    const varName = m[1];
+    const openIdx = (m.index ?? 0) + m[0].length - 1;
+    const closeIdx = findMatchingDelimiter(combined, openIdx, "(", ")");
+    if (closeIdx < 0) continue;
+    const inside = combined.slice(openIdx + 1, closeIdx);
+    const firstArgEnd = skipUnknownExpression(inside, 0, ",");
+    const containerId = resolveContainerIdFromArg(inside.slice(0, firstArgEnd), elementVars);
+    chartVars.set(varName, containerId);
+  }
+
+  const charts: Array<{ containerId?: string; option: Record<string, unknown> }> = [];
+
+  // 4. 提取链式 echarts.init(...).setOption(...)
+  const chainRe = /echarts\s*\.\s*init\s*\(/g;
+  for (const m of combined.matchAll(chainRe)) {
+    if (charts.length >= MAX_EXTRACTED_ECHARTS) break;
+    const initOpen = (m.index ?? 0) + m[0].length - 1;
+    const initClose = findMatchingDelimiter(combined, initOpen, "(", ")");
+    if (initClose < 0) continue;
+    const afterInit = skipJsWsAndComments(combined, initClose + 1);
+    const setOptMatch = /^\.\s*setOption\s*\(/.exec(combined.slice(afterInit));
+    if (!setOptMatch) continue;
+    const optOpen = afterInit + setOptMatch[0].length - 1;
+    const optClose = findMatchingDelimiter(combined, optOpen, "(", ")");
+    if (optClose < 0) continue;
+    const insideInit = combined.slice(initOpen + 1, initClose);
+    const firstInitArg = insideInit.slice(0, skipUnknownExpression(insideInit, 0, ","));
+    const containerId = resolveContainerIdFromArg(firstInitArg, elementVars);
+    const parsedOpt = parseStaticJsValue(combined, optOpen + 1, env);
+    if (parsedOpt) {
+      const cleanOpt = sanitizeJsonOption(parsedOpt.value);
+      if (cleanOpt) {
+        charts.push({ ...(containerId ? { containerId } : {}), option: cleanOpt });
+      }
+    }
+  }
+
+  // 5. 提取 chartVar.setOption(...)
+  const setOptionRe = /\b([A-Za-z_$][\w$]*)\s*\.\s*setOption\s*\(/g;
+  for (const m of combined.matchAll(setOptionRe)) {
+    if (charts.length >= MAX_EXTRACTED_ECHARTS) break;
+    const varName = m[1];
+    if (!chartVars.has(varName)) continue;
+    const optOpen = (m.index ?? 0) + m[0].length - 1;
+    const optClose = findMatchingDelimiter(combined, optOpen, "(", ")");
+    if (optClose < 0) continue;
+    const parsedOpt = parseStaticJsValue(combined, optOpen + 1, env);
+    if (parsedOpt) {
+      const cleanOpt = sanitizeJsonOption(parsedOpt.value);
+      if (cleanOpt) {
+        const containerId = chartVars.get(varName);
+        charts.push({ ...(containerId ? { containerId } : {}), option: cleanOpt });
+      }
+    }
+  }
+
+  return { charts, hasEChartsHint: true };
 }
 
 function paginateText(fullText: string, requestedPage = 1, search?: string): {
@@ -899,8 +1367,16 @@ export async function generateSafePreviewFromFile({
     ...(Array.isArray(manifest.summaryOnlyFields) ? manifest.summaryOnlyFields : []),
   ];
 
-  // 图片：仅传重编码后的预览图（不传原图、不含 EXIF）
+  // 图片：仅汇总模式下严禁返回预览图与缩略图；否则仅传重编码后的预览图（不传原图、不含 EXIF）
   if (mimeType.startsWith("image/") && mimeType !== "image/svg+xml") {
+    if (summaryOnly) {
+      return {
+        ...baseFields,
+        previewMode: "unsupported",
+        fileVersionHash,
+        reason: "该图片文件受「仅汇总」策略保护，无法在电脑端自动剔除画面中的逐条明细，已阻止传输预览图与缩略图",
+      };
+    }
     if (imagePreviewLoader) {
       const img = await imagePreviewLoader(resolvedPath);
       if (img.ok && img.dataBase64) {
@@ -927,23 +1403,62 @@ export async function generateSafePreviewFromFile({
     };
   }
 
-  // HTML / SVG：电脑端消毒后以静态安全模式返回
+  // HTML / SVG：仅汇总模式下不返回原文，否则消毒后以静态安全模式返回
   if (ext === ".html" || ext === ".htm" || ext === ".xhtml" || ext === ".svg") {
-    const clean = sanitizeStaticHtmlForPreview(buffer.toString("utf8"));
+    const rawHtml = buffer.toString("utf8");
+    const clean = sanitizeStaticHtmlForPreview(rawHtml);
+    if (summaryOnly) {
+      const plainText = clean.replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, " ").replace(/<[^>]+>/g, " ");
+      const lines = plainText.split(/\r?\n/).filter((l) => l.trim());
+      const charCount = plainText.replace(/\s+/g, "").length;
+      return {
+        ...baseFields,
+        previewMode: "document-pages",
+        page: 1,
+        totalPages: 1,
+        searchMatches: [],
+        content: [
+          `[汇总模式] 该网页/矢量文件受「仅汇总」策略保护，未向手机传输原始页面内容。`,
+          `- 文件：${displayName}`,
+          `- 规模：约 ${lines.length} 个文本行，${charCount} 个字符（${size} 字节）`,
+          `- 原因：非结构化页面无法在电脑端自动剥离全部逐条明细；如需查看详情请在电脑端打开或申请单次审批。`,
+        ].join("\n"),
+        fileVersionHash,
+      };
+    }
+    const extracted = ext === ".svg" ? { charts: [], hasEChartsHint: false } : extractSafeEChartsFromHtml(rawHtml);
     return {
       ...baseFields,
       previewMode: "static-html",
       isSVG: ext === ".svg",
       content: clean,
+      ...(extracted.charts.length > 0 ? { echartsCharts: extracted.charts } : {}),
+      ...(extracted.charts.length === 0 && extracted.hasEChartsHint ? { hasDynamicCharts: true } : {}),
       fileVersionHash,
     };
   }
 
-  // 多页 PDF：按页提取文本
+  // 多页 PDF：仅汇总模式下仅返回页数与规模统计；否则按页提取文本
   if (ext === ".pdf" || mimeType === "application/pdf") {
-    const parsed = await extractPdfPage(buffer, page, search);
+    const parsed = await extractPdfPage(buffer, page, summaryOnly ? undefined : search);
     if (parsed.ok === false) {
       return { ...baseFields, previewMode: "unsupported", fileVersionHash, reason: parsed.error };
+    }
+    if (summaryOnly) {
+      return {
+        ...baseFields,
+        previewMode: "document-pages",
+        page: 1,
+        totalPages: 1,
+        searchMatches: [],
+        content: [
+          `[汇总模式] 该 PDF 文档受「仅汇总」策略保护，未向手机传输原文段落。`,
+          `- 文件：${displayName}`,
+          `- 规模：共 ${parsed.totalPages} 页（${size} 字节）`,
+          `- 原因：PDF 文档无法在电脑端自动剥离全部人名、编号及逐条明细；如需查看详情请在电脑端打开或申请单次审批。`,
+        ].join("\n"),
+        fileVersionHash,
+      };
     }
     return {
       ...baseFields,
@@ -957,11 +1472,28 @@ export async function generateSafePreviewFromFile({
     };
   }
 
-  // .docx Word 文档：按页提取（剥离批注、修订删除记录、属性）
+  // .docx Word 文档：仅汇总模式下仅返回页数与规模统计；否则按页提取（剥离批注、修订删除记录、属性）
   if (ext === ".docx") {
     const parsed = extractDocxPages(buffer);
     if (parsed.ok === false) {
       return { ...baseFields, previewMode: "unsupported", fileVersionHash, reason: parsed.error };
+    }
+    if (summaryOnly) {
+      const charCount = parsed.pages.join("").replace(/\s+/g, "").length;
+      return {
+        ...baseFields,
+        previewMode: "document-pages",
+        page: 1,
+        totalPages: 1,
+        searchMatches: [],
+        content: [
+          `[汇总模式] 该 Word 文档受「仅汇总」策略保护，未向手机传输原文段落。`,
+          `- 文件：${displayName}`,
+          `- 规模：共 ${parsed.pages.length} 个可见分页，约 ${charCount} 个字符（${size} 字节）`,
+          `- 原因：Word 文档无法在电脑端自动剥离全部人名、编号及逐条明细；如需查看详情请在电脑端打开或申请单次审批。`,
+        ].join("\n"),
+        fileVersionHash,
+      };
     }
     const p = Math.max(1, Math.min(parsed.pages.length, Math.floor(page || 1)));
     const q = String(search || "").trim().toLowerCase();
@@ -988,11 +1520,27 @@ export async function generateSafePreviewFromFile({
     };
   }
 
-  // .pptx 幻灯片：按页提取（跳过隐藏页与备注）
+  // .pptx 幻灯片：仅汇总模式下仅返回页数统计；否则按页提取（跳过隐藏页与备注）
   if (ext === ".pptx") {
     const parsed = extractPptxPages(buffer);
     if (parsed.ok === false) {
       return { ...baseFields, previewMode: "unsupported", fileVersionHash, reason: parsed.error };
+    }
+    if (summaryOnly) {
+      return {
+        ...baseFields,
+        previewMode: "document-pages",
+        page: 1,
+        totalPages: 1,
+        searchMatches: [],
+        content: [
+          `[汇总模式] 该幻灯片受「仅汇总」策略保护，未向手机传输原文内容。`,
+          `- 文件：${displayName}`,
+          `- 规模：共 ${parsed.pages.length} 张可见幻灯片（${size} 字节）`,
+          `- 原因：幻灯片无法在电脑端自动剥离全部人名、编号及逐条明细；如需查看详情请在电脑端打开或申请单次审批。`,
+        ].join("\n"),
+        fileVersionHash,
+      };
     }
     const p = Math.max(1, Math.min(parsed.pages.length, Math.floor(page || 1)));
     return {
@@ -1005,7 +1553,7 @@ export async function generateSafePreviewFromFile({
     };
   }
 
-  // .xlsx 工作簿：仅返回可见工作表、可见行列、剥离受限字段
+  // .xlsx 工作簿：仅返回可见工作表、可见行列；仅汇总模式下只返回聚合统计表
   if (ext === ".xlsx") {
     const parsed = extractXlsxVisibleSheets(buffer);
     if (parsed.ok === false) {
@@ -1024,7 +1572,30 @@ export async function generateSafePreviewFromFile({
     }
     const safeIdx = Math.max(0, Math.min(parsed.sheets.length - 1, Math.floor(sheetIndex || 0)));
     const active = parsed.sheets[safeIdx];
-    const table = filterTableColumns(active.rows, summaryOnly ? restrictedFieldNames : restrictedFieldNames, rowOffset, rowLimit, search);
+    if (summaryOnly) {
+      const agg = summarizeStructuredTable(active.rows, active.name, restrictedFieldNames);
+      return {
+        ...baseFields,
+        previewMode: "spreadsheet-table",
+        sheets: parsed.sheets.map((s, idx) => ({
+          index: idx,
+          name: s.name,
+          rowCount: Math.max(0, s.rows.length - 1),
+          columnCount: s.rows[0]?.length || 0,
+        })),
+        activeSheetIndex: safeIdx,
+        headers: ["汇总维度 / 指标", "统计结果"],
+        rows: agg.summaryRows,
+        totalRows: agg.summaryRows.length,
+        rowOffset: 0,
+        rowLimit: agg.summaryRows.length,
+        redactedColumns: agg.redactedColumns,
+        content: agg.summaryText,
+        searchMatches: [],
+        fileVersionHash,
+      };
+    }
+    const table = filterTableColumns(active.rows, restrictedFieldNames, rowOffset, rowLimit, search);
     return {
       ...baseFields,
       previewMode: "spreadsheet-table",
@@ -1040,9 +1611,27 @@ export async function generateSafePreviewFromFile({
     };
   }
 
-  // CSV / TSV：解析后剥离受限列并分页
+  // CSV / TSV：仅汇总模式下只返回聚合统计表，绝不返回逐条记录
   if (ext === ".csv" || ext === ".tsv") {
     const rawRows = parseCsvRows(buffer.toString("utf8"), ext === ".tsv" ? "\t" : ",");
+    if (summaryOnly) {
+      const agg = summarizeStructuredTable(rawRows, displayName, restrictedFieldNames);
+      return {
+        ...baseFields,
+        previewMode: "spreadsheet-table",
+        sheets: [{ index: 0, name: displayName, rowCount: agg.totalRows, columnCount: agg.totalColumns }],
+        activeSheetIndex: 0,
+        headers: ["汇总维度 / 指标", "统计结果"],
+        rows: agg.summaryRows,
+        totalRows: agg.summaryRows.length,
+        rowOffset: 0,
+        rowLimit: agg.summaryRows.length,
+        redactedColumns: agg.redactedColumns,
+        content: agg.summaryText,
+        searchMatches: [],
+        fileVersionHash,
+      };
+    }
     const table = filterTableColumns(rawRows, restrictedFieldNames, rowOffset, rowLimit, search);
     return {
       ...baseFields,
@@ -1054,7 +1643,7 @@ export async function generateSafePreviewFromFile({
     };
   }
 
-  // 文本/Markdown/代码/JSON：分段返回
+  // 文本/Markdown/代码/JSON：仅汇总模式下只返回安全结构统计或聚合表，绝不返回原文
   if (buffer.subarray(0, 8192).includes(0)) {
     return {
       ...baseFields,
@@ -1063,7 +1652,55 @@ export async function generateSafePreviewFromFile({
       reason: "该文件为二进制格式，暂不支持电脑端安全预览，且默认不传输原件",
     };
   }
-  const paged = paginateText(buffer.toString("utf8"), page, search);
+  const fullText = buffer.toString("utf8");
+  if (summaryOnly) {
+    if (ext === ".json") {
+      try {
+        const parsed = JSON.parse(fullText.trim());
+        if (Array.isArray(parsed) && parsed.length > 0 && parsed.every((item) => item && typeof item === "object" && !Array.isArray(item))) {
+          const keySet = new Set<string>();
+          for (const row of parsed) {
+            for (const k of Object.keys(row)) keySet.add(k);
+          }
+          const headers = [...keySet];
+          const tableRows = [
+            headers,
+            ...parsed.map((row) => headers.map((h) => {
+              const v = (row as Record<string, any>)[h];
+              return v === null || v === undefined ? "" : typeof v === "object" ? JSON.stringify(v) : String(v);
+            })),
+          ];
+          const agg = summarizeStructuredTable(tableRows, displayName, restrictedFieldNames);
+          return {
+            ...baseFields,
+            previewMode: "spreadsheet-table",
+            sheets: [{ index: 0, name: displayName, rowCount: agg.totalRows, columnCount: agg.totalColumns }],
+            activeSheetIndex: 0,
+            headers: ["汇总维度 / 指标", "统计结果"],
+            rows: agg.summaryRows,
+            totalRows: agg.summaryRows.length,
+            rowOffset: 0,
+            rowLimit: agg.summaryRows.length,
+            redactedColumns: agg.redactedColumns,
+            content: agg.summaryText,
+            searchMatches: [],
+            fileVersionHash,
+          };
+        }
+      } catch {}
+    }
+    const summary = buildSummaryOnlyMaterial(fullText, caller?.policy || DEFAULT_PERSONAL_POLICY, displayName);
+    return {
+      ...baseFields,
+      previewMode: "document-pages",
+      page: 1,
+      totalPages: 1,
+      content: summary.summaryText,
+      searchMatches: [],
+      fileVersionHash,
+    };
+  }
+  const paged = paginateText(fullText, page, search);
   return {
     ...baseFields,
     previewMode: "text-segments",
