@@ -2,7 +2,6 @@ import {
 Copy,
 FileImage,
 FileText,
-LoaderCircle,
 Package,
 Pencil,
 RotateCcw,
@@ -11,6 +10,7 @@ Volume2
 } from "lucide-react";
 import { memo } from "react";
 import { ForkBranchIcon } from "../../app/icons";
+import { AppLoadingIcon } from "../../AppLoading";
 import { assistantImageAttachments } from "../../assistantImages.ts";
 import { t } from "../../i18n";
 import { ImageAttachmentView } from "../../ImageAttachment";
@@ -276,7 +276,7 @@ export const ConversationMessageRow = memo(function ConversationMessageRow({
                 title={speakingMessageKey === speakMessageKey(message) || speakingLoadingKey === speakMessageKey(message) ? "停止朗读" : "朗读回复"}
               >
                 {speakingLoadingKey === speakMessageKey(message)
-                  ? <LoaderCircle className="spin" size={16} />
+                  ? <AppLoadingIcon size={18} decorative />
                   : speakingMessageKey === speakMessageKey(message)
                     ? <Square size={16} />
                     : <Volume2 size={16} />}

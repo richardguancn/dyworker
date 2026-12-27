@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { AlertTriangle, Check, Copy, FolderOpen, Loader2, PackageCheck, Radio, Share2, X } from "lucide-react";
 import { t } from "./i18n";
+import { AppLoadingIcon } from "./AppLoading";
 import { PluginGlyph, pluginTileStyle } from "./lib/pluginIcons";
 import { copyShareText, formatShareBytes } from "./lib/pluginShare";
 import { useLanShareStore } from "./state/lanShareStore";
@@ -128,7 +129,7 @@ export function SharePluginDialog({
 
         {loading ? (
           <div className="add-plugin-created-loading">
-            <Loader2 size={15} className="spin" /> 正在检查插件内容与存储数据…
+            <AppLoadingIcon size={18} decorative /> 正在检查插件内容与存储数据…
           </div>
         ) : error && !inspection ? (
           <div className="plugins-message bad">

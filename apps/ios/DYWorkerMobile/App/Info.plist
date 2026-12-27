@@ -32,7 +32,7 @@
 	<key>CFBundleVersion</key>
 	<string>1</string>
 	<key>DYWorkerDefaultRelayURL</key>
-	<string>wss://your-relay-host/api/v1/dyworker/relay?token=YOUR_RELAY_TOKEN</string>
+	<string></string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>NSAppTransportSecurity</key>
@@ -42,6 +42,8 @@
 	</dict>
 	<key>NSCameraUsageDescription</key>
 	<string>用于扫描配对二维码及拍照发送图片给桌面版 DYWorker</string>
+	<key>NSFaceIDUsageDescription</key>
+	<string>用于在打开敏感资料、执行远程审批或异常访问复核时验证本人身份</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>用于连接同一局域网内运行的 DYWorker 中继服务</string>
 	<key>NSPhotoLibraryUsageDescription</key>
@@ -52,7 +54,14 @@
 		<false/>
 	</dict>
 	<key>UILaunchScreen</key>
-	<dict/>
+	<dict>
+		<key>UIColorName</key>
+		<string>LaunchBackground</string>
+		<key>UIImageName</key>
+		<string>BrandLogo</string>
+		<key>UIImageRespectsSafeAreaInsets</key>
+		<true/>
+	</dict>
 	<key>UISupportedInterfaceOrientations</key>
 	<array>
 		<string>UIInterfaceOrientationPortrait</string>

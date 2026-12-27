@@ -4,6 +4,7 @@ import {
 } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { t } from "../../i18n";
+import { ContentLoadingState } from "../../AppLoading";
 import { useComposerStore } from "../../state/composerStore";
 import { useViewStore } from "../../state/viewStore";
 import type { FileChange, WorkspaceEntry } from "../../types";
@@ -226,7 +227,7 @@ export function GitReviewPanel({ workspacePath, workspaceEntries, fallbackChange
         if (event.key === "Escape" && !filter && compact && treeVisible) setTreePreference(false);
       }}>
         <div className="review-diff-pane" ref={pane} onScroll={followScroll}>
-          {loading && !snapshot ? <p className="panel-empty">{t("git.loadingChanges", "正在读取 Git 改动…")}</p>
+          {loading && !snapshot ? <ContentLoadingState label={t("git.loadingChanges", "正在读取 Git 改动…")} />
             : !filteredFiles.length ? (
               <div className="browser-empty-state">
                 <FileDiff size={38} />

@@ -7,10 +7,25 @@ struct PrivacyCurtainOverlay: View {
             Rectangle()
                 .fill(.ultraThickMaterial)
                 .ignoresSafeArea()
-            VStack(spacing: 12) {
-                Image(systemName: "lock.shield.fill")
-                    .font(.system(size: 46))
-                    .foregroundStyle(.secondary)
+            VStack(spacing: 14) {
+                ZStack(alignment: .bottomTrailing) {
+                    Image("BrandLogo")
+                        .resizable()
+                        .interpolation(.high)
+                        .frame(width: 68, height: 68)
+                        .shadow(color: .black.opacity(0.18), radius: 10, y: 4)
+                    Image(systemName: "lock.shield.fill")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .padding(5)
+                        .background(Color.accentColor, in: Circle())
+                        .overlay(
+                            Circle()
+                                .strokeBorder(Color(.systemBackground).opacity(0.9), lineWidth: 1.5)
+                        )
+                        .offset(x: 6, y: 6)
+                }
+                .padding(.bottom, 2)
                 Text("DYWorker 内容已遮挡")
                     .font(.headline)
                 Text("返回应用后将继续保护授权资料")

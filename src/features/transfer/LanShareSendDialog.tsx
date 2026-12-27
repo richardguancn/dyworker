@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { AlertTriangle, Brain, Check, Copy, Edit3, Eye, EyeOff, Folder, Link2, Loader2, MessageSquare, Package, Radio, RefreshCw, Send, Sparkles, UserCheck, X } from "lucide-react";
 import { PluginGlyph, pluginTileStyle, resolvePluginVisual } from "../../lib/pluginIcons";
+import { AppLoadingIcon } from "../../AppLoading";
 import { useLanShareStore } from "../../state/lanShareStore";
 import { useLayoutStore } from "../../state/layoutStore";
 import { useSettingsStore } from "../../state/settingsStore";
@@ -440,7 +441,7 @@ export function LanShareSendDialog() {
 
           {loading ? (
             <div className="add-plugin-created-loading">
-              <Loader2 size={14} className="spin" /> 正在搜索同一局域网内的 DYWorker 用户…
+              <AppLoadingIcon size={18} decorative /> 正在搜索同一局域网内的 DYWorker 用户…
             </div>
           ) : peers.length === 0 ? (
             <div className="lan-share-empty">

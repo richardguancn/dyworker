@@ -5,6 +5,7 @@ import { useSettingsStore } from './state/settingsStore';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { t } from './i18n';
+import { ContentLoadingState } from './AppLoading';
 import type { CatalogPlugin } from './pluginCatalog';
 import {BUILTIN_PLUGIN_LABELS} from './pluginLabels';
 import type { PluginCompatibility, PluginDetailRecord, PluginEntryRecord, PluginBundleRecord } from './types';
@@ -147,7 +148,7 @@ export function PluginDetailPage({ entry, bundle, catalog, busy, error, notice, 
     </section>
     {entry && <section className="plugin-detail-section"><h2>{t("common.settings", "设置")}</h2>{configuration}</section>}
     <section className="plugin-detail-section"><h2>{t("plugins.infoSection", "插件资料")}</h2>
-      {loading && <p role="status">正在读取已安装插件的资料…</p>}
+      {loading && <ContentLoadingState compact label="正在读取已安装插件的资料…" />}
       {detail?.metadataError && <p className="plugin-row-error">部分资料无法读取：{detail.metadataError}</p>}
       <dl className="plugin-detail-facts"><dt>包名</dt><dd>{metadata?.name || bundle?.packageName || entry?.name || catalog?.packageName || '未提供'}</dd>
         <dt>作者</dt><dd>{visual.author || '未提供'}</dd><dt>许可证</dt><dd>{metadata?.license || '未提供'}</dd>

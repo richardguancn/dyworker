@@ -77,7 +77,7 @@ struct WorkspaceFilesView: View {
                         Section(relativePath.isEmpty ? "根目录" : relativePath) {
                             if isLoading {
                                 HStack(spacing: 8) {
-                                    ProgressView()
+                                    DYWorkerLoadingIcon(size: 22)
                                     Text("正在读取目录…")
                                         .foregroundStyle(.secondary)
                                 }

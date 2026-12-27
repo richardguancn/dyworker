@@ -1,5 +1,22 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" color-interpolation="sRGB">
-<title>DYWorker dark background</title>
-<rect id="background" width="1024" height="1024" fill="#040403"/>
+  <title>DYWorker dark background</title>
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="44%" r="64%">
+      <stop offset="0%" stop-color="#1D171A"/>
+      <stop offset="56%" stop-color="#0F0C0E"/>
+      <stop offset="100%" stop-color="#060607"/>
+    </radialGradient>
+    <radialGradient id="glowLeft" cx="28%" cy="50%" r="34%">
+      <stop offset="0%" stop-color="#DC145C" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#DC145C" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glowRight" cx="72%" cy="50%" r="34%">
+      <stop offset="0%" stop-color="#FF800A" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#FF800A" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="1024" height="1024" fill="url(#bg)"/>
+  <rect width="1024" height="1024" fill="url(#glowLeft)"/>
+  <rect width="1024" height="1024" fill="url(#glowRight)"/>
 </svg>

@@ -129,7 +129,7 @@ struct ChatDetailView: View {
 
                             if detail.running {
                                 HStack(spacing: 8) {
-                                    ProgressView()
+                                    DYWorkerLoadingIcon(size: 22)
                                     Text("电脑端正在执行任务…")
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
@@ -144,7 +144,7 @@ struct ChatDetailView: View {
                                 .frame(height: 1)
                                 .id("bottom-anchor")
                         } else if isLoading {
-                            ProgressView("正在同步会话…")
+                            DYWorkerLoadingState("正在同步会话…")
                                 .frame(maxWidth: .infinity)
                                 .padding(.top, 64)
                         }
@@ -1489,8 +1489,7 @@ private struct MessageRowView: View, Equatable {
                     .frame(maxWidth: .infinity, alignment: .leading)
             } else if isStreaming {
                 HStack(spacing: 8) {
-                    ProgressView()
-                        .scaleEffect(0.8)
+                    DYWorkerLoadingIcon(size: 22)
                     Text(streamingHintText)
                         .font(.subheadline)
                         .foregroundStyle(.secondary)

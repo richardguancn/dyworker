@@ -1,6 +1,7 @@
 import { FolderOpen } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { FileBrowserToolbar } from "../../FileBrowserToolbar";
+import { ContentLoadingState } from "../../AppLoading";
 import { FileTextEditor } from "../../FileTextEditor";
 import { isMarkdownFile, isTextPreviewFile } from "../../lib/files";
 import { usePanelStore } from "../../state/panelStore";
@@ -290,7 +291,7 @@ export function FilesSplitPanel({
               <>
               {saveError && <p className="panel-empty error-text">{saveError}</p>}
               {selection.loading ? (
-                <p className="panel-empty">正在读取文件…</p>
+                <ContentLoadingState label="正在读取文件…" />
               ) : selection.error ? (
                 <p className="panel-empty error-text">{selection.error}</p>
               ) : selection.kind === "markdown" ? (

@@ -2,6 +2,7 @@ import { AlertTriangle, Check, ChevronRight, Download, FolderOpen, Globe, Landma
 import { useCallback, useEffect, useRef, useState } from "react";
 import { MarkdownSnippet } from "../../InteractiveMessage";
 import { PluginSlotView } from "../../PluginSlotView";
+import { ContentLoadingState } from "../../AppLoading";
 import { defaultSettings } from "../../lib/settings";
 import { getLocale, t } from "../../i18n";
 import type { AppUpdateStatus, ChannelConnectionStatus, ChannelsConfig, ChannelsStatusMap, DyworkerBridge, HookRule, ProviderSettings, StandingRule, TelemetrySettings, TelemetryStatus, UserIdentity } from "../../types";
@@ -480,7 +481,7 @@ function MacComputerUsePermissions({ check }: { check: MacPermissions }) {
         </button>
       </div>
       {error && <p role="alert" className="cdp-access-desc">{error}</p>}
-      {!status && busy && <p className="cdp-access-desc">{t("common.loading", "正在加载…")}</p>}
+      {!status && busy && <ContentLoadingState compact label={t("common.loading", "正在加载…")} />}
       {status && permissions.map(([key, label, hint]) => (
         <div className="cdp-access-header mac-cua-row" key={key}>
           <div>

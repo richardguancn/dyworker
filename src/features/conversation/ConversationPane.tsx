@@ -2,7 +2,8 @@
 // 回合导航、消息流、终端/调试/收件箱浮层、输入区 dock 与发送区）。
 // 机械搬运，不改类名/文案/aria；App 内部逻辑（sendMessage、updateComposer、beginPanelResize、
 // 各种 useEffect 等）仍留在 App.tsx，这里只通过 props 接收状态与回调。
-import { ArrowDown, ArrowUp, Blocks, ChevronDown, ChevronUp, LoaderCircle, Search, Sparkles, X } from "lucide-react";
+import { ArrowDown, ArrowUp, Blocks, ChevronDown, ChevronUp, Search, Sparkles, X } from "lucide-react";
+import { AppLoadingIcon } from "../../AppLoading";
 import type { ClipboardEvent, ComponentType, Dispatch, DragEvent, KeyboardEvent, MouseEvent, PointerEvent, RefObject, SetStateAction } from "react";
 import { CREATION_MODE_EXAMPLES } from "../../lib/creationExamples";
 import { composerApprovalModes } from "../plans/PlansPanel";
@@ -486,7 +487,7 @@ export function ConversationPane(props: ConversationPaneProps) {
           <div className="conversation-column" key={activeSession?.id}>
             {!activeSession?.messages.length ? (
               <div className="empty-conversation">
-                <span className="empty-mark">{creationGuideShown ? <Blocks size={44} strokeWidth={1.3} /> : <Sparkles size={44} strokeWidth={1.3} />}</span>
+                <span className={`empty-mark${!props.ready ? " is-loading" : ""}`}>{!props.ready ? <AppLoadingIcon size={40} decorative /> : creationGuideShown ? <Blocks size={44} strokeWidth={1.3} /> : <Sparkles size={44} strokeWidth={1.3} />}</span>
                 <h1>{!props.ready ? t("common.loading", "正在加载…") : props.error && !activeSession ? t("common.unableToOpen", "暂时无法打开对话") : creationGuideShown ? t("conversation.whatToCreate", "我们要打造什么专属功能？") : t("conversation.whatToWorkOn", "我们要完成什么？")}</h1>
                 {creationGuideShown && (
                   <div className="creation-examples" aria-label="创造模式示例灵感">
@@ -562,7 +563,7 @@ export function ConversationPane(props: ConversationPaneProps) {
             {activeTaskRunning && (
               <div className="message-row assistant">
                 <div className={`assistant-working ${activeWaking ? "waking" : ""}`}>
-                  <LoaderCircle className="spin" size={17} />
+                  <AppLoadingIcon size={22} decorative />
                   <RunningStatusLabel
                     loopState={activeLoopState}
                     startedAt={activeSession?.id ? runningStartedAt[activeSession.id] : undefined}

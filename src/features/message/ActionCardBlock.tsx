@@ -3,6 +3,7 @@
 import { Blocks, Check, ExternalLink, LoaderCircle, RotateCcw, Share2, Sparkles, Undo2, X } from "lucide-react";
 import { useCallback, useRef, useState } from "react";
 import { SharePluginDialog } from "../../SharePluginDialog";
+import { AppLoadingIcon } from "../../AppLoading";
 import { formatUnreportedCardDecisions, parseActionCardCode } from "../../lib/actionCards";
 import { useSessionStore } from "../../state/sessionStore";
 import { useSettingsStore } from "../../state/settingsStore";
@@ -77,7 +78,7 @@ export function ActionCardBlock({ code }: { code: string }) {
   if (parsed.status === "incomplete") {
     return (
       <div className="action-card-box loading" role="status">
-        <LoaderCircle size={15} className="spin" />
+        <AppLoadingIcon size={20} decorative />
         <span>正在生成个性化页面建议…</span>
       </div>
     );

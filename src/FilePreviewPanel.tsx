@@ -3,6 +3,7 @@ import { ChevronRight, FileText, Folder, Minus, Plus } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { FileBrowserToolbar } from "./FileBrowserToolbar";
+import { ContentLoadingState } from "./AppLoading";
 import { FileTextEditor } from "./FileTextEditor";
 import type { WorkspaceEntry, FilePreviewResult } from "./types";
 
@@ -69,7 +70,7 @@ export function FilePreviewPanel({ path: initialPath, workspacePath, onChooseFil
       <button onClick={() => setZoom(null)}>适应窗口</button>
     </div>}
     {actionError && <p role="alert" className="panel-empty error-text">{actionError}</p>}
-    {!result ? <p className="panel-empty" role="status">正在读取文件…</p> : !result.ok ?
+    {!result ? <ContentLoadingState label="正在读取文件…" /> : !result.ok ?
       <div className="browser-empty-state"><FileText size={40} /><strong>无法预览文件</strong><span role="alert">{result.error}</span></div> : <>
         {result.note && <p className="file-preview-note">{result.note}</p>}
         {result.kind === "image" && (imageError ? <p role="alert" className="panel-empty">图片无法解码，请使用系统应用打开。</p> : <div className={`file-preview-image ${zoom === null ? "fit" : ""}`}>

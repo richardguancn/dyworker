@@ -130,6 +130,7 @@ test("插件页打开时：会话列表不显示选中高亮，点会话（含�
   } }).outputText;
   const require = createRequire(import.meta.url);
   const mocks = {
+    "../AppLoading": { AppLoadingIcon: () => null },
     "../AppLogo": { AppLogo: () => null },
     "../lib/pluginIcons": {},
     "../PluginSlotView": { PluginSlotView: () => null },

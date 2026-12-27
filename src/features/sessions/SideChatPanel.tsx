@@ -1,5 +1,6 @@
-import { ArrowUp, LoaderCircle, MessageSquarePlus, Plus } from "lucide-react";
+import { ArrowUp, MessageSquarePlus, Plus } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { AppLoadingIcon } from "../../AppLoading";
 import { InteractiveMessage } from "../../InteractiveMessage";
 import type { ChatMessage, ProviderSettings, SessionRecord } from "../../types";
 
@@ -70,7 +71,7 @@ export function SideChatPanel({ settings, session, seed }: { settings: ProviderS
         )}
         {sending && (
           <div className="side-chat-message assistant">
-            <LoaderCircle className="spin" size={15} />
+            <AppLoadingIcon size={20} decorative />
           </div>
         )}
       </div>

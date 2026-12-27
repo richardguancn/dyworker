@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
-import { Check, ChevronDown, Circle, ListTodo, LoaderCircle } from 'lucide-react';
+import { Check, ChevronDown, Circle, ListTodo } from 'lucide-react';
+import { AppLoadingIcon } from './AppLoading';
 import type { ChatMessage, PlanStep } from './types';
 import { planProgress } from './planProgressState';
 
@@ -9,7 +10,7 @@ function PlanSteps({ steps, archived = false }: { steps: PlanStep[]; archived?: 
       {steps.map((step, index) => (
         <li className={`plan-progress-step ${step.status}`} key={index}>
           {step.status === 'completed' ? <Check size={14} aria-label="已完成" />
-            : step.status === 'in_progress' && !archived ? <LoaderCircle size={14} className="spin" aria-label="进行中" />
+            : step.status === 'in_progress' && !archived ? <AppLoadingIcon size={17} label="进行中" />
               : <Circle size={12} aria-label={step.status === 'in_progress' ? '结束时进行中' : '待完成'} />}
           <span>{step.title}</span>
         </li>

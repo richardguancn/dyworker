@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type DragEvent } from "react";
 import { createPortal } from "react-dom";
 import { AlertTriangle, Check, ChevronDown, FolderOpen, Loader2, PackageOpen, Share2, Sparkles, X } from "lucide-react";
 import { t } from "./i18n";
+import { AppLoadingIcon } from "./AppLoading";
 import { PluginGlyph, pluginTileStyle } from "./lib/pluginIcons";
 import { extractDroppedShareFile, formatShareBytes, hasDraggedShareFiles, type ShareDropInput } from "./lib/pluginShare";
 import { SharePluginDialog } from "./SharePluginDialog";
@@ -648,7 +649,7 @@ export function AddPluginDialog({
               <small>点一下即可安装并打开使用</small>
             </div>
             {createdLoading ? (
-              <div className="add-plugin-created-loading"><Loader2 size={13} className="spin" /> 正在扫描本地功能…</div>
+              <div className="add-plugin-created-loading"><AppLoadingIcon size={18} decorative /> 正在扫描本地功能…</div>
             ) : (
               <div className="add-plugin-created-list">
                 {createdPlugins.map((item) => {

@@ -1,4 +1,4 @@
-import { LoaderCircle } from "lucide-react";
+import { AppLoadingIcon } from "../../AppLoading";
 import { extractChannelPrefix } from "../../lib/channelMessage";
 import { stripControlMarkers } from "../../lib/text";
 import type { Attachment, ChatMessage } from "../../types";
@@ -112,7 +112,7 @@ export function VoiceMessageBubble({
           aria-label={isPlaying ? "暂停语音" : "播放语音"}
         >
           {isLoading ? (
-            <LoaderCircle className="spin" size={15} />
+            <AppLoadingIcon size={18} decorative />
           ) : (
             <VoiceWaveIcon playing={isPlaying} />
           )}

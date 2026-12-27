@@ -5,7 +5,13 @@ struct PairingSheetView: View {
 
     private static var configuredDefaultRelayUrl: String {
         let raw = (Bundle.main.object(forInfoDictionaryKey: "DYWorkerDefaultRelayURL") as? String) ?? ""
-        return raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return "" }
+        let lower = trimmed.lowercased()
+        if lower.contains("your-relay-host") || lower.contains("your_relay_token") || lower.contains("?token=") || lower.contains("&token=") {
+            return ""
+        }
+        return trimmed
     }
 
     @Environment(AppStore.self) private var store

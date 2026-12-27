@@ -12,6 +12,7 @@ import type { ImageAttachmentRef } from "@deepseek-ai/dsh-attachment";
 import { clientHost, onPanelOpenRequest } from "./pluginRuntime/clientHostSingleton.ts";
 import { NativeTrajectoryView } from "./TraceView.tsx";
 import { buildSessionEvents } from "./pluginRuntime/sessionEvents.ts";
+import { ContentLoadingState } from "./AppLoading.tsx";
 
 export interface PluginPanelRequest {
   pluginId: string;
@@ -243,8 +244,9 @@ export function PluginSlotView({ pluginId, pluginKey, slot = "sidebar.right.pane
           React.createElement(PluginSlotBoundary, { label: '轨迹' },
             React.createElement(NativeTrajectoryView, { sessionId, messages: sessionMessages })));
         if (!sessionScope?.hooks.trajectory) {
-          return React.createElement('p', { key, className: 'plugins-empty' },
-            (host.ctx as any).sessions.binding(sessionId) ? '正在读取轨迹…' : '当前会话不可用，请重新选择会话。');
+          return (host.ctx as any).sessions.binding(sessionId)
+            ? React.createElement(ContentLoadingState, { key, label: '正在读取轨迹…' })
+            : React.createElement('p', { key, className: 'plugins-empty' }, '当前会话不可用，请重新选择会话。');
         }
       }
       let injected: Record<string, unknown> = {};

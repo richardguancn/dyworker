@@ -287,16 +287,16 @@ private struct SessionCardView: View {
                 Spacer()
 
                 if session.running {
-                    HStack(spacing: 4) {
-                        ProgressView()
-                            .scaleEffect(0.6)
+                    let runningColor = Color(red: 0.94, green: 0.24, blue: 0.28)
+                    HStack(spacing: 5) {
+                        DYWorkerLoadingIcon(size: 16)
                         Text("执行中")
                             .font(.caption2.weight(.medium))
                     }
-                    .foregroundStyle(.blue)
+                    .foregroundStyle(runningColor)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
-                    .background(Color.blue.opacity(0.12), in: Capsule())
+                    .background(runningColor.opacity(0.12), in: Capsule())
                 } else if session.pendingApprovalCount > 0 {
                     Text("\(session.pendingApprovalCount) 待审核")
                         .font(.caption2.weight(.semibold))

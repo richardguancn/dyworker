@@ -17,6 +17,7 @@ import {
   X,
 } from "lucide-react";
 import { t } from "./i18n";
+import { AppLoadingIcon } from "./AppLoading";
 import type { BackgroundTaskRecord } from "./types";
 
 export interface BackgroundTasksPanelProps {
@@ -284,7 +285,7 @@ export function BackgroundTasksPanel({
                   <div className="bt-card-header">
                     <div className="bt-status-indicator">
                       {isRunning ? (
-                        <LoaderCircle size={14} className="bt-spin spin" />
+                        <AppLoadingIcon size={18} decorative />
                       ) : isError ? (
                         <X size={14} className="bt-fail" />
                       ) : (

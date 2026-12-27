@@ -10,6 +10,7 @@ import { t } from "../../i18n";
 import { PanelRightIcon } from "../../app/icons";
 import { PluginGlyph, resolvePluginVisual } from "../../lib/pluginIcons";
 import { PluginSlotView } from "../../PluginSlotView";
+import { ContentLoadingState } from "../../AppLoading";
 import { BrowserControlOverlay } from "../../BrowserControlOverlay";
 import { FilePreviewPanel } from "../../FilePreviewPanel";
 import { SideChatPanel } from "../sessions/SideChatPanel";
@@ -776,7 +777,7 @@ export function ToolPanel(props: ToolPanelProps) {
 
           {!menuPageShown && activeToolPanelKind === "files" && (
             <section className="tool-file-browser file-split-panel">
-              <Suspense fallback={<p className="panel-empty" role="status">{t("common.loading", "正在加载…")}</p>}>
+              <Suspense fallback={<ContentLoadingState label={t("common.loading", "正在加载…")} />}>
                 <FilesSplitPanel
                   onPreviewFile={(path) => openFilePreview(path, workspacePath)}
                   onChoosePreviewFile={() => void choosePreviewFile()}

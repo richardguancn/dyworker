@@ -14,7 +14,6 @@ import {
   Images,
   Landmark,
   ListTodo,
-  LoaderCircle,
   MessageCircleQuestion,
   Monitor,
   Pencil,
@@ -28,6 +27,7 @@ import {
 } from "lucide-react";
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { ImageAttachmentView } from "../../ImageAttachment";
+import { AppLoadingIcon } from "../../AppLoading";
 import { openImagePreview } from "../../state/messageActions";
 import { processImageAttachments } from "../../processImages.ts";
 import { activityDisplayTitle } from "../../lib/activity";
@@ -197,7 +197,7 @@ function StandardActivityRow({ activity }: { activity: ActivityRecord }) {
       >
         <span className={`activity-status ${isCommand ? "activity-status-command" : ""}`}>
           {activity.status === "running" || hasRunningChild
-            ? <LoaderCircle className="spin" size={13} />
+            ? <AppLoadingIcon size={16} decorative />
             : activity.status === "error"
               ? <X size={13} />
               : isCommand
@@ -321,7 +321,7 @@ export function ProcessSubagentItem({ activity }: { activity: ActivityRecord }) 
         disabled={childCount === 0 && !activity.detail}
       >
         <span className="process-subagent-badge">
-          {isRunning ? <LoaderCircle className="spin" size={13} /> : <Sparkles size={13} />}
+          {isRunning ? <AppLoadingIcon size={16} decorative /> : <Sparkles size={13} />}
         </span>
         <span className="process-subagent-text">
           {isRunning ? `正在执行：${taskTitle}` : `${taskTitle} 已完成`}
@@ -351,7 +351,7 @@ export function ProcessImageItem({ activity }: { activity: ActivityRecord }) {
     <div className={`process-action-item process-image-item ${activity.status}`}>
       <button type="button" className="process-action-header" aria-expanded={open}
         onClick={() => setOpen(value => !value)} disabled={!images.length && !activity.detail}>
-        {activity.status === "running" ? <LoaderCircle className="spin" size={14} /> : <Images size={16} />}
+        {activity.status === "running" ? <AppLoadingIcon size={17} decorative /> : <Images size={16} />}
         <span className="process-action-title">{title}</span>
         {(images.length > 0 || activity.detail) && (open ? <ChevronDown size={13} /> : <ChevronRight size={13} />)}
       </button>
@@ -385,7 +385,7 @@ function StandardProcessActionItem({ activity }: { activity: ActivityRecord }) {
       >
         <span className="process-action-icon">
           {activity.status === "running" ? (
-            <LoaderCircle className="spin" size={13} />
+            <AppLoadingIcon size={16} decorative />
           ) : activity.status === "error" ? (
             <X size={13} />
           ) : isEdit ? (

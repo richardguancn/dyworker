@@ -1,0 +1,148 @@
+/* 风格 C（熔岩红橙光雕玉石 ∞）品牌加载图标与内容加载占位样式 */
+:root {
+  --dyw-loading-track: rgba(96, 82, 76, 0.16);
+  --dyw-loading-cross: rgba(68, 28, 24, 0.10);
+  --dyw-loading-glow-opacity: 0.42;
+}
+
+@media (prefers-color-scheme: dark) {
+  html:not([data-theme]) {
+    --dyw-loading-track: rgba(255, 214, 200, 0.14);
+    --dyw-loading-cross: rgba(12, 6, 8, 0.34);
+    --dyw-loading-glow-opacity: 0.56;
+  }
+}
+
+html[data-theme="dark"] {
+  --dyw-loading-track: rgba(255, 214, 200, 0.14);
+  --dyw-loading-cross: rgba(12, 6, 8, 0.34);
+  --dyw-loading-glow-opacity: 0.56;
+}
+
+.app-loading-icon {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  vertical-align: middle;
+  line-height: 0;
+}
+
+.app-loading-svg {
+  display: block;
+  overflow: visible;
+}
+
+.app-loading-track {
+  stroke: var(--dyw-loading-track);
+}
+
+.app-loading-cross-shade {
+  stroke: var(--dyw-loading-cross);
+}
+
+.app-loading-glow {
+  opacity: var(--dyw-loading-glow-opacity);
+  stroke-dasharray: 38 62;
+  stroke-dashoffset: 0;
+  animation: dyw-mobius-flow 1.45s linear infinite;
+}
+
+.app-loading-flow {
+  stroke-dasharray: 38 62;
+  stroke-dashoffset: 0;
+  animation: dyw-mobius-flow 1.45s linear infinite;
+}
+
+.app-loading-crest {
+  opacity: 0.92;
+  stroke-dasharray: 14 86;
+  stroke-dashoffset: -12;
+  animation: dyw-mobius-crest 1.45s linear infinite;
+}
+
+@keyframes dyw-mobius-flow {
+  0% {
+    stroke-dashoffset: 0;
+  }
+  100% {
+    stroke-dashoffset: -100;
+  }
+}
+
+@keyframes dyw-mobius-crest {
+  0% {
+    stroke-dashoffset: -12;
+  }
+  100% {
+    stroke-dashoffset: -112;
+  }
+}
+
+@keyframes dyw-mobius-breathe {
+  0%, 100% {
+    opacity: 0.62;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+.content-loading-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  min-height: 96px;
+  padding: 20px 16px;
+  color: var(--muted, #74776e);
+  font-size: calc(12.5px * var(--font-ui-scale, 1));
+  line-height: 1.5;
+  text-align: center;
+}
+
+.content-loading-state.compact {
+  flex-direction: row;
+  justify-content: flex-start;
+  min-height: auto;
+  padding: 6px 2px;
+  gap: 8px;
+  text-align: left;
+}
+
+.content-loading-label {
+  color: var(--muted, #74776e);
+}
+
+/* 空对话启动加载态：去掉小方块边框感，令 40px 莫比乌斯光雕更舒展 */
+.empty-mark.is-loading {
+  border-color: color-mix(in srgb, #fa382e 16%, var(--border));
+  box-shadow: var(--shadow-md), 0 4px 18px rgba(245, 44, 76, 0.14);
+}
+
+/* 左侧会话列表运行中图标保持鲜明不透明 */
+.app-loading-icon.session-running-icon {
+  opacity: 1;
+}
+
+/* 系统减弱动态效果：降级为温和呼吸 */
+@media (prefers-reduced-motion: reduce) {
+  .app-loading-glow,
+  .app-loading-flow,
+  .app-loading-crest {
+    animation: dyw-mobius-breathe 2.2s ease-in-out infinite;
+    stroke-dasharray: 56 44;
+    stroke-dashoffset: 0;
+  }
+  .app-loading-crest {
+    stroke-dasharray: 18 82;
+    stroke-dashoffset: -12;
+  }
+}
+
+/* 应用省电模式仅关闭高斯模糊光晕层，保留流光与高光棱脊动画 */
+html[data-glass-lightweight="true"] .app-loading-glow {
+  display: none;
+}

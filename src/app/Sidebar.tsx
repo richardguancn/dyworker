@@ -1,8 +1,9 @@
 // 任务侧栏：从 App.tsx 抽出的 <aside className="sidebar"> 整段与其中的会话项渲染闭包。
 // 机械搬运，不改类名/文案/aria；App 内部逻辑（selectSession、createTask 等）仍留在 App.tsx，
 // 这里只通过 props 接收状态与回调。
-import { Bell, Bot, ChevronDown, ChevronRight, Download, Folder, FolderOpen, LayoutGrid, LoaderCircle, Moon, MoreHorizontal, Package, Pin, Radio, Search, SquarePen, X } from "lucide-react";
+import { Bell, Bot, ChevronDown, ChevronRight, Download, Folder, FolderOpen, LayoutGrid, Moon, MoreHorizontal, Package, Pin, Radio, Search, SquarePen, X } from "lucide-react";
 import { useMemo, type Dispatch, type ReactNode, type SetStateAction } from "react";
+import { AppLoadingIcon } from "../AppLoading";
 import { AppLogo } from "../AppLogo";
 import { PluginGlyph, resolvePluginVisual } from "../lib/pluginIcons";
 import { PluginSlotView } from "../PluginSlotView";
@@ -85,7 +86,7 @@ export interface SidebarProps {
 }
 
 function RunningIndicator() {
-  return <LoaderCircle className="spin session-running-icon" size={14} role="status" aria-label="任务正在进行" />;
+  return <AppLoadingIcon className="session-running-icon" size={18} label="任务正在进行" />;
 }
 
 export function Sidebar(props: SidebarProps) {
