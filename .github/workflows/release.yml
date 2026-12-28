@@ -62,7 +62,8 @@ jobs:
           fi
           matrix_json="$(node -e '
             const all = [
-              { id: "windows", name: "Windows x64", os: "windows-latest", command: "npx electron-builder --win nsis --x64 --publish never" },
+              // 固定 windows-2022：windows-latest（windows-2025-vs2026）上执行未签名 NSIS 自解压会阻塞超时。
+              { id: "windows", name: "Windows x64", os: "windows-2022", command: "npx electron-builder --win nsis --x64 --publish never" },
               { id: "macos-arm64", name: "macOS ARM64", os: "macos-latest", command: "npx electron-builder --mac dmg zip --publish never" },
               { id: "macos-x64", name: "macOS x64", os: "macos-15-intel", command: "npx electron-builder --mac dmg zip --x64 --publish never" },
               { id: "linux-arm64", name: "Linux ARM64", os: "ubuntu-24.04", command: "npx electron-builder --linux AppImage deb --arm64 --publish never" },
@@ -105,6 +106,7 @@ jobs:
     name: 构建 ${{ matrix.name }}
     if: always() && needs.validate-tag.result == 'success' && (needs.build-mac-x64-helper.result == 'success' || needs.build-mac-x64-helper.result == 'skipped')
     needs: [validate-tag, build-mac-x64-helper]
+    timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.validate-tag.outputs.matrix) }}
@@ -168,6 +170,7 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
+          Remove-Item -Recurse -Force "$env:LOCALAPPDATA\electron-builder\Cache\nsis" -ErrorAction SilentlyContinue
           try {
             Add-MpPreference -ExclusionPath $PWD.Path, $env:TEMP, "$env:LOCALAPPDATA\electron-builder"
             Set-MpPreference -DisableRealtimeMonitoring $true
@@ -182,23 +185,13 @@ jobs:
         run: ${{ matrix.command }}
       - name: 诊断 Windows 打包失败原因
         if: failure() && runner.os == 'Windows'
+        timeout-minutes: 2
         shell: pwsh
         run: |
           Get-ChildItem output\electron -ErrorAction SilentlyContinue | Format-Table Name, Length, LastWriteTime
+          Get-PSDrive C, D -ErrorAction SilentlyContinue | Format-Table Name, Used, Free
+          Get-MpComputerStatus -ErrorAction SilentlyContinue | Select-Object RealTimeProtectionEnabled, BehaviorMonitorEnabled, IoavProtectionEnabled | Format-List
           Get-MpThreatDetection -ErrorAction SilentlyContinue | Select-Object -First 5 | Format-List
-          Get-WinEvent -LogName 'Microsoft-Windows-Windows Defender/Operational' -MaxEvents 10 -ErrorAction SilentlyContinue | Select-Object TimeCreated, Id, Message | Format-List
-          $exe = Get-ChildItem output\electron\*-setup.exe -ErrorAction SilentlyContinue | Select-Object -First 1
-          if ($exe) {
-            Write-Host "尝试使用完整环境变量直接运行 $($exe.FullName) (15s 超时)..."
-            $p = Start-Process -FilePath $exe.FullName -PassThru
-            if ($p.WaitForExit(15000)) {
-              Write-Host "完整环境退出码: $($p.ExitCode)"
-            } else {
-              Write-Host "完整环境 15s 仍未退出，强制结束"
-              Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
-            }
-            Get-ChildItem output\electron\*uninstaller* -ErrorAction SilentlyContinue | Format-Table Name, Length
-          }
       - name: 保存发布产物
         uses: actions/upload-artifact@v7
         with:
