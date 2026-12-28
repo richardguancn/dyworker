@@ -38,7 +38,7 @@ jobs:
           pkg_version="$(node -p "require('./packages/cli/package.json').version")"
           code_version="$(node -e "
             const fs = require('fs');
-            const src = fs.readFileSync('packages/cli/src/index.mts', 'utf8');
+            const src = fs.readFileSync('packages/cli/src/version.mts', 'utf8');
             const m = /CLI_VERSION\s*=\s*['\"]([^'\"]+)['\"]/.exec(src);
             if (!m) process.exit(1);
             process.stdout.write(m[1]);
