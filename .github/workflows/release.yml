@@ -147,10 +147,41 @@ jobs:
         run: |
           cua_ver="$(node -p "require('./node_modules/@trycua/cua-driver/package.json').version")"
           npm install --no-save --force "@trycua/cua-driver-linux-arm64-gnu@${cua_ver}"
+      - name: 排除 Windows 打包目录的实时防病毒扫描
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          try {
+            Add-MpPreference -ExclusionPath $PWD.Path, $env:TEMP, "$env:LOCALAPPDATA\electron-builder"
+            Set-MpPreference -DisableRealtimeMonitoring $true
+            Get-MpComputerStatus | Select-Object RealTimeProtectionEnabled, BehaviorMonitorEnabled, IoavProtectionEnabled | Format-List
+          } catch {
+            Write-Warning "配置 Windows Defender 排除失败：$_"
+          }
       - name: 生成发布包
         env:
           DYWORKER_SKIP_WIN_PROBE: "1"
+          DEBUG: ${{ runner.os == 'Windows' && 'electron-builder' || '' }}
         run: ${{ matrix.command }}
+      - name: 诊断 Windows 打包失败原因
+        if: failure() && runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Get-ChildItem output\electron -ErrorAction SilentlyContinue | Format-Table Name, Length, LastWriteTime
+          Get-MpThreatDetection -ErrorAction SilentlyContinue | Select-Object -First 5 | Format-List
+          Get-WinEvent -LogName 'Microsoft-Windows-Windows Defender/Operational' -MaxEvents 10 -ErrorAction SilentlyContinue | Select-Object TimeCreated, Id, Message | Format-List
+          $exe = Get-ChildItem output\electron\*-setup.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($exe) {
+            Write-Host "尝试使用完整环境变量直接运行 $($exe.FullName) (15s 超时)..."
+            $p = Start-Process -FilePath $exe.FullName -PassThru
+            if ($p.WaitForExit(15000)) {
+              Write-Host "完整环境退出码: $($p.ExitCode)"
+            } else {
+              Write-Host "完整环境 15s 仍未退出，强制结束"
+              Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+            }
+            Get-ChildItem output\electron\*uninstaller* -ErrorAction SilentlyContinue | Format-Table Name, Length
+          }
       - name: 保存发布产物
         uses: actions/upload-artifact@v7
         with:
