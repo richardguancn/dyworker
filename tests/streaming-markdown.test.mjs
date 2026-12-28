@@ -28,17 +28,18 @@ fs.writeFileSync(renderEntryPath, [
   "}",
 ].join("\n"));
 
-await build({
+const built1 = await build({
   entryPoints: [entryPath],
   bundle: true,
   format: "esm",
   jsx: "automatic",
   platform: "node",
-  outfile: bundlePath,
+  write: false,
   logLevel: "silent",
 });
+fs.writeFileSync(bundlePath, built1.outputFiles[0].contents);
 
-await build({
+const built2 = await build({
   entryPoints: [renderEntryPath],
   bundle: true,
   format: "cjs",
@@ -46,9 +47,10 @@ await build({
   platform: "node",
   absWorkingDir: process.cwd(),
   nodePaths: [path.resolve("node_modules")],
-  outfile: renderBundlePath,
+  write: false,
   logLevel: "silent",
 });
+fs.writeFileSync(renderBundlePath, built2.outputFiles[0].contents);
 
 const { splitStreamingBlocks } = await import(pathToFileURL(bundlePath).href);
 const require = createRequire(import.meta.url);

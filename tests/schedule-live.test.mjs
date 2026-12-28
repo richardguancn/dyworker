@@ -17,14 +17,15 @@ import { readRendererSource } from "./helpers/renderer-source.mjs";
 
 const tempDir = await mkdtemp(path.join(os.tmpdir(), "dyworker-schedule-live-"));
 const outfile = path.join(tempDir, "channelStream.mjs");
-await build({
+const built = await build({
   entryPoints: ["src/channelStream.ts"],
   bundle: true,
   format: "esm",
   platform: "neutral",
-  outfile,
+  write: false,
   logLevel: "silent",
 });
+fs.writeFileSync(outfile, built.outputFiles[0].contents);
 const { isScheduleRunEnvelope, mergePrependedSession } = await import(pathToFileURL(outfile).href);
 test.after(async () => { await rm(tempDir, { recursive: true, force: true }).catch(() => {}); });
 

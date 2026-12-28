@@ -10,15 +10,16 @@ import { parseReviewDiff } from "../src/lib/files.ts";
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), "dyworker-review-diff-"));
 test.after(() => fs.rmSync(temp, { recursive: true, force: true }));
 const output = path.join(temp, "render.cjs");
-await build({
+const built = await build({
   stdin: {
     contents: `import { renderToStaticMarkup } from "react-dom/server";
       import { ReviewDiffView } from "./src/features/review/ReviewDiffView";
       export const render = (props) => renderToStaticMarkup(<ReviewDiffView {...props} />);`,
     resolveDir: process.cwd(), loader: "tsx",
   },
-  bundle: true, platform: "node", format: "cjs", jsx: "automatic", outfile: output,
+  bundle: true, platform: "node", format: "cjs", jsx: "automatic", write: false,
 });
+fs.writeFileSync(output, built.outputFiles[0].contents);
 const { render } = createRequire(import.meta.url)(output);
 await stop();
 

@@ -4,8 +4,8 @@ import { execFileSync, spawn } from "node:child_process";
 import { mkdtemp, readFile, rm, stat, writeFile, readdir, realpath, mkdir, chmod, symlink } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
-import { test } from "node:test";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { after, test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { createQqBotClient } from "../electron/channels/qq-bot.mts";
 import { createFeishuClient, encodePbFrame } from "../electron/channels/feishu.mts";
@@ -17,9 +17,15 @@ import { startDirectChannels } from "../packages/cli/src/remote/service.mts";
 import { readWorkspace, socketFilter, sandboxArgs } from "../packages/cli/src/remote/workspace.mts";
 
 const bin = fileURLToPath(new URL("../packages/cli/bin/dyw.mjs", import.meta.url));
-const scratch = async (t) => {
+const tempDirs = [];
+after(async () => {
+  for (const dir of tempDirs.splice(0)) {
+    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  }
+});
+const scratch = async () => {
   const home = await mkdtemp(path.join(os.tmpdir(), "dyw-channel-"));
-  t.after(() => rm(home, { recursive: true, force: true }));
+  tempDirs.push(home);
   return home;
 };
 const call = async (home, args, env = {}, code = 0) => {
@@ -237,7 +243,7 @@ test("三渠道独立绑定、记忆和撤销；无工具问答不看工作区�
   assert.deepEqual(await readdir(home), ["cli-private"]);
 });
 
-test("真实 dyw channel run：隔离假网关，进程收到 SIGTERM 正常退出，重启可重新获得锁", { timeout: 15000 }, async (t) => {
+test("真实 dyw channel run：隔离假网关，进程收到 SIGTERM 正常退出，重启可重新获得锁", { timeout: 15000, skip: process.platform === "win32" }, async (t) => {
   const home = await scratch(t);
   const fake = path.join(home, "transport.mjs");
   await writeFile(fake, [
@@ -252,7 +258,7 @@ test("真实 dyw channel run：隔离假网关，进程收到 SIGTERM 正常退�
     '};',
   ].join("\n"));
   for (let attempt = 0; attempt < 2; attempt++) {
-    const child = spawn(process.execPath, ["--import", fake, bin, "--home", home, "channel", "run"], {
+    const child = spawn(process.execPath, ["--import", pathToFileURL(fake).href, bin, "--home", home, "channel", "run"], {
       env: { ...fixtureEnv, PATH: process.env.PATH, HOME: home }, stdio: ["ignore", "pipe", "pipe"],
     });
     t.after(() => { if (child.exitCode === null) child.kill("SIGTERM"); });

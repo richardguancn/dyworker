@@ -2,7 +2,7 @@
 // src/taskTrace.ts 是 TypeScript，Node 18 无法直接加载，用 esbuild（vite 依赖）转译为 ESM 后测试。
 import assert from "node:assert/strict";
 import { build } from "esbuild";
-import { mkdtemp } from "node:fs/promises";
+import { mkdtemp, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -10,14 +10,15 @@ import { pathToFileURL } from "node:url";
 
 const tempDir = await mkdtemp(path.join(os.tmpdir(), "dyworker-tasktrace-test-"));
 const outfile = path.join(tempDir, "taskTrace.mjs");
-await build({
+const built = await build({
   entryPoints: ["src/taskTrace.ts"],
   bundle: true,
   format: "esm",
   platform: "neutral",
-  outfile,
+  write: false,
   logLevel: "silent",
 });
+await writeFile(outfile, built.outputFiles[0].contents);
 const { buildTaskTrace, traceEventsToAgentEvents } = await import(pathToFileURL(outfile).href);
 
 const act = (id, kind, title, extra = {}) => ({

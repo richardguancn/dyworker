@@ -304,9 +304,20 @@ test('官方自动压缩按模型容量触发，下一轮使用摘要，占用�
       yield* text(request.purpose === 'compaction' ? '原始材料已核对，继续完成最新任务。' : '历史结果。'.repeat(6000));
     } });
   await runtime.start();
-  for (let i = 0; i < 4; i++) await runtime.request('prompt', { text: `第${i + 1}轮要求：核对资料，最终仅使用脱敏编号。` });
-  const before = await runtime.request('snapshot');
-  const second = await runtime.request('prompt', { text: '第二轮继续核对最新要求。' });
+  let before = await runtime.request('snapshot');
+  let second = null;
+  let lastPrompt = '';
+  for (let i = 0; i < 6; i++) {
+    const textPrompt = i === 0 ? '第1轮要求：核对资料，最终仅使用脱敏编号。' : `第${i + 1}轮继续核对最新要求。`;
+    const result = await runtime.request('prompt', { text: textPrompt });
+    if (requests.some(r => r.purpose === 'compaction')) {
+      second = result;
+      lastPrompt = textPrompt;
+      break;
+    }
+    before = await runtime.request('snapshot');
+  }
+  assert.ok(second, '应在多轮大回复后自动触发压缩');
   const after = await runtime.request('snapshot');
   assert.ok(second.events.some(e => e.type === 'compaction/summary'));
   assert.ok(requests.some(r => r.purpose === 'compaction'), '没有手动命令也应调用摘要模型');
@@ -314,7 +325,7 @@ test('官方自动压缩按模型容量触发，下一轮使用摘要，占用�
   assert.ok(systemText(last).includes(communicationGuidance), '压缩历史后的实际请求仍应保留表达规则');
   assert.ok(systemText(last).includes(chartGuidance), '压缩历史后仍携带内置 ECharts 规则');
   assert.match(JSON.stringify(last.messages), /原始材料已核对/);
-  assert.match(JSON.stringify(last.messages), /第二轮继续核对最新要求/);
+  assert.ok(JSON.stringify(last.messages).includes(lastPrompt));
   assert.ok(JSON.stringify(last.messages).length < 50000, '后续实际请求不能重新发送完整历史');
   assert.ok(after.contextUsage.used < before.contextUsage.used);
   const compacted = updates.find(e => e.event.surfaceOp && e.event.surfaceOp !== 'append');

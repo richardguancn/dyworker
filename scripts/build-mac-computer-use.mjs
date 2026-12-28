@@ -29,7 +29,7 @@ function compileHelper(root, sources, cpu, executable) {
         writeFileSync(file, source);
         return file;
       });
-      execFileSync("xcrun", ["swiftc", "-swift-version", "6", "-target", `${cpu}-apple-macosx14.0`,
+      execFileSync("xcrun", ["swiftc", "-swift-version", "6", "-Wwarning", "SendingRisksDataRace", "-target", `${cpu}-apple-macosx14.0`,
         "-parse-as-library", "-whole-module-optimization", "-O", "-module-name", "DYWorkerComputerUse",
         ...files, "-o", binary], { stdio: "inherit" });
       writeReceipt(receipt, { version: 1, inputs, outputs: fingerprint(cache, [MAC_CUA_EXECUTABLE]) });

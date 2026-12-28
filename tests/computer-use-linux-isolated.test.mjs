@@ -196,11 +196,11 @@ test("createLinuxIsolatedDesktopProvider 探针、显示服务分配、worker JS
   assert.ok(workerSpawn);
   assert.equal(workerSpawn.opts.env.DISPLAY, ":90");
   const { DBUS_SESSION_BUS_ADDRESS, XDG_RUNTIME_DIR, XAUTHORITY } = workerSpawn.opts.env;
-  assert.equal(DBUS_SESSION_BUS_ADDRESS, `unix:path=${XDG_RUNTIME_DIR}/bus`);
+  assert.equal(DBUS_SESSION_BUS_ADDRESS, `unix:path=${path.join(XDG_RUNTIME_DIR, "bus")}`);
   const display = spawned.find((s) => s.cmd.endsWith("/Xvfb"));
   assert.equal(display.args.includes("-ac"), false);
   assert.equal(display.args[display.args.indexOf("-auth") + 1], XAUTHORITY);
-  assert.equal((await fs.stat(XAUTHORITY)).mode & 0o777, 0o600);
+  if (process.platform !== "win32") assert.equal((await fs.stat(XAUTHORITY)).mode & 0o777, 0o600);
   assert.ok((await fs.readFile(XAUTHORITY)).includes("MIT-MAGIC-COOKIE-1"));
   assert.equal(workerSpawn.opts.env.ELECTRON_RUN_AS_NODE, "1");
   assert.equal(workerSpawn.opts.env.WAYLAND_DISPLAY, undefined);

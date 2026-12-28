@@ -8,7 +8,7 @@ import test from "node:test";
 
 const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "dyworker-message-markdown-"));
 const output = path.join(temporary, "render.cjs");
-await build({
+const built = await build({
   stdin: {
     contents: `import React from "react";
       import { renderToStaticMarkup } from "react-dom/server";
@@ -17,8 +17,9 @@ await build({
     resolveDir: process.cwd(),
     loader: "tsx",
   },
-  bundle: true, platform: "node", format: "cjs", jsx: "automatic", outfile: output, logLevel: "silent",
+  bundle: true, platform: "node", format: "cjs", jsx: "automatic", write: false, logLevel: "silent",
 });
+fs.writeFileSync(output, built.outputFiles[0].contents);
 const { render } = createRequire(import.meta.url)(output);
 await stop();
 test.after(() => fs.rmSync(temporary, { recursive: true, force: true }));
