@@ -5,6 +5,23 @@ on:
     tags:
       - "v*"
   workflow_dispatch:
+    inputs:
+      target:
+        description: "选择构建平台（默认全部）"
+        required: false
+        default: "all"
+        type: choice
+        options:
+          - all
+          - windows
+          - macos-arm64
+          - macos-x64
+          - linux-arm64
+      upload_to_release:
+        description: "是否直接向已有 Release 追加安装包"
+        required: false
+        default: true
+        type: boolean
 
 permissions:
   contents: write
@@ -16,6 +33,7 @@ jobs:
     outputs:
       tag: ${{ steps.version.outputs.tag }}
       version: ${{ steps.version.outputs.version }}
+      matrix: ${{ steps.version.outputs.matrix }}
     steps:
       - name: 拉取代码
         uses: actions/checkout@v7
@@ -24,26 +42,41 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          TARGET: ${{ inputs.target || 'all' }}
+          UPLOAD_TO_RELEASE: ${{ inputs.upload_to_release == false && 'false' || 'true' }}
         run: |
           set -euo pipefail
           package_version="$(node -p "require('./package.json').version")"
           tag="v$package_version"
-          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$UPLOAD_TO_RELEASE" = true ]; then
             if [ "$(gh release view "$tag" --json isDraft,isImmutable --jq '.isDraft or .isImmutable')" != false ]; then
               echo "$tag 必须已有可追加附件的正式 Release"
               exit 1
             fi
-          else
+          elif [ "$GITHUB_EVENT_NAME" != workflow_dispatch ]; then
             tag_version="${GITHUB_REF_NAME#v}"
             if [ "$tag_version" != "$package_version" ]; then
               echo "标签版本 $tag_version 与 package.json 版本 $package_version 不一致"
               exit 1
             fi
           fi
-          printf 'tag=%s\nversion=%s\n' "$tag" "$package_version" >> "$GITHUB_OUTPUT"
+          matrix_json="$(node -e '
+            const all = [
+              { id: "windows", name: "Windows x64", os: "windows-latest", command: "npx electron-builder --win nsis --x64 --publish never" },
+              { id: "macos-arm64", name: "macOS ARM64", os: "macos-latest", command: "npx electron-builder --mac dmg zip --publish never" },
+              { id: "macos-x64", name: "macOS x64", os: "macos-15-intel", command: "npx electron-builder --mac dmg zip --x64 --publish never" },
+              { id: "linux-arm64", name: "Linux ARM64", os: "ubuntu-24.04", command: "npx electron-builder --linux AppImage deb --arm64 --publish never" },
+            ];
+            const target = process.env.TARGET || "all";
+            const include = target === "all" ? all : all.filter(item => item.id === target);
+            if (!include.length) throw new Error("未知构建目标: " + target);
+            process.stdout.write(JSON.stringify({ include }));
+          ')"
+          printf 'tag=%s\nversion=%s\nmatrix=%s\n' "$tag" "$package_version" "$matrix_json" >> "$GITHUB_OUTPUT"
 
   build-mac-x64-helper:
     name: 交叉编译 macOS x64 桌面助手
+    if: github.event_name != 'workflow_dispatch' || inputs.target == 'all' || inputs.target == 'macos-x64'
     needs: validate-tag
     runs-on: macos-latest
     steps:
@@ -70,27 +103,11 @@ jobs:
 
   build:
     name: 构建 ${{ matrix.name }}
+    if: always() && needs.validate-tag.result == 'success' && (needs.build-mac-x64-helper.result == 'success' || needs.build-mac-x64-helper.result == 'skipped')
     needs: [validate-tag, build-mac-x64-helper]
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - name: Windows x64
-            os: windows-latest
-            command: npx electron-builder --win nsis --x64 --publish never
-          - name: macOS ARM64
-            os: macos-latest
-            command: npx electron-builder --mac dmg zip --publish never
-          # Intel runner 上原生构建 x64：arm64 runner 交叉打包会把 arm64 原生模块
-          #（koffi/sharp/canvas/node-pty 等）打进 x64 包。
-          - name: macOS x64
-            os: macos-15-intel
-            command: npx electron-builder --mac dmg zip --x64 --publish never
-          # 固定 24.04：ubuntu-latest 已切换到 26.04，其 Landlock 沙箱探测行为变化
-          # 会让进程审核链路（kill 送达宿主进程）失败，待沙箱适配 26.04 后再跟进。
-          - name: Linux ARM64
-            os: ubuntu-24.04
-            command: npx electron-builder --linux AppImage deb --arm64 --publish never
+      matrix: ${{ fromJSON(needs.validate-tag.outputs.matrix) }}
     runs-on: ${{ matrix.os }}
     steps:
       - name: 拉取代码
@@ -200,7 +217,7 @@ jobs:
           if-no-files-found: error
           compression-level: 0
       - name: 向现有 Release 补发同版本安装包
-        if: github.event_name == 'workflow_dispatch'
+        if: github.event_name == 'workflow_dispatch' && inputs.upload_to_release != false
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ needs.validate-tag.outputs.tag }}
