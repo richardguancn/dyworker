@@ -18,6 +18,7 @@ import { createRequire, registerHooks } from "node:module";
 import { readFileSync } from "node:fs";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import ts from "typescript";
 import { clientHost, resetClientHost } from "../src/pluginRuntime/clientHostSingleton.ts";
 import { createOfficialDshContext } from "../electron/host/dsh-runtime/official-context.mts";
 import { readSessionFamily } from "../electron/host/dsh-runtime/session-family.mts";
@@ -179,9 +180,24 @@ test("内置插件：客户端 bundle 在插槽表里留下轨迹 / 上下文的
 });
 
 test("官方轨迹插件在普通会话、尚未选中的 DSH 会话与已打开的 DSH 历史之间切换", async t => {
-  // 两个视图都使用 createElement，可直接用 Node 的 TypeScript 加载器执行。
+  // PluginSlotView/TraceView 使用 createElement，可直接用 Node 的 TypeScript 加载器执行；
+  // AppLoading 使用 JSX，需要用 TypeScript 转译为 ESM 后加载。
   const views = new Set(["PluginSlotView", "TraceView"].map(name => new URL(`../src/${name}.tsx`, import.meta.url).href));
+  const appLoadingUrl = new URL("../src/AppLoading.tsx", import.meta.url).href;
   const hooks = registerHooks({ load(url, context, next) {
+    if (url === appLoadingUrl) {
+      return {
+        format: "module",
+        source: ts.transpileModule(readFileSync(new URL(url), "utf8"), {
+          compilerOptions: {
+            module: ts.ModuleKind.ESNext,
+            target: ts.ScriptTarget.ES2022,
+            jsx: ts.JsxEmit.ReactJSX,
+          },
+        }).outputText,
+        shortCircuit: true,
+      };
+    }
     return views.has(url) ? { format: "module-typescript", source: readFileSync(new URL(url)), shortCircuit: true } : next(url, context);
   } });
   const { PluginSlotView } = await import("../src/PluginSlotView.tsx").finally(() => hooks.deregister());
