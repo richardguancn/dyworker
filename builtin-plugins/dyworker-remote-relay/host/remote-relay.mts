@@ -550,6 +550,8 @@ export function createRemoteRelayManager(deps: RemoteRelayDeps) {
   let policyError = "";
   let secretStorageLocked = false;
   let secretStorageStatus: RemoteRelayPublicState["secretStorageStatus"] = "unavailable";
+  let loadPromise: Promise<RemoteRelayPersistedState | null> | null = null;
+  let persistChain: Promise<void> = Promise.resolve();
 
   const auditLogger = createRemoteAuditLogger({
     filePath: deps.auditFile || path.join(path.dirname(deps.stateFile), "remote-security-audit.jsonl"),
@@ -604,7 +606,9 @@ export function createRemoteRelayManager(deps: RemoteRelayDeps) {
       return { value: plain, encrypted: false };
     }
     if (deps.secretStorage) {
-      throw new Error("系统安全存储不可用，已阻止将长期私密凭据降级为明文");
+      throw Object.assign(new Error("系统安全存储不可用，已阻止将长期私密凭据降级为明文"), {
+        code: "SECRET_STORAGE_UNAVAILABLE",
+      });
     }
     // 未注入 secretStorage（如纯单元测试默认场景），明确标记而非声称已加密
     secretStorageStatus = "unavailable";
@@ -820,8 +824,7 @@ export function createRemoteRelayManager(deps: RemoteRelayDeps) {
     return resolution;
   }
 
-  async function ensureLoaded(): Promise<RemoteRelayPersistedState | null> {
-    if (loaded && (state || secretStorageLocked)) return state;
+  async function loadStateFromDisk(): Promise<RemoteRelayPersistedState | null> {
     const hardwareFp = await resolveHardwareFingerprint();
     let rawText = "";
     try {
@@ -841,12 +844,17 @@ export function createRemoteRelayManager(deps: RemoteRelayDeps) {
         schemaVersion: 2,
         machineFingerprint: hardwareFp || crypto.randomBytes(16).toString("hex"),
       };
-      loaded = true;
-      await persist().catch((persistErr: any) => {
-        secretStorageLocked = true;
-        secretStorageStatus = "locked";
+      try {
+        await persist();
+        loaded = true;
+      } catch (persistErr: any) {
+        if (persistErr?.code === "SECRET_STORAGE_UNAVAILABLE") {
+          secretStorageLocked = true;
+          secretStorageStatus = "locked";
+          loaded = true;
+        }
         lastError = persistErr instanceof Error ? persistErr.message : String(persistErr);
-      });
+      }
       return state;
     }
 
@@ -923,36 +931,57 @@ export function createRemoteRelayManager(deps: RemoteRelayDeps) {
     loaded = true;
     if (!storedFp || anyNeedsReencrypt || Number(parsed?.schemaVersion || 0) < 2) {
       await persist().catch((persistErr: any) => {
-        secretStorageLocked = true;
-        secretStorageStatus = "locked";
+        if (persistErr?.code === "SECRET_STORAGE_UNAVAILABLE") {
+          secretStorageLocked = true;
+          secretStorageStatus = "locked";
+        }
         lastError = persistErr instanceof Error ? persistErr.message : String(persistErr);
       });
     }
     return state;
   }
 
-  async function persist() {
-    if (!state || secretStorageLocked) return;
-    const serializedRoot = serializeIdentityForDisk(state);
-    const diskState: RemoteRelayPersistedState = {
-      ...serializedRoot,
-      schemaVersion: 2,
-      secretsEncrypted: Boolean(serializedRoot.hostSecretEncrypted && serializedRoot.privateKeyEncrypted),
-      machineFingerprint: state.machineFingerprint,
-      ...(state.managedMarker ? { managedMarker: true } : {}),
-    };
-    if (state.accountStates && Object.keys(state.accountStates).length > 0) {
-      diskState.accountStates = {};
-      for (const [sub, entry] of Object.entries(state.accountStates)) {
-        diskState.accountStates[sub] = serializeIdentityForDisk(entry);
+  function ensureLoaded(): Promise<RemoteRelayPersistedState | null> {
+    if (loaded && (state || secretStorageLocked)) return Promise.resolve(state);
+    if (loadPromise) return loadPromise;
+    loadPromise = loadStateFromDisk().finally(() => {
+      loadPromise = null;
+    });
+    return loadPromise;
+  }
+
+  function persist(): Promise<void> {
+    const run = async () => {
+      if (!state || secretStorageLocked) return;
+      const serializedRoot = serializeIdentityForDisk(state);
+      const diskState: RemoteRelayPersistedState = {
+        ...serializedRoot,
+        schemaVersion: 2,
+        secretsEncrypted: Boolean(serializedRoot.hostSecretEncrypted && serializedRoot.privateKeyEncrypted),
+        machineFingerprint: state.machineFingerprint,
+        ...(state.managedMarker ? { managedMarker: true } : {}),
+      };
+      if (state.accountStates && Object.keys(state.accountStates).length > 0) {
+        diskState.accountStates = {};
+        for (const [sub, entry] of Object.entries(state.accountStates)) {
+          diskState.accountStates[sub] = serializeIdentityForDisk(entry);
+        }
       }
-    }
-    if (diskState.secretsEncrypted) secretStorageStatus = "encrypted";
-    await fs.mkdir(path.dirname(deps.stateFile), { recursive: true });
-    const tmp = `${deps.stateFile}.${process.pid}.tmp`;
-    await fs.writeFile(tmp, JSON.stringify(diskState, null, 2), { encoding: "utf8", mode: 0o600 });
-    await fs.rename(tmp, deps.stateFile);
-    await fs.chmod(deps.stateFile, 0o600).catch(() => {});
+      if (diskState.secretsEncrypted) secretStorageStatus = "encrypted";
+      await fs.mkdir(path.dirname(deps.stateFile), { recursive: true });
+      const tmp = `${deps.stateFile}.${process.pid}.${crypto.randomUUID()}.tmp`;
+      try {
+        await fs.writeFile(tmp, JSON.stringify(diskState, null, 2), { encoding: "utf8", mode: 0o600 });
+        await fs.rename(tmp, deps.stateFile);
+        await fs.chmod(deps.stateFile, 0o600).catch(() => {});
+      } catch (err) {
+        await fs.rm(tmp, { force: true }).catch(() => {});
+        throw err;
+      }
+    };
+    const next = persistChain.catch(() => {}).then(run);
+    persistChain = next;
+    return next;
   }
 
   function getSharedKey(deviceId: string): Buffer | null {

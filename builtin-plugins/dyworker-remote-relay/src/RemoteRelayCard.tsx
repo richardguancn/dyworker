@@ -225,6 +225,11 @@ export function RemoteRelayCard({
   const caps = state?.policyCaps;
   const isManaged = state?.managementMode === "managed";
   const isManagedError = state?.managementMode === "managed-error";
+  const secretStorageLockedLabel = state?.secretStorageLocked
+    ? (state.lastError?.includes("不可用")
+        ? "系统安全存储不可用，已阻止明文降级"
+        : "凭据解密失败，已保留原文件")
+    : "";
   const maxTtlHours = Math.max(1, caps?.maxGrantTtlHours || 24 * 365);
   const copyAllowedByPolicy = !isManagedError && (!caps || caps.allowCopyPreview);
   const collaborateAllowed = !isManagedError && (
@@ -819,7 +824,7 @@ export function RemoteRelayCard({
                 : isManagedError
                   ? "受管策略异常（已暂停远程访问，阻止降级为个人模式）"
                   : "个人自用模式（未接入单位受管策略）"}
-              {state.secretStorageLocked ? " · 凭据解密失败，已保留原文件" : ""}
+              {state.secretStorageLocked ? ` · ${secretStorageLockedLabel}` : ""}
             </span>
             <span className="remote-relay-banner-sub">
               {isManaged
@@ -1090,7 +1095,7 @@ export function RemoteRelayCard({
                   {state.secretStorageStatus === "encrypted"
                     ? "长期凭据已使用系统安全存储加密"
                     : state.secretStorageStatus === "locked"
-                      ? "凭据解密失败，已保留原文件"
+                      ? (secretStorageLockedLabel || "凭据解密失败，已保留原文件")
                       : state.secretStorageStatus === "plaintext-test"
                         ? "当前为测试明文存储模式"
                         : "当前环境系统安全存储不可用"}

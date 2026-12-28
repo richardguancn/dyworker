@@ -1799,3 +1799,78 @@ test("readWorkspaceFile returns expected mimeType and text/binary classification
     await fs.rm(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("concurrent startup setAuthService, start, and syncSettings avoid ENOENT tmp races and false lock", async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "dyworker-concurrent-init-"));
+  const stateFile = path.join(tmpDir, "remote-relay.json");
+  const fakeSecretStorage = {
+    isEncryptionAvailable: () => true,
+    encryptString: (plain) => Buffer.from(`enc:${String(plain)}`, "utf8"),
+    decryptString: (buf) => {
+      const text = Buffer.from(buf).toString("utf8");
+      if (!text.startsWith("enc:")) throw new Error("bad cipher");
+      return text.slice(4);
+    },
+  };
+  const authService = {
+    getState: () => ({ status: "logged-in", user: { sub: "user-linux-1", name: "测试用户" }, issuer: "https://auth.example.com" }),
+    onChange: () => () => {},
+  };
+
+  try {
+    const mgr = createRemoteRelayManager({
+      stateFile,
+      appVersion: "0.5.0",
+      platform: "linux",
+      machineFingerprint: "fp-linux-concurrent",
+      secretStorage: fakeSecretStorage,
+      readSettings: async () => ({ remoteRelay: { enabled: false, relayUrl: "", hostName: "gdy-kylin" } }),
+      getHostInfo: async () => ({}),
+      listSessions: async () => [],
+      getSession: async () => null,
+      createSession: async () => ({}),
+      sendAgentPrompt: async () => ({ ok: true }),
+      cancelAgent: async () => ({ ok: true }),
+      resolveApproval: async () => ({ ok: true }),
+      resolveQuestion: async () => ({ ok: true }),
+      listInbox: async () => [],
+      resolveInbox: async () => ({ ok: true }),
+      listWorkspaceFiles: async () => [],
+      readWorkspaceFile: async () => ({ path: "", name: "", size: 0 }),
+    });
+
+    // 模拟宿主插件加载时 setAuthService 与 start 并发触发，外加多次并发 syncSettings
+    mgr.setAuthService(authService);
+    await Promise.all([
+      mgr.start(),
+      mgr.syncSettings(),
+      mgr.syncSettings(),
+      mgr.syncSettings(),
+    ]);
+
+    const publicState = mgr.getState();
+    assert.equal(publicState.secretStorageLocked, undefined);
+    assert.equal(publicState.secretStorageStatus, "encrypted");
+    assert.equal(publicState.lastError, "");
+
+    const files = await fs.readdir(tmpDir);
+    assert.ok(files.includes("remote-relay.json"));
+    assert.deepEqual(files.filter((f) => f.endsWith(".tmp")), []);
+
+    let saved = JSON.parse(await fs.readFile(stateFile, "utf8"));
+    const deadline = Date.now() + 2000;
+    while (!saved.accountStates?.["user-linux-1"] && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 15));
+      saved = JSON.parse(await fs.readFile(stateFile, "utf8"));
+    }
+    const finalFiles = await fs.readdir(tmpDir);
+    assert.deepEqual(finalFiles.filter((f) => f.endsWith(".tmp")), []);
+    assert.equal(saved.schemaVersion, 2);
+    assert.equal(saved.secretsEncrypted, true);
+    assert.equal(saved.accountStates?.["user-linux-1"]?.hostSecretEncrypted, true);
+
+    await mgr.stop();
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});

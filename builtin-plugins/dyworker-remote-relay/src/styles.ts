@@ -55,6 +55,13 @@ export const REMOTE_RELAY_CSS = `
   gap: 10px;
 }
 
+.remote-relay-card label.skill-switch,
+.settings-dialog .remote-relay-card label.skill-switch {
+  display: inline-block;
+  margin: 0;
+  flex: 0 0 auto;
+}
+
 .remote-relay-status-pill {
   display: inline-flex;
   align-items: center;
@@ -222,12 +229,17 @@ export const REMOTE_RELAY_CSS = `
 .remote-relay-field {
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 6px;
 }
 
-.remote-relay-field-label {
-  font-size: 11px;
+.remote-relay-field-label,
+.remote-relay-card label.remote-relay-field-label,
+.settings-dialog .remote-relay-card label.remote-relay-field-label {
+  display: block;
+  margin: 0;
+  font-size: 12px;
   font-weight: 500;
+  line-height: 1.4;
   color: var(--muted);
 }
 
@@ -237,7 +249,9 @@ export const REMOTE_RELAY_CSS = `
   align-items: center;
 }
 
-.remote-relay-input {
+.remote-relay-input,
+.remote-relay-card input.remote-relay-input,
+html .settings-dialog .settings-content .remote-relay-card input.remote-relay-input {
   width: 100%;
   min-width: 0;
   height: 38px;
@@ -252,12 +266,15 @@ export const REMOTE_RELAY_CSS = `
   transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
 
-.remote-relay-input:focus {
+.remote-relay-input:focus,
+.remote-relay-card input.remote-relay-input:focus,
+html .settings-dialog .settings-content .remote-relay-card input.remote-relay-input:focus {
   border-color: var(--ink);
   box-shadow: 0 0 0 2px rgba(107, 144, 119, 0.18);
 }
 
-.remote-relay-url-wrap .remote-relay-input {
+.remote-relay-url-wrap .remote-relay-input,
+html .settings-dialog .settings-content .remote-relay-card .remote-relay-url-wrap input.remote-relay-input {
   padding-right: 36px;
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   font-size: 12px;
@@ -592,38 +609,53 @@ export const REMOTE_RELAY_CSS = `
   display: flex;
   flex-direction: column;
   gap: 6px;
-  max-height: 184px;
+  max-height: 210px;
   overflow-y: auto;
-  padding: 6px;
-  border-radius: 9px;
+  padding: 8px;
+  border-radius: 10px;
   border: 1px solid var(--border, var(--line));
   background: var(--card, transparent);
 }
 
-.remote-relay-ws-item {
+.remote-relay-ws-item,
+.remote-relay-card label.remote-relay-ws-item,
+.settings-dialog .remote-relay-card label.remote-relay-ws-item {
   display: flex;
+  flex-direction: row;
   align-items: flex-start;
-  gap: 8px;
-  padding: 7px 9px;
-  border-radius: 7px;
+  gap: 10px;
+  margin: 0;
+  padding: 9px 11px;
+  border-radius: 8px;
   border: 1px solid transparent;
-  background: var(--sidebar-hover, rgba(127, 127, 127, 0.04));
+  background: var(--sidebar-hover, rgba(127, 127, 127, 0.05));
+  color: var(--ink);
+  font-weight: 400;
   cursor: pointer;
   transition: border-color 0.15s ease, background 0.15s ease;
 }
 
-.remote-relay-ws-item:hover {
+.remote-relay-ws-item:hover,
+.settings-dialog .remote-relay-card label.remote-relay-ws-item:hover {
   background: var(--sidebar-hover, rgba(127, 127, 127, 0.09));
 }
 
-.remote-relay-ws-item.is-selected {
+.remote-relay-ws-item.is-selected,
+.settings-dialog .remote-relay-card label.remote-relay-ws-item.is-selected {
   border-color: var(--ink);
   background: var(--sidebar-hover, rgba(127, 127, 127, 0.12));
 }
 
-.remote-relay-ws-item input[type="checkbox"] {
-  margin-top: 2px;
+.remote-relay-ws-item input[type="checkbox"],
+.remote-relay-card .remote-relay-ws-item input[type="checkbox"] {
+  width: 15px;
+  height: 15px;
+  min-width: 15px;
+  margin: 2px 0 0;
+  padding: 0;
   flex: 0 0 auto;
+  accent-color: var(--ink);
+  cursor: pointer;
 }
 
 .remote-relay-ws-info {
@@ -639,17 +671,18 @@ export const REMOTE_RELAY_CSS = `
   align-items: center;
   gap: 6px;
   flex-wrap: wrap;
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 600;
+  line-height: 1.35;
   color: var(--ink);
 }
 
 .remote-relay-ws-tag {
   display: inline-flex;
   align-items: center;
-  padding: 0 6px;
+  padding: 1px 7px;
   border-radius: 999px;
-  font-size: 10px;
+  font-size: 10.5px;
   font-weight: 500;
   border: 1px solid var(--border, var(--line));
   color: var(--muted);
@@ -664,7 +697,8 @@ export const REMOTE_RELAY_CSS = `
 
 .remote-relay-ws-path {
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 11px;
+  font-size: 11.5px;
+  line-height: 1.35;
   color: var(--muted);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -691,9 +725,9 @@ export const REMOTE_RELAY_CSS = `
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: 4px;
-  padding: 10px 11px;
-  border-radius: 9px;
+  gap: 5px;
+  padding: 11px 12px;
+  border-radius: 10px;
   border: 1px solid var(--border, var(--line));
   background: var(--card, transparent);
   color: var(--ink);
@@ -722,14 +756,14 @@ export const REMOTE_RELAY_CSS = `
   align-items: center;
   gap: 6px;
   flex-wrap: wrap;
-  font-size: 12px;
+  font-size: 12.5px;
   font-weight: 600;
   color: var(--ink);
 }
 
 .remote-relay-preset-desc {
-  font-size: 11px;
-  line-height: 1.4;
+  font-size: 11.5px;
+  line-height: 1.45;
   color: var(--muted);
 }
 
@@ -742,20 +776,39 @@ export const REMOTE_RELAY_CSS = `
 .remote-relay-grant-options {
   display: flex;
   flex-direction: column;
-  gap: 7px;
+  gap: 10px;
+  margin-top: 2px;
 }
 
-.remote-relay-grant-check {
+.remote-relay-grant-check,
+.remote-relay-card label.remote-relay-grant-check,
+.settings-dialog .remote-relay-card label.remote-relay-grant-check {
   display: inline-flex;
+  flex-direction: row;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
+  margin: 0;
   flex-wrap: wrap;
-  font-size: 12px;
+  font-size: 12.5px;
+  font-weight: 500;
   color: var(--ink);
   cursor: pointer;
 }
 
-.remote-relay-grant-check.is-locked {
+.remote-relay-grant-check input[type="checkbox"],
+.remote-relay-card .remote-relay-grant-check input[type="checkbox"] {
+  width: 15px;
+  height: 15px;
+  min-width: 15px;
+  margin: 0;
+  padding: 0;
+  flex: 0 0 auto;
+  accent-color: var(--ink);
+  cursor: pointer;
+}
+
+.remote-relay-grant-check.is-locked,
+.settings-dialog .remote-relay-card label.remote-relay-grant-check.is-locked {
   color: var(--muted);
   cursor: not-allowed;
 }
@@ -776,33 +829,37 @@ export const REMOTE_RELAY_CSS = `
 .remote-relay-policy-note {
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 7px 10px;
+  gap: 7px;
+  padding: 8px 11px;
   border-radius: 8px;
   border: 1px solid var(--border, var(--line));
   background: var(--sidebar-hover, rgba(127, 127, 127, 0.04));
-  font-size: 11px;
+  font-size: 11.5px;
   line-height: 1.4;
   color: var(--muted);
+}
+
+.remote-relay-policy-note svg {
+  flex: 0 0 auto;
 }
 
 .remote-relay-ttl-row {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   flex-wrap: wrap;
   font-size: 12px;
   color: var(--ink);
 }
 
 .remote-relay-ttl-chip {
-  height: 26px;
-  padding: 0 9px;
-  border-radius: 6px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 7px;
   border: 1px solid var(--border, var(--line));
   background: var(--card, transparent);
   color: var(--ink);
-  font-size: 11px;
+  font-size: 12px;
   cursor: pointer;
 }
 
@@ -821,11 +878,19 @@ export const REMOTE_RELAY_CSS = `
   cursor: not-allowed;
 }
 
-.remote-relay-ttl-input {
-  width: 74px;
-  height: 26px;
+.remote-relay-ttl-input,
+.remote-relay-card input.remote-relay-ttl-input,
+html .settings-dialog .settings-content .remote-relay-card input.remote-relay-ttl-input {
+  width: 72px;
+  min-width: 72px;
+  max-width: 72px;
+  flex: 0 0 72px;
+  height: 28px;
   padding: 0 8px;
+  border-radius: 7px;
   font-size: 12px;
+  text-align: center;
+  box-sizing: border-box;
 }
 
 .remote-relay-ttl-cap {
