@@ -147,15 +147,9 @@ jobs:
         run: |
           cua_ver="$(node -p "require('./node_modules/@trycua/cua-driver/package.json').version")"
           npm install --no-save --force "@trycua/cua-driver-linux-arm64-gnu@${cua_ver}"
-      - name: 准备 Windows 独立临时目录
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $probeTmp = Join-Path $env:RUNNER_TEMP "dyworker-package-tmp"
-          New-Item -ItemType Directory -Force -Path $probeTmp | Out-Null
-          "TMP=$probeTmp" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          "TEMP=$probeTmp" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
       - name: 生成发布包
+        env:
+          DYWORKER_SKIP_WIN_PROBE: "1"
         run: ${{ matrix.command }}
       - name: 保存发布产物
         uses: actions/upload-artifact@v7

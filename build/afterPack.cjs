@@ -81,7 +81,7 @@ exports.default = async function afterPack(context) {
 
   if (context.electronPlatformName === 'win32') {
     stageKoffiNative({ projectDir: context.packager.projectDir, unpackedDir, platform: 'win32', arch });
-    if (process.platform === 'win32') {
+    if (process.platform === 'win32' && process.env.DYWORKER_SKIP_WIN_PROBE !== '1') {
       const executable = path.join(context.appOutDir, `${context.packager.appInfo.productFilename}.exe`);
       const probe = path.join(unpackedDir, 'dist/electron/scripts/windows_package_probe.cjs');
       // cwd 设为应用目录，防止漏包时意外借用源码目录中的依赖。
