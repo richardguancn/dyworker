@@ -22,6 +22,11 @@ on:
         required: false
         default: true
         type: boolean
+      skip_verify:
+        description: "仅执行构建跳过测试（用于快速排查打包问题）"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: write
@@ -160,7 +165,11 @@ jobs:
           chmod +x output/mac-x64-helper/dyworker-cua-native
           printf 'DYWORKER_MAC_CUA_BINARY=%s\n' "$(pwd)/output/mac-x64-helper/dyworker-cua-native" >> "$GITHUB_ENV"
       - name: 构建并运行检查
+        if: github.event_name != 'workflow_dispatch' || inputs.skip_verify != true
         run: npm run verify
+      - name: 仅执行构建（跳过测试）
+        if: github.event_name == 'workflow_dispatch' && inputs.skip_verify == true
+        run: npm run build
       - name: 补齐 Linux ARM64 原生 Cua Driver 依赖
         if: matrix.name == 'Linux ARM64'
         run: |
@@ -188,10 +197,48 @@ jobs:
         shell: pwsh
         run: |
           Get-ChildItem output\electron -ErrorAction SilentlyContinue | Format-Table Name, Length, LastWriteTime
-          Get-PSDrive C, D -ErrorAction SilentlyContinue | Format-Table Name, Used, Free
-          Get-MpComputerStatus -ErrorAction SilentlyContinue | Select-Object RealTimeProtectionEnabled, BehaviorMonitorEnabled, IoavProtectionEnabled | Format-List
-          Get-MpThreatDetection -ErrorAction SilentlyContinue | Select-Object -First 5 | Format-List
-          Get-Content output\electron\builder-debug.yml -Tail 60 -ErrorAction SilentlyContinue
+          Write-Host "=== builder-debug.yml HEAD 120 ==="
+          Get-Content output\electron\builder-debug.yml -TotalCount 120 -ErrorAction SilentlyContinue
+          Write-Host "=== NSIS 5-CASE PROBE ==="
+          @'
+          const { spawnSync } = require('node:child_process');
+          const fs = require('node:fs');
+          const path = require('node:path');
+          const exe = path.resolve('output/electron/dyworker-0.5.0-windows-x64-setup.exe');
+          const uninst = path.resolve('output/electron/dyworker-0.5.0-windows-x64-setup.__uninstaller.exe');
+          const runCase = (label, file, args, env) => {
+            try { fs.rmSync(uninst, { force: true }); } catch {}
+            const t0 = Date.now();
+            const r = spawnSync(file, args, { env, timeout: 5000, stdio: 'pipe', windowsHide: true });
+            const dt = Date.now() - t0;
+            const exists = fs.existsSync(uninst);
+            const size = exists ? fs.statSync(uninst).size : 0;
+            console.log(label, JSON.stringify({ dt, status: r.status, signal: r.signal, err: r.error?.code || r.error?.message || null, exists, size }));
+          };
+          if (fs.existsSync(exe)) {
+            runCase('A_empty_env', exe, [], { __COMPAT_LAYER: 'RunAsInvoker' });
+            runCase('B_full_env', exe, [], { ...process.env, __COMPAT_LAYER: 'RunAsInvoker' });
+            runCase('C_full_env_slashS', exe, ['/S'], { ...process.env, __COMPAT_LAYER: 'RunAsInvoker' });
+            const copy = path.resolve('output/electron/test-run.exe');
+            fs.copyFileSync(exe, copy);
+            runCase('D_renamed_no_setup', copy, [], { ...process.env, __COMPAT_LAYER: 'RunAsInvoker' });
+            try { fs.rmSync(copy, { force: true }); } catch {}
+            const { UninstallerReader } = require('app-builder-lib/out/targets/nsis/nsisUtil');
+            UninstallerReader.exec(exe, path.resolve('output/electron/test-reader-uninst.exe'))
+              .then(() => console.log('E_reader_ok', fs.statSync('output/electron/test-reader-uninst.exe').size))
+              .catch(e => console.log('E_reader_err', e.message));
+          }
+          '@ | node -
+      - name: 上传 Windows 失败诊断文件
+        if: failure() && runner.os == 'Windows'
+        uses: actions/upload-artifact@v7
+        with:
+          name: win-nsis-debug
+          path: |
+            output/electron/builder-debug.yml
+            output/electron/dyworker-*-setup.exe
+          if-no-files-found: ignore
+          retention-days: 1
       - name: 保存发布产物
         uses: actions/upload-artifact@v7
         with:
