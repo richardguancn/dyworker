@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { MAC_CUA_APP, MAC_CUA_EXECUTABLE, MAC_CUA_NAME } from "../electron/desktop/mac-cua-helper.mts";
 import { canReuse, fingerprint, readReceipt, writeReceipt } from "./build-cache.mjs";
@@ -9,6 +9,13 @@ const companion = "dyworker-app-cast-helper";
 // 从锁定版本的 Swift 源码编译，保留其独立启动、签名校验和权限引导逻辑。
 // 只修改临时副本，确保安装版启动时也将独立助手放进 DYWorker 的应用支持目录。
 function compileHelper(root, sources, cpu, executable) {
+  const prebuilt = process.env.DYWORKER_MAC_CUA_BINARY;
+  if (prebuilt && existsSync(prebuilt)) {
+    execFileSync("lipo", [prebuilt, "-verify_arch", cpu]);
+    mkdirSync(path.dirname(executable), { recursive: true });
+    copyFileSync(prebuilt, executable);
+    return;
+  }
   const cache = path.join(root, "output/.build-cache/mac-cua", cpu);
   const binary = path.join(cache, MAC_CUA_EXECUTABLE);
   const receipt = path.join(cache, "build.json");
@@ -29,7 +36,7 @@ function compileHelper(root, sources, cpu, executable) {
         writeFileSync(file, source);
         return file;
       });
-      execFileSync("xcrun", ["swiftc", "-swift-version", "6", "-Wwarning", "SendingRisksDataRace", "-target", `${cpu}-apple-macosx14.0`,
+      execFileSync("xcrun", ["swiftc", "-swift-version", "6", "-target", `${cpu}-apple-macosx14.0`,
         "-parse-as-library", "-whole-module-optimization", "-O", "-module-name", "DYWorkerComputerUse",
         ...files, "-o", binary], { stdio: "inherit" });
       writeReceipt(receipt, { version: 1, inputs, outputs: fingerprint(cache, [MAC_CUA_EXECUTABLE]) });
@@ -37,7 +44,13 @@ function compileHelper(root, sources, cpu, executable) {
       rmSync(temporary, { recursive: true, force: true });
     }
   }
+  mkdirSync(path.dirname(executable), { recursive: true });
   copyFileSync(binary, executable);
+}
+
+export function compileMacCuaBinary(root, cpu, executable) {
+  const sources = path.join(root, "node_modules/@deepseek-ai/dsh-cua-macos/native/Sources/CuaNative");
+  compileHelper(root, sources, cpu, executable);
 }
 
 export function buildMacComputerUse(root, outDir) {

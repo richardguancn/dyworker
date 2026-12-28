@@ -118,9 +118,13 @@ try {
       // （Windows 上 MCP/HTTP 类测试后进程不退）把整个流水线卡死。
       const tests = readdirSync(path.join(root, 'tests')).filter(file => file.endsWith('.test.mjs')).sort();
       await run('全部测试', process.execPath, ['--test', '--test-concurrency=1', '--test-force-exit', ...tests.map(file => `tests/${file}`)]);
-      if (beforeTests !== verificationInputs() || outputsBeforeTests !== output(verificationOutputs)
-        || dependencies !== fingerprint(root, ['node_modules'], { metadataOnly: true })) {
-        throw new Error('检查期间文件、依赖或产物发生变化，请重新运行');
+      const changedParts = [
+        beforeTests !== verificationInputs() ? 'inputs' : null,
+        outputsBeforeTests !== output(verificationOutputs) ? 'outputs' : null,
+        dependencies !== fingerprint(root, ['node_modules'], { metadataOnly: true }) ? 'dependencies' : null,
+      ].filter(Boolean);
+      if (changedParts.length) {
+        throw new Error(`检查期间文件、依赖或产物发生变化（${changedParts.join('、')}），请重新运行`);
       }
       writeReceipt(verificationFile, { version: 1, inputs: beforeTests, outputs: outputsBeforeTests, checkedAt: new Date().toISOString() });
     }

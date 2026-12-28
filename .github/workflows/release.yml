@@ -42,9 +42,35 @@ jobs:
           fi
           printf 'tag=%s\nversion=%s\n' "$tag" "$package_version" >> "$GITHUB_OUTPUT"
 
+  build-mac-x64-helper:
+    name: 交叉编译 macOS x64 桌面助手
+    needs: validate-tag
+    runs-on: macos-latest
+    steps:
+      - name: 拉取代码
+        uses: actions/checkout@v7
+      - name: 配置 Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "26.13.1"
+          cache: npm
+      - name: 安装依赖
+        run: npm ci
+      - name: 编译 x86_64 桌面助手二进制
+        run: |
+          node -e 'import("./scripts/build-mac-computer-use.mjs").then(m => m.compileMacCuaBinary(process.cwd(), "x86_64", "output/mac-x64-helper/dyworker-cua-native"))'
+          lipo output/mac-x64-helper/dyworker-cua-native -verify_arch x86_64
+      - name: 上传 x86_64 桌面助手
+        uses: actions/upload-artifact@v7
+        with:
+          name: mac-x64-cua-helper
+          path: output/mac-x64-helper/dyworker-cua-native
+          if-no-files-found: error
+          compression-level: 0
+
   build:
     name: 构建 ${{ matrix.name }}
-    needs: validate-tag
+    needs: [validate-tag, build-mac-x64-helper]
     strategy:
       fail-fast: false
       matrix:
@@ -102,6 +128,18 @@ jobs:
           fi
           xcode-select -p
           xcrun swiftc --version
+      - name: 下载预编译的 x86_64 桌面助手
+        if: matrix.name == 'macOS x64'
+        uses: actions/download-artifact@v8
+        with:
+          name: mac-x64-cua-helper
+          path: output/mac-x64-helper
+      - name: 注入预编译的 x86_64 桌面助手路径
+        if: matrix.name == 'macOS x64'
+        shell: bash
+        run: |
+          chmod +x output/mac-x64-helper/dyworker-cua-native
+          printf 'DYWORKER_MAC_CUA_BINARY=%s\n' "$(pwd)/output/mac-x64-helper/dyworker-cua-native" >> "$GITHUB_ENV"
       - name: 构建并运行检查
         run: npm run verify
       - name: 补齐 Linux ARM64 原生 Cua Driver 依赖
@@ -162,6 +200,7 @@ jobs:
       - name: 下载全部发布产物
         uses: actions/download-artifact@v8
         with:
+          pattern: release-*
           path: release-assets
       - name: 提取当前版本的更新说明
         shell: bash

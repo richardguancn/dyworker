@@ -66,7 +66,7 @@ export const getSettingsNav = (): { groupId: SettingsNavGroupId; group: string; 
     { id: "appearance", label: t("nav.appearance.label", "外观显示"), icon: Palette, keywords: ["外观", "主题", "背景", "透明", "玻璃", "字体", "字号", "语言", "language", "theme", "font"], order: 30 },
     { id: "power", label: t("nav.power.label", "休眠控制"), icon: Moon, order: 40 },
     { id: "updates", label: t("nav.updates.label", "软件更新"), icon: RefreshCw, order: 50 },
-    { id: "about", label: t("nav.about.label", "关于软件"), icon: Info, keywords: ["开发者", "管灯余", "出品", "大亚湾区营促局", "GitHub", "邮箱"], order: 60 },
+    { id: "about", label: t("nav.about.label", "关于软件"), icon: Info, keywords: ["开发者", "管灯余", "GitHub", "邮箱"], order: 60 },
   ] },
   { groupId: "resources", group: t("nav.group.resources", "能力扩展"), items: [
     { id: "plugins", label: t("nav.plugins.label", "插件"), icon: PluginIcon, keywords: ["扩展", "MCP", "mcpb", "DSH", "Claude Mods"], order: 10 },
@@ -881,7 +881,6 @@ export function SettingsDialog({
         ) : tab === "about" ? (
           <dl className="settings-about">
             <div><dt>{t("about.developer", "开发者")}</dt><dd>{t("about.authorName", "管灯余")}</dd></div>
-            <div><dt>出品方</dt><dd>大亚湾区营促局</dd></div>
             <div><dt>GitHub</dt><dd><a href="http://github.com/richardguancn/" target="_blank" rel="noreferrer"
               onClick={(event) => {
                 if (window.dyworker?.openBrowserExternal) {
