@@ -381,9 +381,11 @@ test("策略拒绝宽权限、符号链接与宿主根；沙箱 argv 与 socket 
   await writeFile(file, JSON.stringify(entry(path.join(home, "alias"))));
   assert.throws(() => readWorkspace(home, "qq"), /符号链接/);
   await writeFile(file, JSON.stringify(entry(root)));
-  await chmod(file, 0o644);
-  assert.throws(() => readWorkspace(home, "qq"), /0600/);
-  await chmod(file, 0o600);
+  if (process.platform !== "win32") {
+    await chmod(file, 0o644);
+    assert.throws(() => readWorkspace(home, "qq"), /0600/);
+    await chmod(file, 0o600);
+  }
   const p = readWorkspace(home, "qq").policy.projects.demo;
   const args = sandboxArgs(p, p.tasks.test);
   for (const flag of ["--unshare-all", "--unshare-user", "--disable-userns", "--clearenv", "--seccomp", "--die-with-parent"]) assert.ok(args.includes(flag));

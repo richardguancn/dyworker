@@ -415,7 +415,12 @@ test('本机真实 @trycua/cua-driver 可加载工具并执行只读查寻', asy
   assert.ok(tools.some(tool => tool.function.name === prefix + 'set_value'));
 
   const listed = await runtime.call(prefix + 'list_apps', {}, scope);
-  assert.equal(listed.ok, true, listed.result);
+  if (process.platform === 'linux' && !process.env.DISPLAY) {
+    assert.equal(listed.ok, false);
+    assert.match(listed.result, /DISPLAY/i);
+  } else {
+    assert.equal(listed.ok, true, listed.result);
+  }
   if (process.platform === 'darwin') {
     const permission = await runtime.call(prefix + 'check_permissions', {}, scope);
     assert.match(permission.result, permission.ok ? /已取得辅助功能和屏幕录制权限/ : /缺少权限：/);

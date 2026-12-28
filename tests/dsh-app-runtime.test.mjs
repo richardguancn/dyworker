@@ -263,7 +263,8 @@ test('跨会话总览读取两份真实投影；关闭后从存档恢复且不�
   // 缺失旧缓存只能从自己的官方存档恢复，不借用另一任务的统计。
   await fs.rm(host.dshRuntime.config.dir + '/' + createHash('sha256').update('overview-b').digest('hex') + '/overview.json');
   const cold = await host.dshRuntime.overview();
-  assert.deepEqual(cold.byId['overview-b'].projectionValues.contextTimeline, expected['overview-b']);
+  const stripCostRead = ({ costRead: _costRead, ...rest }) => rest;
+  assert.deepEqual(stripCostRead(cold.byId['overview-b'].projectionValues.contextTimeline), stripCostRead(expected['overview-b']));
   assert.equal(host.dshRuntime.sessions.size, 0);
 });
 

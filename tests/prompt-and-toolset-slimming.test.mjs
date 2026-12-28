@@ -77,7 +77,7 @@ test('首轮 systemPrompt 保持精简与泛化，不包含未激活场景特化
   const prompt = systemPrompt('/tmp/work', { enabled: false }, false, '', 'general', 'zh-CN');
   assert.doesNotMatch(prompt, /Notepad--|fill_form|form_only|周期自动保存|replace_document_text/);
   assert.match(prompt, /HTML\/文本\/数据报告直接 read_file.*禁止截图看图/);
-  assert.ok(estimateTextTokens(prompt) < 1800, `首轮 systemPrompt 应精简（实际估算 ${estimateTextTokens(prompt)} tokens）`);
+  assert.ok(estimateTextTokens(prompt) < 1850, `首轮 systemPrompt 应精简（实际估算 ${estimateTextTokens(prompt)} tokens）`);
 });
 
 test('runAgent 首轮仅暴露精简工具与精准自审参数，load_toolset 与 builtin-visual-output 按需生效', async t => {

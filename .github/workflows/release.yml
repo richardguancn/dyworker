@@ -72,7 +72,7 @@ jobs:
       - name: 配置 Node.js
         uses: actions/setup-node@v7
         with:
-          node-version: 26
+          node-version: "26.13.1"
           cache: npm
       - name: 复用 Electron 和打包工具下载
         uses: actions/cache@v6
@@ -89,6 +89,19 @@ jobs:
             desktop-tools-${{ runner.os }}-${{ runner.arch }}-
       - name: 安装依赖
         run: npm ci
+      - name: 选择最新已安装的 Xcode
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          ls -d /Applications/Xcode*.app || true
+          latest="$(ls -d /Applications/Xcode_*.app 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [ -n "$latest" ] && [ -d "$latest/Contents/Developer" ]; then
+            echo "切换至 $latest"
+            sudo xcode-select -s "$latest/Contents/Developer"
+          fi
+          xcode-select -p
+          xcrun swiftc --version
       - name: 构建并运行检查
         run: npm run verify
       - name: 补齐 Linux ARM64 原生 Cua Driver 依赖

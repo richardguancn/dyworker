@@ -47,8 +47,9 @@ export function readWorkspace(home: string, channel: Channel) {
   try {
     const stat = fstatSync(fd);
     const dir = lstatSync(path.dirname(filename));
-    if (!dir.isDirectory() || (dir.mode & 0o077) || !stat.isFile() || stat.nlink !== 1 ||
-        (stat.mode & 0o077) || (process.getuid && (stat.uid !== process.getuid() || dir.uid !== process.getuid())) ||
+    const checkPosixMode = process.platform !== "win32";
+    if (!dir.isDirectory() || (checkPosixMode && (dir.mode & 0o077)) || !stat.isFile() || stat.nlink !== 1 ||
+        (checkPosixMode && (stat.mode & 0o077)) || (process.getuid && (stat.uid !== process.getuid() || dir.uid !== process.getuid())) ||
         stat.size > 64 * 1024) throw new Error("远程工作区配置须由当前用户独占（目录 0700、文件 0600，最多 64 KiB）。");
     const content = Buffer.alloc(64 * 1024 + 1);
     const bytes = readSync(fd, content);

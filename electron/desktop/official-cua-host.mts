@@ -81,8 +81,10 @@ function isExecutableSelf(target: unknown, selfPath: string, selfRealPath: strin
   if (typeof target !== "string" || !target.trim()) return false;
   try {
     const resolved = path.resolve(target);
-    if (resolved === selfPath || resolved === selfRealPath) return true;
-    return realpathSync(resolved) === selfRealPath;
+    const resolvedSelf = path.resolve(selfPath);
+    const resolvedRealSelf = path.resolve(selfRealPath);
+    if (resolved === resolvedSelf || resolved === resolvedRealSelf) return true;
+    return realpathSync(resolved) === resolvedRealSelf;
   } catch {
     return false;
   }

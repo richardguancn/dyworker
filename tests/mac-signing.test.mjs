@@ -64,7 +64,7 @@ test('应用、辅助程序和所有原生模块继续签名，其他 bundle 也
 test('安装版使用独立的 DYWorker 助手，并随主应用签名，不分发上游应用', () => {
   const helper = path.join(app, 'Contents/Helpers/DYWorker Computer Use.app');
   const executable = macCuaHelperPath(path.join(app, 'Contents/Resources'));
-  assert.equal(executable, path.join(helper, 'Contents/MacOS/dyworker-cua-native'));
+  assert.equal(executable, path.resolve(helper, 'Contents/MacOS/dyworker-cua-native'));
   for (const file of [helper, executable, path.join(helper, 'Contents/Helpers/dyworker-app-cast-helper')]) {
     assert.equal(ignored(file), false, file);
   }

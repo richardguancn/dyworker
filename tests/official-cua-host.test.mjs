@@ -109,7 +109,7 @@ test("官方 CUA 平台判定与动画二进制缺失降级", () => {
 
   // 二进制文件存在时返回对应平台路径
   const foundBin = resolveCuaAnimatorExecutable("darwin", "arm64", () => true);
-  assert.ok(foundBin && foundBin.endsWith("native/bin/darwin-arm64/dsh-cua-animator"));
+  assert.ok(foundBin && foundBin.replaceAll("\\", "/").endsWith("native/bin/darwin-arm64/dsh-cua-animator"));
 });
 
 test("extractToolResult 提取文本、additionalContexts 与截图附件", async () => {
