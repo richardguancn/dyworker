@@ -181,7 +181,6 @@ jobs:
       - name: 生成发布包
         env:
           DYWORKER_SKIP_WIN_PROBE: "1"
-          DEBUG: ${{ runner.os == 'Windows' && 'electron-builder' || '' }}
         run: ${{ matrix.command }}
       - name: 诊断 Windows 打包失败原因
         if: failure() && runner.os == 'Windows'
@@ -192,6 +191,7 @@ jobs:
           Get-PSDrive C, D -ErrorAction SilentlyContinue | Format-Table Name, Used, Free
           Get-MpComputerStatus -ErrorAction SilentlyContinue | Select-Object RealTimeProtectionEnabled, BehaviorMonitorEnabled, IoavProtectionEnabled | Format-List
           Get-MpThreatDetection -ErrorAction SilentlyContinue | Select-Object -First 5 | Format-List
+          Get-Content output\electron\builder-debug.yml -Tail 60 -ErrorAction SilentlyContinue
       - name: 保存发布产物
         uses: actions/upload-artifact@v7
         with:

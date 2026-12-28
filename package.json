@@ -321,7 +321,7 @@
           ]
         }
       ],
-      "icon": "build/icon.png",
+      "icon": "build/icon.ico",
       "artifactName": "dyworker-${version}-windows-${arch}-setup.${ext}"
     },
     "nsis": {
