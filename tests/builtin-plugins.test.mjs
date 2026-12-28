@@ -466,6 +466,16 @@ test("客户端宿主：停用插件要把它登记的贡献一并收回（不�
   assert.equal(await host.unload("not-loaded"), false, "没加载过的插件卸载返回 false");
 });
 
+async function waitUntil(check, timeoutMs = 3000) {
+  const deadline = Date.now() + timeoutMs;
+  let value;
+  while (true) {
+    value = await check();
+    if (value || Date.now() >= deadline) return value;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+}
+
 test("远程连接内置插件：随宿主等待 remoteRelayBridge 自动激活，支持动态注入 ctx.auth 与启停切换", async (t) => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "dyw-relay-plugin-"));
   const host = await createHost({ userDataDir: root, builtinPluginsDir: builtinRoot, mountPlugins: true });
@@ -500,7 +510,11 @@ test("远程连接内置插件：随宿主等待 remoteRelayBridge 自动激活�
     },
   });
   await host.loader.await();
-  await new Promise((resolve) => setTimeout(resolve, 30));
+  const initialRes = await waitUntil(async () => {
+    const res = await host.connection.dispatch({ path: "/api/dyworker-remote-relay/state", method: "GET" });
+    if (res.status !== 200) return false;
+    try { return JSON.parse(res.body).hostName === "测试主机" ? res : false; } catch { return false; }
+  });
 
   const activeEntry = host.plugins.entries().find((item) => item.id === "dyworker-remote-relay");
   assert.equal(activeEntry.active, true, activeEntry.error || "注入桥接服务后应自动激活");
@@ -521,9 +535,9 @@ test("远程连接内置插件：随宿主等待 remoteRelayBridge 自动激活�
     assert.ok(registeredRoutes.includes(expected), `缺少插件路由：${expected}`);
   }
 
-  const initialRes = await host.connection.dispatch({ path: "/api/dyworker-remote-relay/state", method: "GET" });
-  assert.equal(initialRes.status, 200);
-  const initialState = JSON.parse(initialRes.body);
+  const resolvedInitialRes = initialRes || await host.connection.dispatch({ path: "/api/dyworker-remote-relay/state", method: "GET" });
+  assert.equal(resolvedInitialRes.status, 200);
+  const initialState = JSON.parse(resolvedInitialRes.body);
   assert.equal(initialState.hostName, "测试主机");
   assert.equal(initialState.auth, undefined);
 
@@ -539,8 +553,11 @@ test("远程连接内置插件：随宿主等待 remoteRelayBridge 自动激活�
       });
     },
   });
-  await new Promise((resolve) => setTimeout(resolve, 40));
-  const withAuthRes = await host.connection.dispatch({ path: "/api/dyworker-remote-relay/state", method: "GET" });
+  const withAuthRes = await waitUntil(async () => {
+    const res = await host.connection.dispatch({ path: "/api/dyworker-remote-relay/state", method: "GET" });
+    if (res.status !== 200) return false;
+    try { return JSON.parse(res.body).auth?.loggedIn === true ? res : false; } catch { return false; }
+  }) || await host.connection.dispatch({ path: "/api/dyworker-remote-relay/state", method: "GET" });
   const withAuthState = JSON.parse(withAuthRes.body);
   assert.equal(withAuthState.auth?.available, true);
   assert.equal(withAuthState.auth?.loggedIn, true);
@@ -567,8 +584,11 @@ test("远程连接内置插件：随宿主等待 remoteRelayBridge 自动激活�
   const reenabled = await host.plugins.setEnabled("dyworker-remote-relay", true);
   assert.equal(reenabled.ok, true);
   assert.ok(host.get("remoteRelay"));
-  await new Promise((resolve) => setTimeout(resolve, 30));
-  const afterReenable = await host.connection.dispatch({ path: "/api/dyworker-remote-relay/state", method: "GET" });
+  const afterReenable = await waitUntil(async () => {
+    const res = await host.connection.dispatch({ path: "/api/dyworker-remote-relay/state", method: "GET" });
+    if (res.status !== 200) return false;
+    try { return JSON.parse(res.body).hostName === "新主机名" ? res : false; } catch { return false; }
+  }) || await host.connection.dispatch({ path: "/api/dyworker-remote-relay/state", method: "GET" });
   assert.equal(afterReenable.status, 200);
   assert.equal(JSON.parse(afterReenable.body).hostName, "新主机名");
 
@@ -613,9 +633,11 @@ test("远程连接内置插件：/workspaces 在个人模式下过滤宽泛目�
     },
   });
   await personalHost.loader.await();
-  await new Promise((resolve) => setTimeout(resolve, 30));
-
-  const pRes = await personalHost.connection.dispatch({ path: "/api/dyworker-remote-relay/workspaces", method: "GET" });
+  const pRes = await waitUntil(async () => {
+    const res = await personalHost.connection.dispatch({ path: "/api/dyworker-remote-relay/workspaces", method: "GET" });
+    if (res.status !== 200) return false;
+    try { return JSON.parse(res.body).workspaces?.length === 2 ? res : false; } catch { return false; }
+  }) || await personalHost.connection.dispatch({ path: "/api/dyworker-remote-relay/workspaces", method: "GET" });
   assert.equal(pRes.status, 200);
   const pBody = JSON.parse(pRes.body);
   assert.equal(pBody.mode, "personal");
@@ -656,9 +678,11 @@ test("远程连接内置插件：/workspaces 在个人模式下过滤宽泛目�
     },
   });
   await managedHost.loader.await();
-  await new Promise((resolve) => setTimeout(resolve, 30));
-
-  const mRes = await managedHost.connection.dispatch({ path: "/api/dyworker-remote-relay/workspaces", method: "GET" });
+  const mRes = await waitUntil(async () => {
+    const res = await managedHost.connection.dispatch({ path: "/api/dyworker-remote-relay/workspaces", method: "GET" });
+    if (res.status !== 200) return false;
+    try { return JSON.parse(res.body).mode === "managed" ? res : false; } catch { return false; }
+  }) || await managedHost.connection.dispatch({ path: "/api/dyworker-remote-relay/workspaces", method: "GET" });
   assert.equal(mRes.status, 200);
   const mBody = JSON.parse(mRes.body);
   assert.equal(mBody.mode, "managed");
