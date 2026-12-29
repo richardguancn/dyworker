@@ -9,6 +9,8 @@ struct ChatDetailView: View {
     let sessionId: String
 
     @State private var isLoading = false
+    @State private var modelChoice: ModelCatalog.Choice?
+    @State private var voice = VoiceInput()
     @State private var didInitialScroll = false
     @State private var inspectedProcessMessage: ChatMessageItem?
     @State private var previewImageContext: ImagePreviewContext?
@@ -153,6 +155,7 @@ struct ChatDetailView: View {
                     .padding(.top, 14)
                     .padding(.bottom, 16)
                 }
+                .scrollDismissesKeyboard(.interactively)
                 .background(Color(.systemBackground))
                 .onChange(of: detail?.messages.last?.id) { oldId, newId in
                     guard newId != nil, oldId != newId else { return }
@@ -160,6 +163,9 @@ struct ChatDetailView: View {
                     DispatchQueue.main.async {
                         proxy.scrollTo("bottom-anchor", anchor: .bottom)
                     }
+                }
+                .onChange(of: detail?.messages.last?.effectiveActivityCount) { _, _ in
+                    if detail?.running == true { proxy.scrollTo("bottom-anchor", anchor: .bottom) }
                 }
                 .onChange(of: detail?.messages.last?.text) { _, _ in
                     guard detail?.running == true else { return }
@@ -177,9 +183,11 @@ struct ChatDetailView: View {
 
             Divider()
             ComposerBarView(
+                modelChoice: $modelChoice,
+                voice: voice,
                 isRunning: detail?.running == true,
-                onSend: { prompt, attachments in
-                    await store.sendPrompt(sessionId: sessionId, prompt: prompt, attachments: attachments)
+                onSend: { prompt, attachments, choice in
+                    await store.sendPrompt(sessionId: sessionId, prompt: prompt, attachments: attachments, modelChoice: choice)
                 },
                 onCancel: {
                     Task {
@@ -187,6 +195,7 @@ struct ChatDetailView: View {
                     }
                 }
             )
+            .id(sessionId)
         }
         .toolbar(.hidden, for: .tabBar)
         .navigationTitle(detail?.title ?? "任务详情")
@@ -205,6 +214,12 @@ struct ChatDetailView: View {
                     }
                 }
             }
+            if let catalog = detail?.modelCatalog ?? (store.isDemoMode ? .demo : nil) {
+                ToolbarItem(placement: .topBarTrailing) {
+                    ModelControls(sessionId: sessionId, catalog: catalog, choice: $modelChoice)
+                        .disabled(detail?.running == true || voice.active)
+                }
+            }
             ToolbarItem(placement: .topBarTrailing) {
                 Button {
                     store.showPairingSheet = true
@@ -218,8 +233,9 @@ struct ChatDetailView: View {
             }
         }
         .sheet(item: $inspectedProcessMessage) { msg in
-            ProcessStepsSheet(message: msg)
-                .presentationDetents([.medium, .large])
+            ProcessStepsSheet(sessionId: sessionId, reference: msg)
+                .environment(store)
+                .presentationDetents([.large])
                 .presentationDragIndicator(.visible)
         }
         .fullScreenCover(item: $previewImageContext) { ctx in
@@ -229,6 +245,10 @@ struct ChatDetailView: View {
         .sheet(item: $previewFileSource) { source in
             FilePreviewSheet(source: source)
                 .environment(store)
+        }
+        .onChange(of: sessionId) { _, _ in
+            modelChoice = nil
+            voice.reset()
         }
         .task(id: sessionId) {
             isLoading = true
@@ -431,8 +451,14 @@ private struct CameraPickerView: UIViewControllerRepresentable {
 /// 独立输入栏组件：隔离 inputText / 附件选择与压缩状态，
 /// 避免打字和选图触发上方 ScrollView / LazyVStack 重绘。
 private struct ComposerBarView: View {
+    @Environment(\.scenePhase) private var scenePhase
+    @Binding var modelChoice: ModelCatalog.Choice?
+    let voice: VoiceInput
+    @State private var holdTask: Task<Void, Never>?
+    @State private var holding = false
+    @State private var slideToCancel = false
     let isRunning: Bool
-    let onSend: (String, [UploadAttachment]) async -> Bool
+    let onSend: (String, [UploadAttachment], ModelCatalog.Choice?) async -> Bool
     let onCancel: () -> Void
 
     @State private var inputText = ""
@@ -456,11 +482,18 @@ private struct ComposerBarView: View {
 
     private var canSend: Bool {
         let hasText = !inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        return (hasText || !pendingAttachments.isEmpty) && !isProcessingAttachments && !isRunning
+        return (hasText || !pendingAttachments.isEmpty) && !isProcessingAttachments && !isRunning && !voice.active
     }
 
     var body: some View {
         VStack(spacing: 8) {
+            if voice.phase == .recording {
+                Label(slideToCancel ? "松开取消" : (holding ? "松开转文字 · 上滑取消" : "正在听 · 轻点停止转文字"),
+                      systemImage: slideToCancel ? "xmark.circle.fill" : "waveform")
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(slideToCancel ? Color.red : Color.secondary)
+                    .padding(.top, 8)
+            }
             if !pendingAttachments.isEmpty || isProcessingAttachments {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 6) {
@@ -537,16 +570,25 @@ private struct ComposerBarView: View {
                         .foregroundStyle(isProcessingAttachments ? Color(.systemGray4) : .secondary)
                         .frame(width: 34, height: 36)
                 }
-                .disabled(isProcessingAttachments)
+                .disabled(isProcessingAttachments || voice.active)
                 .accessibilityLabel("添加附件")
 
-                TextField("给电脑端发送指令…", text: $inputText, axis: .vertical)
+                TextField(voice.active ? "正在听…" : "给电脑端发送指令…",
+                          text: voice.active ? .constant(inputText + voice.transcript) : $inputText, axis: .vertical)
+                    .disabled(voice.active)
                     .lineLimit(1...5)
                     .padding(.horizontal, 13)
                     .padding(.vertical, 9)
                     .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
 
-                if isRunning {
+                microphone
+
+                if voice.active {
+                    Button { voice.reset() } label: {
+                        Image(systemName: "xmark.circle").font(.title2).frame(width: 32, height: 36)
+                    }
+                    .accessibilityLabel("取消语音输入")
+                } else if isRunning {
                     Button(action: onCancel) {
                         Image(systemName: "stop.circle.fill")
                             .font(.system(size: 32))
@@ -564,9 +606,23 @@ private struct ComposerBarView: View {
                 }
             }
             .padding(.horizontal, 12)
-            .padding(.vertical, 10)
+            .padding(.top, voice.phase == .recording ? 0 : 10)
+            .padding(.bottom, 10)
         }
         .background(.bar)
+        .sensoryFeedback(.selection, trigger: slideToCancel)
+        .sensoryFeedback(.impact(weight: .light), trigger: holding) { _, active in active }
+        .onDisappear { clearHold(); voice.reset() }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .background || (phase == .inactive && voice.phase == .recording) {
+                if !slideToCancel { inputText += voice.transcript }
+                clearHold()
+                voice.reset()
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) { _ in
+            if voice.phase == .recording { voice.finish(onResult: appendSpeech) }
+        }
         .photosPicker(
             isPresented: $showPhotoPicker,
             selection: $selectedPhotoItems,
@@ -906,6 +962,70 @@ private struct ComposerBarView: View {
         }
     }
 
+    private var microphone: some View {
+        ZStack {
+            if voice.phase == .requesting || voice.phase == .finishing {
+                ProgressView()
+            } else {
+                Image(systemName: voice.active ? "stop.circle.fill" : "mic.fill")
+                    .font(.system(size: voice.active ? 30 : 21))
+                    .foregroundStyle(voice.active ? Color.red : Color.secondary)
+            }
+        }
+        .frame(width: 44, height: 44)
+        .contentShape(Rectangle())
+        .padding(.horizontal, -6)
+        .padding(.vertical, -4)
+        .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .global)
+            .onChanged { drag in
+                if holdTask == nil && !voice.active {
+                    holdTask = Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(300))
+                        guard !Task.isCancelled else { return }
+                        holding = true
+                        await voice.start(onResult: appendSpeech, onError: showAlert)
+                    }
+                }
+                if holding { slideToCancel = drag.translation.height < -60 }
+            }
+            .onEnded { drag in
+                defer { clearHold() }
+                if holding {
+                    if drag.translation.height < -60 || voice.phase == .requesting { voice.reset() }
+                    else { voice.finish(onResult: appendSpeech) }
+                } else {
+                    toggleSpeech()
+                }
+            })
+        .accessibilityElement(children: .ignore)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityLabel(voice.active ? "结束语音输入" : "语音输入")
+        .accessibilityHint("轻点开始或停止，也可以按住说话，上滑取消")
+        .accessibilityAction { toggleSpeech() }
+    }
+
+    private func toggleSpeech() {
+        switch voice.phase {
+        case .idle:
+            Task { await voice.start(onResult: appendSpeech, onError: showAlert) }
+        case .recording: voice.finish(onResult: appendSpeech)
+        default: break
+        }
+    }
+
+    private func clearHold() {
+        holdTask?.cancel()
+        holdTask = nil
+        holding = false
+        slideToCancel = false
+    }
+
+    private func appendSpeech(_ text: String) {
+        guard !slideToCancel else { return }
+        if text.isEmpty { showAlert("没有识别到语音，请重新说一次。") }
+        else { inputText += text }
+    }
+
     private func send() {
         guard canSend else { return }
         let rawInput = inputText
@@ -923,7 +1043,9 @@ private struct ComposerBarView: View {
         inputText = ""
         pendingAttachments.removeAll()
         Task {
-            let ok = await onSend(prompt, uploads)
+            let sentChoice = modelChoice
+            let ok = await onSend(prompt, uploads, sentChoice)
+            if ok && modelChoice == sentChoice { modelChoice = nil }
             if !ok,
                inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                pendingAttachments.isEmpty {
@@ -968,143 +1090,6 @@ private enum MessageTimeFormatter {
         return Calendar.current.isDateInToday(date)
             ? todayFormatter.string(from: date)
             : otherDayFormatter.string(from: date)
-    }
-}
-
-private struct ProcessTriggerPill: View {
-    let activityCount: Int
-    let onTap: () -> Void
-
-    var body: some View {
-        Button(action: onTap) {
-            HStack(spacing: 6) {
-                Image(systemName: "list.bullet.indent")
-                    .font(.caption)
-                Text(activityCount > 0 ? "处理过程 · \(activityCount) 步" : "思考过程")
-                    .font(.subheadline.weight(.medium))
-                Image(systemName: "chevron.right")
-                    .font(.caption2.weight(.semibold))
-            }
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 11)
-            .padding(.vertical, 6)
-            .background(Color(.secondarySystemBackground), in: Capsule())
-        }
-        .buttonStyle(.plain)
-    }
-}
-
-/// 原生虚拟化处理过程弹窗：基于 List (UICollectionView 复用)，40+ 步也可保持 120fps 流畅滚动。
-private struct ProcessStepsSheet: View {
-    @Environment(\.dismiss) private var dismiss
-    let message: ChatMessageItem
-    @State private var expandReasoning = false
-
-    private static let reasoningPreviewLimit = 300
-
-    private var reasoningText: String {
-        (message.reasoning ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    private var isReasoningLong: Bool {
-        reasoningText.count > Self.reasoningPreviewLimit
-    }
-
-    private var visibleReasoning: String {
-        if expandReasoning || !isReasoningLong {
-            return reasoningText
-        }
-        return String(reasoningText.prefix(Self.reasoningPreviewLimit)) + "…"
-    }
-
-    var body: some View {
-        NavigationStack {
-            List {
-                if !reasoningText.isEmpty {
-                    Section("思考过程") {
-                        Text(visibleReasoning)
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                            .lineSpacing(3)
-                            .textSelection(.enabled)
-                        if isReasoningLong {
-                            Button(expandReasoning ? "收起思考过程" : "展开全部（共 \(reasoningText.count) 字）") {
-                                expandReasoning.toggle()
-                            }
-                            .font(.caption.weight(.medium))
-                        }
-                    }
-                }
-
-                if !message.activities.isEmpty {
-                    Section {
-                        ForEach(Array(message.activities.enumerated()), id: \.element.id) { index, act in
-                            HStack(alignment: .top, spacing: 10) {
-                                Image(systemName: statusIcon(for: act.status))
-                                    .font(.subheadline)
-                                    .foregroundStyle(statusColor(for: act.status))
-                                    .padding(.top, 2)
-                                VStack(alignment: .leading, spacing: 3) {
-                                    HStack(spacing: 6) {
-                                        Text("\(index + 1).")
-                                            .font(.caption.monospacedDigit())
-                                            .foregroundStyle(.tertiary)
-                                        Text(act.title)
-                                            .font(.subheadline.weight(.medium))
-                                            .foregroundStyle(.primary)
-                                    }
-                                    if let detail = act.detail, !detail.isEmpty {
-                                        Text(detail)
-                                            .font(.caption)
-                                            .foregroundStyle(.secondary)
-                                            .textSelection(.enabled)
-                                    }
-                                }
-                            }
-                            .padding(.vertical, 2)
-                            .contextMenu {
-                                Button {
-                                    let text = [act.title, act.detail].compactMap { $0 }.joined(separator: "\n")
-                                    UIPasteboard.general.string = text
-                                } label: {
-                                    Label("复制此步骤", systemImage: "doc.on.doc")
-                                }
-                            }
-                        }
-                    } header: {
-                        Text("执行步骤（\(message.activities.count)）")
-                    } footer: {
-                        if let total = message.totalActivities, total > message.activities.count {
-                            Text("仅展示最近 \(message.activities.count) / \(total) 步")
-                        }
-                    }
-                }
-            }
-            .listStyle(.insetGrouped)
-            .navigationTitle(message.effectiveActivityCount > 0 ? "处理过程 · \(message.effectiveActivityCount) 步" : "思考过程")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") { dismiss() }
-                }
-            }
-        }
-    }
-
-    private func statusIcon(for status: String) -> String {
-        switch status {
-        case "error": return "xmark.circle.fill"
-        case "running": return "circle.dotted"
-        default: return "checkmark.circle.fill"
-        }
-    }
-
-    private func statusColor(for status: String) -> Color {
-        switch status {
-        case "error": return .red
-        case "running": return .blue
-        default: return .green
-        }
     }
 }
 
@@ -1326,6 +1311,7 @@ private struct MessageRowView: View, Equatable {
     var isStreaming: Bool = false
     var hasWorkspace: Bool = false
     var allowCopy: Bool = false
+    @State private var processExpanded: Bool?
     let onInspectProcess: (ChatMessageItem) -> Void
     let onPreviewImage: (ChatMessageItem, MessageAttachmentItem, UIImage?) -> Void
     let onPreviewFileAttachment: (ChatMessageItem, MessageAttachmentItem) -> Void
@@ -1477,13 +1463,38 @@ private struct MessageRowView: View, Equatable {
 
     private var assistantView: some View {
         VStack(alignment: .leading, spacing: 10) {
-            if message.effectiveActivityCount > 0 || (message.reasoning?.isEmpty == false) {
-                ProcessTriggerPill(activityCount: message.effectiveActivityCount) {
-                    onInspectProcess(message)
+            let expanded = processExpanded ?? isStreaming
+            if message.hasProcess {
+                HStack(spacing: 12) {
+                    Button {
+                        processExpanded = !expanded
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "list.bullet.indent")
+                            Text(isStreaming ? "正在处理" : "处理过程")
+                            if message.effectiveActivityCount > 0 { Text("· \(message.effectiveActivityCount) 步") }
+                            if let duration = processElapsed(message.durationMs) { Text("· " + duration) }
+                            Image(systemName: expanded ? "chevron.down" : "chevron.right").font(.caption2)
+                        }
+                        .font(.subheadline.weight(.medium))
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 8)
+                        .background(Color(.secondarySystemBackground), in: Capsule())
+                    }
+                    .accessibilityLabel(expanded ? "收起处理过程" : "展开处理过程")
+                    Button { onInspectProcess(message) } label: {
+                        Image(systemName: "arrow.up.left.and.arrow.down.right").frame(width: 36, height: 36)
+                    }
+                    .accessibilityLabel("全屏查看处理过程")
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
+                if expanded {
+                    ProcessTimeline(sessionId: sessionId, message: message, streaming: isStreaming)
                 }
             }
 
-            if !message.text.isEmpty {
+            if !message.text.isEmpty && !(isStreaming && expanded && message.activities.contains { $0.commentary == message.text }) {
                 MarkdownContentView(content: message.text, cacheEnabled: !isStreaming, allowCopy: allowCopy)
                     .equatable()
                     .frame(maxWidth: .infinity, alignment: .leading)

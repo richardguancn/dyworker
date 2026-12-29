@@ -1258,7 +1258,16 @@ test("remote relay uses getAsync and replace for existing sessions without calli
     readPinnedWorkspaces: async () => [],
     activeAgents: new Map(),
     isSessionBusy: () => false,
-    executeAgentRun: async () => ({ ok: true, result: { status: "done", finalText: "单会话回复已完成" } }),
+    executeAgentRun: async ({ payload }) => {
+      handlers.observeAgentEvent(payload.runId, { type: "activity", activity: {
+        id: "group", kind: "dispatch_agent", title: "核对结果", status: "running" } });
+      handlers.observeAgentEvent(payload.runId, { type: "activity", activity: {
+        id: "nested", kind: "thinking", title: "思考过程", status: "running", branch: { parentId: "group" } } });
+      handlers.observeAgentEvent(payload.runId, { type: "activity-update", id: "nested", status: "success",
+        detail: "子任务完成", durationMs: 13000, commentary: "已验证结果" });
+      handlers.observeAgentEvent(payload.runId, { type: "activity-update", id: "group", status: "success" });
+      return { ok: true, result: { status: "done", finalText: "单会话回复已完成" } };
+    },
     getMainWindow: () => null,
     broadcastSessionsUpdated: () => {},
     broadcastInboxChanged: () => {},
@@ -1303,6 +1312,10 @@ test("remote relay uses getAsync and replace for existing sessions without calli
     assert.equal(finalDetail.messages.length, 2);
     assert.equal(finalDetail.messages[1].role, "assistant");
     assert.equal(finalDetail.messages[1].text, "单会话回复已完成");
+    const [group] = finalDetail.messages[1].activities;
+    assert.equal(group.status, "success");
+    assert.equal(group.children[0].commentary, "已验证结果");
+    assert.equal(group.children[0].durationMs, 13000);
 
     assert.equal(readAllSessionsCalls, 0);
   } finally {
@@ -1912,4 +1925,71 @@ test("concurrent startup setAuthService, start, and syncSettings avoid ENOENT tm
   } finally {
     await fs.rm(tmpDir, { recursive: true, force: true });
   }
+});
+
+test("手机处理过程保留所有步骤、说明、耗时、子任务与完整输出，按桌面规则恢复旧消息", async () => {
+  const activities = Array.from({ length: 89 }, (_, index) => ({
+    id: "a" + index, kind: "run_command", title: "命令 " + index, status: "success", detail: "结果 " + index,
+  }));
+  const longOutput = "完整的命令结果".repeat(120) + "最后一行";
+  activities[0] = { id: "a0", kind: "thinking", status: "success", title: "思考过程",
+    detail: "记录".repeat(4500), durationMs: 8000, commentary: "开始核对" };
+  activities[1].children = [{ id: "nested", kind: "read_file", title: "子任务", status: "success",
+    commentary: "子任务说明", detail: longOutput, privateField: "不下发" }];
+  activities[88].detail = longOutput;
+  const reply = { role: "assistant", content: "原表已核对", tool_calls: [{ function: { name: "read_file" } }] };
+  const message = { id: "m1", role: "assistant", content: "完成", activities, durationMs: 10000,
+    reasoning: "汇总".repeat(4000), plan: [{ title: "核对", status: "completed" }] };
+  const old = { id: "m2", role: "assistant", activities: [{ id: "old", kind: "thinking", status: "success" }], executedMessages: [reply] };
+  const session = { id: "s", workspacePath: "/project", messages: [message, old] };
+  const handlers = createDesktopRemoteRelayHandlers({
+    ctx: { sessions: { getAsync: async () => session } }, activeAgents: new Map(),
+    readSettings: async () => ({}), isSessionBusy: () => false,
+  });
+  const { messages: [result, legacy] } = await handlers.getSession("s");
+  assert.equal(result.activities.length, 89);
+  assert.deepEqual(result.activities.map(a => a.id), activities.map(a => a.id));
+  assert.equal(result.activities[0].durationMs, 8000);
+  assert.equal(result.activities[0].commentary, "开始核对");
+  assert.equal(result.activities[0].detail, activities[0].detail);
+  assert.equal(result.reasoning, message.reasoning);
+  assert.equal(result.durationMs, 10000);
+  assert.deepEqual(result.plan, message.plan);
+  assert.equal(result.activities[1].children[0].detail, longOutput);
+  assert.equal(result.activities[1].children[0].commentary, "子任务说明");
+  assert.equal(result.activities[1].children[0].privateField, undefined);
+  assert.equal(result.activities.at(-1).detail, longOutput);
+  assert.equal(legacy.activities[0].commentary, "原表已核对");
+  assert.equal(legacy.executedMessages, undefined);
+  old.executedMessages.push(reply);
+  assert.equal((await handlers.getSession("s")).messages[1].activities[0].commentary, undefined);
+});
+
+test("超长处理过程按版本分段读取，保留跨段中文并重新检查权限和敏感信息", async () => {
+  const message = { id: "m", role: "assistant", workspacePath: "/project", activities: [
+    { id: "a", kind: "thinking", status: "success", title: "开头", commentary: "仅用于过滤测试的私密字串", detail: "文字🙂".repeat(70000) + "尾部" }
+  ] };
+  const session = { id: "s", workspacePath: "/project", messages: [message] };
+  const handlers = createDesktopRemoteRelayHandlers({
+    ctx: { sessions: { getAsync: async () => session } }, activeAgents: new Map(),
+    readSettings: async () => ({}), isSessionBusy: () => false,
+  });
+  const caller = { effective: { workspaces: ["/project"], actions: { sendMessages: true } },
+    policy: { sensitivePatterns: [{ id: "test", pattern: "仅用于过滤测试的私密字串", action: "block" }] } };
+  const { processVersion, totalActivities } = (await handlers.getSession("s", caller)).messages[0];
+  assert.ok(processVersion);
+  assert.equal(totalActivities, 1);
+  const read = offset => handlers.readProcess("s", "m", processVersion, offset, caller);
+  await assert.rejects(read(-1), /读取位置/);
+  const first = await read(0);
+  const bytes = Buffer.from(first.chunk, "base64");
+  assert.ok(bytes.length < first.totalBytes);
+  const second = await read(bytes.length);
+  const process = JSON.parse(Buffer.concat([bytes, Buffer.from(second.chunk, "base64")]).toString());
+  assert.equal(process.activities[0].detail, message.activities[0].detail);
+  assert.doesNotMatch(process.activities[0].commentary, /仅用于过滤测试的私密字串/);
+  message.activities[0].title = "新版本";
+  await assert.rejects(read(bytes.length), /已更新/);
+  caller.effective.workspaces = ["/other"];
+  await assert.rejects(read(0), /无权访问/);
 });

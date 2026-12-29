@@ -1811,6 +1811,7 @@ function createRemoteRelayManager(deps) {
       case "notifications.register":
       case "sessions.list":
       case "sessions.get":
+      case "sessions.process":
       case "inbox.list":
         return "viewSessions";
       case "sessions.create":
@@ -1907,6 +1908,12 @@ function createRemoteRelayManager(deps) {
         const sessionId = String(params?.sessionId || "").trim();
         if (!sessionId || !deps.listSessionModels) throw new Error("\u65E0\u6CD5\u8BFB\u53D6\u4F1A\u8BDD\u6A21\u578B");
         return deps.listSessionModels(sessionId, caller);
+      }
+      case "sessions.process": {
+        const sessionId = String(params?.sessionId || "").trim();
+        const messageId = String(params?.messageId || "").trim();
+        if (!sessionId || !messageId || !deps.readProcess) throw new Error("\u65E0\u6CD5\u8BFB\u53D6\u5904\u7406\u8FC7\u7A0B");
+        return deps.readProcess(sessionId, messageId, params.version, params.offset, caller);
       }
       case "sessions.get": {
         const sessionId = String(params?.sessionId || "").trim();
@@ -3084,6 +3091,7 @@ function createRemoteRelayManager(deps) {
     getAuditLogger: () => auditLogger,
     emitAgentEvent: (sessionId, runId, event) => {
       if (!event || event.type === "trace") return;
+      deps.observeAgentEvent?.(runId, event);
       void (async () => {
         const scope = deps.resolveSessionScope ? await Promise.resolve(deps.resolveSessionScope(sessionId)).catch(() => null) : null;
         if (!scope?.workspacePath) {
@@ -3148,6 +3156,57 @@ function createRemoteRelayManager(deps) {
 
 // builtin-plugins/dyworker-remote-relay/host/remote-relay-desktop.mts
 import crypto7 from "node:crypto";
+
+// src/processCommentary.ts
+function processActivitiesWithCommentary(message) {
+  const activities = message.activities || [];
+  if (message.dshTurnId || !message.executedMessages?.length) return activities;
+  const thoughts = activities.filter((activity) => activity.kind === "thinking" && !activity.branch);
+  const replies = message.executedMessages.filter((entry) => entry.role === "assistant");
+  if (!thoughts.length || thoughts.length !== replies.length || thoughts.some((activity) => activity.status !== "success")) return activities;
+  const recovered = /* @__PURE__ */ new Map();
+  thoughts.forEach((activity, index) => {
+    const reply = replies[index];
+    if (activity.commentary !== void 0 || !reply.tool_calls?.length || reply.tool_calls.some((call) => call?.function?.name === "finish_task")) return;
+    const text = typeof reply.content === "string" ? reply.content.trim() : "";
+    if (text) recovered.set(activity.id, text);
+  });
+  if (!recovered.size) return activities;
+  return activities.map((activity) => recovered.has(activity.id) ? { ...activity, commentary: recovered.get(activity.id) } : activity);
+}
+
+// src/lib/activity.ts
+function appendBranchActivity(list, activity) {
+  const parentId = activity.branch?.parentId;
+  if (!parentId) return { list, attached: false };
+  let attached = false;
+  const next = list.map((parent) => {
+    if (parent.id !== parentId) return parent;
+    attached = true;
+    return { ...parent, children: [...parent.children || [], activity] };
+  });
+  return { list: next, attached };
+}
+function patchActivityTree(list, id, status, detail, durationMs, commentary) {
+  return list.map((activity) => {
+    if (activity.id === id) {
+      return {
+        ...activity,
+        status,
+        detail: detail ?? activity.detail,
+        ...durationMs !== void 0 ? { durationMs } : {},
+        ...commentary !== void 0 ? { commentary } : {}
+      };
+    }
+    if (activity.children?.some((child) => child.id === id)) {
+      return {
+        ...activity,
+        children: (activity.children || []).map((child) => child.id === id ? { ...child, status, detail: detail ?? child.detail, ...durationMs !== void 0 ? { durationMs } : {}, ...commentary !== void 0 ? { commentary } : {} } : child)
+      };
+    }
+    return activity;
+  });
+}
 
 // builtin-plugins/dyworker-remote-relay/host/remote-models.mts
 import { createHash } from "node:crypto";
@@ -6270,6 +6329,31 @@ ${access.summaryText || "\u65E0\u6CD5\u5728\u7535\u8111\u7AEF\u81EA\u52A8\u5B89\
       manifest: auth.manifest
     };
   }
+  function messageProcess(message, caller) {
+    const policy = getPolicy(caller);
+    const rows = Array.isArray(message.activities) ? processActivitiesWithCommentary(message) : [];
+    function project(items, prefix) {
+      return items.map((item, index) => {
+        const id = String(item?.id || prefix + index);
+        return {
+          id,
+          kind: String(item?.kind || "activity"),
+          title: String(item?.title || ""),
+          detail: typeof item?.detail === "string" ? item.detail : void 0,
+          status: String(item?.status || "success"),
+          commentary: typeof item?.commentary === "string" ? item.commentary : void 0,
+          durationMs: Number.isFinite(item?.durationMs) ? item.durationMs : void 0,
+          children: Array.isArray(item?.children) ? project(item.children, id + ".") : void 0
+        };
+      });
+    }
+    return inspectAndFilterOutgoing({
+      reasoning: message.reasoning ? String(message.reasoning) : void 0,
+      durationMs: Number.isFinite(message.durationMs) ? message.durationMs : void 0,
+      plan: Array.isArray(message.plan) ? message.plan.map((step) => ({ title: String(step?.title || ""), status: String(step?.status || "pending") })) : void 0,
+      activities: project(rows, "activity-")
+    }, policy);
+  }
   async function formatSessionDetail(session, caller) {
     const settings = !caller || caller.effective.actions.sendMessages ? await readSettings().catch(() => null) : null;
     const catalog = settings ? (await modelsFor(settings, session, caller)).catalog : void 0;
@@ -6282,9 +6366,14 @@ ${access.summaryText || "\u65E0\u6CD5\u5728\u7535\u8111\u7AEF\u81EA\u52A8\u5B89\
     const { messages: filteredRawMessages, isMixedSession, filteredCount } = caller ? filterRemoteConversation(session, caller, policy) : { messages: Array.isArray(session?.messages) ? session.messages : [], isMixedSession: false, filteredCount: 0 };
     const allMessages = filteredRawMessages;
     const startIndex = Math.max(0, allMessages.length - 80);
+    let remainingProcessBytes = 2 * 1024 * 1024;
     const messages = allMessages.slice(startIndex).map((m, offset) => {
       const msgId = String(m?.id || `msg-${startIndex + offset}`);
-      const activities = Array.isArray(m?.activities) ? m.activities : [];
+      const process2 = messageProcess(m, caller);
+      const encoded = JSON.stringify(process2);
+      const bytes = Buffer.byteLength(encoded);
+      const deferred = bytes > Math.min(remainingProcessBytes, 256 * 1024);
+      if (!deferred) remainingProcessBytes -= bytes;
       const changes = Array.isArray(m?.changes) ? m.changes : [];
       const attachments = Array.isArray(m?.attachments) ? m.attachments : [];
       const rawText = extractMessageText(m);
@@ -6295,15 +6384,8 @@ ${access.summaryText || "\u65E0\u6CD5\u5728\u7535\u8111\u7AEF\u81EA\u52A8\u5B89\
         text: safeText,
         createdAt: String(m?.createdAt || (/* @__PURE__ */ new Date()).toISOString()),
         runId: m?.runId ? String(m.runId) : void 0,
-        reasoning: m?.reasoning ? inspectAndFilterOutgoing(String(m.reasoning).slice(0, 6e3), policy) : void 0,
-        totalActivities: activities.length,
-        activities: activities.slice(-60).map((a) => ({
-          id: String(a?.id || crypto7.randomUUID()),
-          kind: String(a?.kind || "activity"),
-          title: inspectAndFilterOutgoing(String(a?.title || ""), policy),
-          detail: a?.detail ? inspectAndFilterOutgoing(String(a.detail).slice(0, 400), policy) : void 0,
-          status: String(a?.status || "success")
-        })),
+        totalActivities: process2.activities.length,
+        ...deferred ? { activities: [], processVersion: crypto7.createHash("sha256").update(encoded).digest("hex") } : process2,
         ...changes.length ? {
           changes: changes.slice(0, 30).map((c) => ({
             path: String(c?.path || ""),
@@ -6356,7 +6438,45 @@ ${access.summaryText || "\u65E0\u6CD5\u5728\u7535\u8111\u7AEF\u81EA\u52A8\u5B89\
     }
     await ctx.sessions.upsert(nextSession);
   }
+  const remoteRuns = /* @__PURE__ */ new Map();
   const handlers = {
+    observeAgentEvent(runId, event) {
+      const run = remoteRuns.get(runId);
+      if (!run) return;
+      if (event.type === "activity" && event.activity) {
+        const item = event.activity;
+        if (item.branch) run.activities = appendBranchActivity(run.activities, item).list;
+        else run.activities.push(item);
+      } else if (event.type === "activity-update") {
+        run.activities = patchActivityTree(run.activities, event.id, event.status, event.detail, event.durationMs, event.commentary);
+      } else if (event.type === "plan-update") {
+        run.plan = event.steps;
+      } else if (event.type === "assistant-reasoning") {
+        run.reasoning = event.text;
+      } else if (event.type === "context-compacted") {
+        run.activities.push({
+          id: crypto7.randomUUID(),
+          kind: "commentary",
+          status: "success",
+          title: "\u4E0A\u4E0B\u6587\u5DF2\u538B\u7F29",
+          detail: event.summary || "\u4E0A\u4E0B\u6587\u5DF2\u538B\u7F29\uFF0C\u5DF2\u4FDD\u7559\u7EE7\u7EED\u4EFB\u52A1\u6240\u9700\u7684\u5185\u5BB9\u3002"
+        });
+      }
+    },
+    async readProcess(sessionId, messageId, version, offset, caller) {
+      const target = await readSessionById(sessionId);
+      if (!target || !isSessionAllowedForCaller(target, caller)) throw new Error("\u672A\u627E\u5230\u6307\u5B9A\u4F1A\u8BDD\u6216\u65E0\u6743\u8BBF\u95EE");
+      const visible = filterRemoteConversation(target, caller, getPolicy(caller)).messages;
+      const message = visible.find((m, index) => String(m?.id || "msg-" + index) === messageId);
+      if (!message) throw new Error("\u672A\u627E\u5230\u6307\u5B9A\u6D88\u606F\u6216\u65E0\u6743\u8BBF\u95EE");
+      const bytes = Buffer.from(JSON.stringify(messageProcess(message, caller)));
+      if (crypto7.createHash("sha256").update(bytes).digest("hex") !== version) {
+        throw new Error("\u5904\u7406\u8FC7\u7A0B\u5DF2\u66F4\u65B0\uFF0C\u8BF7\u5237\u65B0\u540E\u91CD\u8BD5");
+      }
+      if (!Number.isSafeInteger(offset) || offset < 0 || offset >= bytes.length) throw new Error("\u65E0\u6548\u7684\u8BFB\u53D6\u4F4D\u7F6E");
+      const chunk = bytes.subarray(offset, offset + 512 * 1024);
+      return { chunk: chunk.toString("base64"), totalBytes: bytes.length };
+    },
     resolveSessionScope: async (sessionId) => {
       const target = await readSessionById(sessionId).catch(() => null);
       if (!target) return null;
@@ -6638,6 +6758,7 @@ ${access.summaryText || "\u65E0\u6CD5\u5728\u7535\u8111\u7AEF\u81EA\u52A8\u5B89\
           recoveryPath: action?.recoveryPath ? String(action.recoveryPath) : void 0
         })
       });
+      remoteRuns.set(runId, { activities: [] });
       void executeAgentRun({
         sender,
         payload: {
@@ -6698,6 +6819,8 @@ ${access.summaryText || "\u65E0\u6CD5\u5728\u7535\u8111\u7AEF\u81EA\u52A8\u5B89\
               createdAt: (/* @__PURE__ */ new Date()).toISOString(),
               runId,
               taskStatus: res.result.status,
+              ...remoteRuns.get(runId),
+              ...res.result.plan?.length ? { plan: res.result.plan } : {},
               ...res.result.changes ? { changes: res.result.changes } : {}
             };
             await saveExistingSession({
@@ -6718,7 +6841,7 @@ ${access.summaryText || "\u65E0\u6CD5\u5728\u7535\u8111\u7AEF\u81EA\u52A8\u5B89\
           type: "agent-finished",
           result: { status: "error", finalText: "", reason }
         });
-      });
+      }).finally(() => remoteRuns.delete(runId));
       return { ok: true, runId };
     },
     async cancelAgent({ sessionId, runId }, caller) {

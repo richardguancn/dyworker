@@ -16,6 +16,7 @@
 		54BB6EAE6CA10807A4293C49 /* DeviceSecurityManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 16252B1CB3C8B950E74FD337 /* DeviceSecurityManager.swift */; };
 		D4321C2F9F9E429DF0CBB047 /* KeychainStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8D763E7E109472414DCF390F /* KeychainStore.swift */; };
 		DF79AEF86319470679C61C10 /* AppStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = FAC14CC81B05784599BBC003 /* AppStore.swift */; };
+		7302814E2AB3009D16A91450 /* TaskAlerts.swift in Sources */ = {isa = PBXBuildFile; fileRef = 16F05AE55897C4B18DDECCC1 /* TaskAlerts.swift */; };
 		7BB88D6CE4D978609490C3CD /* FilePreviewCategory.swift in Sources */ = {isa = PBXBuildFile; fileRef = B120E013FCA9D7B4EAD4C02D /* FilePreviewCategory.swift */; };
 		DD9A69CAF0D6BE47E42F47C6 /* FilePreviewSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB9640BE6B18EB08A66AE0AD /* FilePreviewSheet.swift */; };
 		C987F4C389A9DD38F604D629 /* PDFDocumentPreviewView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 46924222C9E1D3DFF49F3DD1 /* PDFDocumentPreviewView.swift */; };
@@ -26,13 +27,17 @@
 		B9A58E5ED0B18F5D0171FF23 /* PairingSheetView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 70499422391AB62749D4C49F /* PairingSheetView.swift */; };
 		288B1F101EFFC636B4068E32 /* QRScannerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = CED34B0F20800B7FF2F24020 /* QRScannerView.swift */; };
 		90A04A2DEF38D8E0E59731F4 /* ChatDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D4F32E719DB260779B36B4EC /* ChatDetailView.swift */; };
+		A4EB7DE281EC77BDF60ED611 /* ModelControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1B146158CE7EE664523C6E5 /* ModelControls.swift */; };
+		68A561DBDE2F2C9BD6BCFE8B /* ProcessTimeline.swift in Sources */ = {isa = PBXBuildFile; fileRef = 19AE91B7D35ED40F9FBC4F81 /* ProcessTimeline.swift */; };
 		06E3CCF1133D46A0E56211F3 /* SessionsListView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 28434A65D327E488AF213C36 /* SessionsListView.swift */; };
+		CB2E9BF64EB5510011FEECAF /* VoiceInput.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2FFF200D52D00B87C38AAB93 /* VoiceInput.swift */; };
 		0912875054AF6F8F40FE685F /* DYWorkerLoadingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 320B165C7BE7BDACA68F6172 /* DYWorkerLoadingView.swift */; };
 		F0753598F71AA234DD0274C1 /* CodeSyntaxHighlighter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 97CAB9C8F51A844B41EFACDE /* CodeSyntaxHighlighter.swift */; };
 		6F624D6F7EEFFFB73F907E00 /* EChartsWebView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4BCB1BC8E0A58FB6759A82C5 /* EChartsWebView.swift */; };
 		AE5976DDDB9DC9D6F13C8EA6 /* MarkdownContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 26C32F329B9534EF4E8426D9 /* MarkdownContentView.swift */; };
 		FBFA6637C65B47875510A9B5 /* MarkdownParser.swift in Sources */ = {isa = PBXBuildFile; fileRef = ABA31896F75A66D6619D740A /* MarkdownParser.swift */; };
 		CB1DE5BB3BC4AE2935B31F21 /* SecurityOverlays.swift in Sources */ = {isa = PBXBuildFile; fileRef = BD59EE4DF7ADC3920006C02E /* SecurityOverlays.swift */; };
+		B482B3CEBB03952824C5A247 /* Send.wav in Resources */ = {isa = PBXBuildFile; fileRef = F82C844E1C0BE3DBE73DFDC6 /* Send.wav */; };
 		B877D609FC7F736158985D18 /* echarts.min.js in Resources */ = {isa = PBXBuildFile; fileRef = 3DB2829C6B53F94848AECA4D /* echarts.min.js */; };
 /* End PBXBuildFile section */
 
@@ -49,6 +54,7 @@
 		16252B1CB3C8B950E74FD337 /* DeviceSecurityManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "DeviceSecurityManager.swift"; path = "DYWorkerMobile/Core/Security/DeviceSecurityManager.swift"; sourceTree = "<group>"; };
 		8D763E7E109472414DCF390F /* KeychainStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "KeychainStore.swift"; path = "DYWorkerMobile/Core/Storage/KeychainStore.swift"; sourceTree = "<group>"; };
 		FAC14CC81B05784599BBC003 /* AppStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "AppStore.swift"; path = "DYWorkerMobile/Core/Store/AppStore.swift"; sourceTree = "<group>"; };
+		16F05AE55897C4B18DDECCC1 /* TaskAlerts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "TaskAlerts.swift"; path = "DYWorkerMobile/Core/Store/TaskAlerts.swift"; sourceTree = "<group>"; };
 		B120E013FCA9D7B4EAD4C02D /* FilePreviewCategory.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "FilePreviewCategory.swift"; path = "DYWorkerMobile/Features/Files/FilePreviewCategory.swift"; sourceTree = "<group>"; };
 		BB9640BE6B18EB08A66AE0AD /* FilePreviewSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "FilePreviewSheet.swift"; path = "DYWorkerMobile/Features/Files/FilePreviewSheet.swift"; sourceTree = "<group>"; };
 		46924222C9E1D3DFF49F3DD1 /* PDFDocumentPreviewView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "PDFDocumentPreviewView.swift"; path = "DYWorkerMobile/Features/Files/PDFDocumentPreviewView.swift"; sourceTree = "<group>"; };
@@ -59,13 +65,17 @@
 		70499422391AB62749D4C49F /* PairingSheetView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "PairingSheetView.swift"; path = "DYWorkerMobile/Features/Pairing/PairingSheetView.swift"; sourceTree = "<group>"; };
 		CED34B0F20800B7FF2F24020 /* QRScannerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "QRScannerView.swift"; path = "DYWorkerMobile/Features/Pairing/QRScannerView.swift"; sourceTree = "<group>"; };
 		D4F32E719DB260779B36B4EC /* ChatDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "ChatDetailView.swift"; path = "DYWorkerMobile/Features/Sessions/ChatDetailView.swift"; sourceTree = "<group>"; };
+		E1B146158CE7EE664523C6E5 /* ModelControls.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "ModelControls.swift"; path = "DYWorkerMobile/Features/Sessions/ModelControls.swift"; sourceTree = "<group>"; };
+		19AE91B7D35ED40F9FBC4F81 /* ProcessTimeline.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "ProcessTimeline.swift"; path = "DYWorkerMobile/Features/Sessions/ProcessTimeline.swift"; sourceTree = "<group>"; };
 		28434A65D327E488AF213C36 /* SessionsListView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SessionsListView.swift"; path = "DYWorkerMobile/Features/Sessions/SessionsListView.swift"; sourceTree = "<group>"; };
+		2FFF200D52D00B87C38AAB93 /* VoiceInput.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "VoiceInput.swift"; path = "DYWorkerMobile/Features/Sessions/VoiceInput.swift"; sourceTree = "<group>"; };
 		320B165C7BE7BDACA68F6172 /* DYWorkerLoadingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "DYWorkerLoadingView.swift"; path = "DYWorkerMobile/Features/Shared/DYWorkerLoadingView.swift"; sourceTree = "<group>"; };
 		97CAB9C8F51A844B41EFACDE /* CodeSyntaxHighlighter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "CodeSyntaxHighlighter.swift"; path = "DYWorkerMobile/Features/Shared/Markdown/CodeSyntaxHighlighter.swift"; sourceTree = "<group>"; };
 		4BCB1BC8E0A58FB6759A82C5 /* EChartsWebView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "EChartsWebView.swift"; path = "DYWorkerMobile/Features/Shared/Markdown/EChartsWebView.swift"; sourceTree = "<group>"; };
 		26C32F329B9534EF4E8426D9 /* MarkdownContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MarkdownContentView.swift"; path = "DYWorkerMobile/Features/Shared/Markdown/MarkdownContentView.swift"; sourceTree = "<group>"; };
 		ABA31896F75A66D6619D740A /* MarkdownParser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MarkdownParser.swift"; path = "DYWorkerMobile/Features/Shared/Markdown/MarkdownParser.swift"; sourceTree = "<group>"; };
 		BD59EE4DF7ADC3920006C02E /* SecurityOverlays.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SecurityOverlays.swift"; path = "DYWorkerMobile/Features/Shared/SecurityOverlays.swift"; sourceTree = "<group>"; };
+		F82C844E1C0BE3DBE73DFDC6 /* Send.wav */ = {isa = PBXFileReference; lastKnownFileType = audio.wav; name = "Send.wav"; path = "DYWorkerMobile/Resources/Send.wav"; sourceTree = "<group>"; };
 		3DB2829C6B53F94848AECA4D /* echarts.min.js */ = {isa = PBXFileReference; lastKnownFileType = text; name = "echarts.min.js"; path = "DYWorkerMobile/Resources/WebAssets/echarts.min.js"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
@@ -101,6 +111,7 @@
 				16252B1CB3C8B950E74FD337 /* DeviceSecurityManager.swift */,
 				8D763E7E109472414DCF390F /* KeychainStore.swift */,
 				FAC14CC81B05784599BBC003 /* AppStore.swift */,
+				16F05AE55897C4B18DDECCC1 /* TaskAlerts.swift */,
 				B120E013FCA9D7B4EAD4C02D /* FilePreviewCategory.swift */,
 				BB9640BE6B18EB08A66AE0AD /* FilePreviewSheet.swift */,
 				46924222C9E1D3DFF49F3DD1 /* PDFDocumentPreviewView.swift */,
@@ -111,13 +122,17 @@
 				70499422391AB62749D4C49F /* PairingSheetView.swift */,
 				CED34B0F20800B7FF2F24020 /* QRScannerView.swift */,
 				D4F32E719DB260779B36B4EC /* ChatDetailView.swift */,
+				E1B146158CE7EE664523C6E5 /* ModelControls.swift */,
+				19AE91B7D35ED40F9FBC4F81 /* ProcessTimeline.swift */,
 				28434A65D327E488AF213C36 /* SessionsListView.swift */,
+				2FFF200D52D00B87C38AAB93 /* VoiceInput.swift */,
 				320B165C7BE7BDACA68F6172 /* DYWorkerLoadingView.swift */,
 				97CAB9C8F51A844B41EFACDE /* CodeSyntaxHighlighter.swift */,
 				4BCB1BC8E0A58FB6759A82C5 /* EChartsWebView.swift */,
 				26C32F329B9534EF4E8426D9 /* MarkdownContentView.swift */,
 				ABA31896F75A66D6619D740A /* MarkdownParser.swift */,
 				BD59EE4DF7ADC3920006C02E /* SecurityOverlays.swift */,
+				F82C844E1C0BE3DBE73DFDC6 /* Send.wav */,
 				3DB2829C6B53F94848AECA4D /* echarts.min.js */,
 			);
 			name = Sources;
@@ -184,6 +199,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				0C6629C9742F5119A6A728C2 /* Assets.xcassets in Resources */,
+				B482B3CEBB03952824C5A247 /* Send.wav in Resources */,
 				B877D609FC7F736158985D18 /* echarts.min.js in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -204,6 +220,7 @@
 				54BB6EAE6CA10807A4293C49 /* DeviceSecurityManager.swift in Sources */,
 				D4321C2F9F9E429DF0CBB047 /* KeychainStore.swift in Sources */,
 				DF79AEF86319470679C61C10 /* AppStore.swift in Sources */,
+				7302814E2AB3009D16A91450 /* TaskAlerts.swift in Sources */,
 				7BB88D6CE4D978609490C3CD /* FilePreviewCategory.swift in Sources */,
 				DD9A69CAF0D6BE47E42F47C6 /* FilePreviewSheet.swift in Sources */,
 				C987F4C389A9DD38F604D629 /* PDFDocumentPreviewView.swift in Sources */,
@@ -214,7 +231,10 @@
 				B9A58E5ED0B18F5D0171FF23 /* PairingSheetView.swift in Sources */,
 				288B1F101EFFC636B4068E32 /* QRScannerView.swift in Sources */,
 				90A04A2DEF38D8E0E59731F4 /* ChatDetailView.swift in Sources */,
+				A4EB7DE281EC77BDF60ED611 /* ModelControls.swift in Sources */,
+				68A561DBDE2F2C9BD6BCFE8B /* ProcessTimeline.swift in Sources */,
 				06E3CCF1133D46A0E56211F3 /* SessionsListView.swift in Sources */,
+				CB2E9BF64EB5510011FEECAF /* VoiceInput.swift in Sources */,
 				0912875054AF6F8F40FE685F /* DYWorkerLoadingView.swift in Sources */,
 				F0753598F71AA234DD0274C1 /* CodeSyntaxHighlighter.swift in Sources */,
 				6F624D6F7EEFFFB73F907E00 /* EChartsWebView.swift in Sources */,
@@ -270,6 +290,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = DYWorkerMobile/App/DYWorkerMobile.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_TEAM = FB2LB8L36P;
@@ -291,6 +312,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = DYWorkerMobile/App/DYWorkerMobile.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_TEAM = FB2LB8L36P;

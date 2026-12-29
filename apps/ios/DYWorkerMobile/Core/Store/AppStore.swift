@@ -19,6 +19,7 @@ final class AppStore {
     var inboxItems: [InboxEntry] = []
     var isDemoMode = false
     var showPairingSheet = false
+    var notificationSessionId: String?
     var bannerMessage: String?
     var pendingApprovalMessage: String = ""
     var pendingDeviceFingerprint: String?
@@ -203,6 +204,7 @@ final class AppStore {
     }
 
     func logoutIam() async {
+        await registerNotifications(token: "")
         await iamAuth.logout()
         accountHosts = []
         wipeLocalCachedData(removeActiveHost: true)
@@ -375,13 +377,20 @@ final class AppStore {
         }
     }
 
+    func registerNotifications(token: String) async {
+        guard !isDemoMode, status.isOnline, hostInfo?.supportsPush == true else { return }
+        _ = try? await client.call("notifications.register", params: ["token": token], timeoutSeconds: 4)
+    }
+
     func fetchHostInfo() async {
         guard !isDemoMode else { return }
         let requestHostId = activeHostId
         do {
             let result = try await client.call("host.info")
             if let info: HostInfo = decodeDict(result) {
+                guard activeHostId == requestHostId else { return }
                 hostInfo = info
+                await registerNotifications(token: TaskAlerts.shared.deviceToken)
             } else {
                 bannerMessage = "主机信息格式异常，请更新桌面版 DYWorker 后重试"
             }
@@ -414,6 +423,29 @@ final class AppStore {
         }
     }
 
+    func fetchProcess(sessionId: String, messageId: String, version: String) async throws -> MessageProcess {
+        let host = activeHostId
+        var bytes = Data()
+        var total: Int?
+        repeat {
+            try Task.checkCancellation()
+            guard host == activeHostId, !isDemoMode else { throw RelayClientError.notConnected }
+            let response = try await client.call("sessions.process", params: [
+                "sessionId": sessionId, "messageId": messageId, "version": version, "offset": bytes.count
+            ])
+            guard host == activeHostId, let size = response["totalBytes"] as? Int,
+                  total == nil || total == size, let raw = response["chunk"] as? String,
+                  let chunk = Data(base64Encoded: raw), !chunk.isEmpty, bytes.count + chunk.count <= size
+            else { throw RelayClientError.serverError("处理过程读取不完整，请重试") }
+            total = size
+            bytes.append(chunk)
+        } while total != bytes.count
+        return try await Task.detached(priority: .userInitiated) { [bytes] in
+            try JSONDecoder().decode(MessageProcess.self, from: bytes)
+        }.value
+    }
+
+    @discardableResult
     func fetchSessionDetail(_ sessionId: String) async -> SessionDetail? {
         if isDemoMode { return sessionDetails[sessionId] }
         let requestHostId = activeHostId
@@ -435,7 +467,9 @@ final class AppStore {
                         if (localMsg.reasoning?.count ?? 0) >= (serverDetail.messages[sIdx].reasoning?.count ?? 0) {
                             serverDetail.messages[sIdx].reasoning = localMsg.reasoning
                         }
-                        if localMsg.activities.count >= serverDetail.messages[sIdx].activities.count {
+                        if let plan = localMsg.plan { serverDetail.messages[sIdx].plan = plan }
+                        if localMsg.activities.count >= serverDetail.messages[sIdx].effectiveActivityCount {
+                            serverDetail.messages[sIdx].processVersion = nil
                             serverDetail.messages[sIdx].activities = localMsg.activities
                             serverDetail.messages[sIdx].totalActivities = max(serverDetail.messages[sIdx].totalActivities ?? 0, localMsg.totalActivities ?? 0)
                         }
@@ -508,8 +542,17 @@ final class AppStore {
         return nil
     }
 
+    func listModels(sessionId: String) async -> ModelCatalog? {
+        guard !isDemoMode, status.isOnline, sessionDetails[sessionId]?.modelCatalog != nil else { return nil }
+        let host = activeHostId
+        guard let result = try? await client.call("sessions.models", params: ["sessionId": sessionId]),
+              host == activeHostId else { return nil }
+        return decodeDict(result)
+    }
+
     @discardableResult
-    func sendPrompt(sessionId: String, prompt: String, attachments: [UploadAttachment] = []) async -> Bool {
+    func sendPrompt(sessionId: String, prompt: String, attachments: [UploadAttachment] = [],
+                    modelChoice: ModelCatalog.Choice? = nil) async -> Bool {
         let now = ISO8601DateFormatter().string(from: Date())
         let fallbackText: String
         if attachments.count == 1 {
@@ -599,6 +642,12 @@ final class AppStore {
         }
 
         if isDemoMode {
+            if let modelChoice {
+                var catalog = sessionDetails[sessionId]?.modelCatalog ?? .demo
+                catalog.select(modelChoice)
+                sessionDetails[sessionId]?.modelCatalog = catalog
+            }
+            MessageSound.sent()
             await simulateDemoReply(sessionId: sessionId, prompt: prompt.isEmpty ? fallbackText : prompt)
             return true
         }
@@ -609,6 +658,9 @@ final class AppStore {
                 "prompt": prompt,
                 "clientRequestId": msgId,
             ]
+            if let modelChoice {
+                params["modelChoice"] = ["id": modelChoice.id, "effort": modelChoice.effort]
+            }
             if !attachments.isEmpty {
                 let rawAttachments = attachments.map { ($0.name, $0.mimeType, $0.data) }
                 let encoded = await Task.detached(priority: .userInitiated) {
@@ -627,6 +679,11 @@ final class AppStore {
                 params: params,
                 timeoutSeconds: attachments.isEmpty ? 20 : 60
             )
+            if let modelChoice, var catalog = sessionDetails[sessionId]?.modelCatalog {
+                catalog.select(modelChoice)
+                sessionDetails[sessionId]?.modelCatalog = catalog
+            }
+            MessageSound.sent()
             if let runId = result["runId"] as? String {
                 ensureStreamingAssistantMessage(sessionId: sessionId, runId: runId)
             }
@@ -659,8 +716,10 @@ final class AppStore {
         if isDemoMode {
             if var detail = sessionDetails[sessionId] {
                 detail.running = false
+                detail.activeRunId = nil
                 sessionDetails[sessionId] = detail
             }
+            if let idx = sessions.firstIndex(where: { $0.id == sessionId }) { sessions[idx].running = false }
             return
         }
         let res = try? await client.call("agent.cancel", params: ["sessionId": sessionId])
@@ -1130,12 +1189,20 @@ final class AppStore {
             }
         case "inbox.updated":
             Task { await fetchInbox() }
+        case "task.completed":
+            if let host = activeHostId, let session = data["sessionId"] as? String, let run = data["runId"] as? String {
+                TaskAlerts.shared.completed(hostId: host, sessionId: session, runId: run)
+            }
         case "agent.event":
             guard let sessionId = data["sessionId"] as? String,
                   let runId = data["runId"] as? String,
                   let event = data["event"] as? [String: Any],
                   let type = event["type"] as? String
             else { return }
+            if type == "agent-finished", data["pushPending"] as? Bool != true,
+               let host = activeHostId, let result = event["result"] as? [String: Any], result["status"] as? String == "done" {
+                TaskAlerts.shared.completed(hostId: host, sessionId: sessionId, runId: runId)
+            }
             applyAgentEvent(sessionId: sessionId, runId: runId, type: type, event: event)
         case "security.reauthRequired":
             reauthRequired = true
@@ -1192,7 +1259,24 @@ final class AppStore {
             ensureStreamingAssistantMessage(sessionId: sessionId, runId: runId)
             detail = sessionDetails[sessionId] ?? detail
             if let idx = detail.messages.lastIndex(where: { $0.role == "assistant" && $0.runId == runId }) {
-                detail.messages[idx].reasoning = (event["text"] as? String) ?? detail.messages[idx].reasoning
+                if let text = event["text"] as? String {
+                    detail.messages[idx].reasoning = text
+                    if let i = detail.messages[idx].activities.lastIndex(where: { $0.kind == "thinking" && $0.status == "running" }) {
+                        detail.messages[idx].activities[i].detail = text
+                    }
+                }
+            }
+        case "plan-update", "context-compacted":
+            ensureStreamingAssistantMessage(sessionId: sessionId, runId: runId)
+            detail = sessionDetails[sessionId] ?? detail
+            if let idx = detail.messages.lastIndex(where: { $0.role == "assistant" && $0.runId == runId }) {
+                if type == "plan-update", let raw = event["steps"] {
+                    detail.messages[idx].plan = decodeObject(raw)
+                } else if type == "context-compacted" {
+                    detail.messages[idx].activities.append(ActivityItem(
+                        id: UUID().uuidString, kind: "commentary", title: "上下文已压缩",
+                        detail: event["summary"] as? String, status: "success"))
+                }
             }
         case "activity":
             ensureStreamingAssistantMessage(sessionId: sessionId, runId: runId)
@@ -1200,24 +1284,16 @@ final class AppStore {
             if let idx = detail.messages.lastIndex(where: { $0.role == "assistant" && $0.runId == runId }),
                let raw = event["activity"] ?? event["item"],
                let act: ActivityItem = decodeObject(raw) {
-                detail.messages[idx].activities.removeAll { $0.id == act.id }
-                detail.messages[idx].activities.append(act)
+                detail.messages[idx].activities.upsertActivity(act)
                 detail.messages[idx].totalActivities = max(detail.messages[idx].totalActivities ?? 0, detail.messages[idx].activities.count)
             }
         case "activity-update":
             if let idx = detail.messages.lastIndex(where: { $0.role == "assistant" && $0.runId == runId }) {
                 if let raw = event["activity"] ?? event["item"],
-                   let act: ActivityItem = decodeObject(raw),
-                   let aIdx = detail.messages[idx].activities.firstIndex(where: { $0.id == act.id }) {
-                    detail.messages[idx].activities[aIdx] = act
-                } else if let actId = event["id"] as? String,
-                          let aIdx = detail.messages[idx].activities.firstIndex(where: { $0.id == actId }) {
-                    if let statusStr = event["status"] as? String {
-                        detail.messages[idx].activities[aIdx].status = statusStr
-                    }
-                    if let detailStr = event["detail"] as? String {
-                        detail.messages[idx].activities[aIdx].detail = detailStr
-                    }
+                   let act: ActivityItem = decodeObject(raw) {
+                    detail.messages[idx].activities.upsertActivity(act)
+                } else if let id = event["id"] as? String {
+                    detail.messages[idx].activities.updateActivity(id, event: event)
                 }
             }
         case "approval-request":
@@ -1259,10 +1335,6 @@ final class AppStore {
                 }
             }
         case "agent-finished":
-            detail.running = false
-            if detail.activeRunId == runId {
-                detail.activeRunId = nil
-            }
             var latestPreview = ""
             if let res = event["result"] as? [String: Any] {
                 let finalText = (res["finalText"] as? String) ?? ""
@@ -1287,6 +1359,14 @@ final class AppStore {
                     }
                     latestPreview = formatted
                 }
+            }
+            // 上面的占位消息可能重新读入运行中的快照，收尾时以最新事件为准。
+            detail.running = false
+            if detail.activeRunId == runId { detail.activeRunId = nil }
+            if let raw = (event["result"] as? [String: Any])?["plan"],
+               let plan: [ProcessPlanStep] = decodeObject(raw), !plan.isEmpty,
+               let idx = detail.messages.lastIndex(where: { $0.role == "assistant" && $0.runId == runId }) {
+                detail.messages[idx].plan = plan
             }
             if let sIdx = sessions.firstIndex(where: { $0.id == sessionId }) {
                 sessions[sIdx].running = false
@@ -1498,9 +1578,11 @@ final class AppStore {
     private func simulateDemoReply(sessionId: String, prompt: String) async {
         let runId = "demo-\(UUID().uuidString.prefix(6))"
         ensureStreamingAssistantMessage(sessionId: sessionId, runId: runId)
+        sessionDetails[sessionId]?.activeRunId = runId
         let reply = "【演示回复】已收到你的指令：「\(prompt)」。\n\n配对桌面版 DYWorker 后，这里会实时流式同步电脑上的执行步骤、审批请求与生成的文件。"
         var current = ""
         for ch in reply {
+            guard sessionDetails[sessionId]?.activeRunId == runId else { return }
             current.append(ch)
             if var detail = sessionDetails[sessionId],
                let idx = detail.messages.lastIndex(where: { $0.runId == runId && $0.role == "assistant" }) {
@@ -1509,14 +1591,14 @@ final class AppStore {
             }
             try? await Task.sleep(for: .milliseconds(18))
         }
-        if var detail = sessionDetails[sessionId] {
-            detail.running = false
-            sessionDetails[sessionId] = detail
-        }
+        guard sessionDetails[sessionId]?.activeRunId == runId else { return }
+        sessionDetails[sessionId]?.running = false
+        sessionDetails[sessionId]?.activeRunId = nil
         if let idx = sessions.firstIndex(where: { $0.id == sessionId }) {
             sessions[idx].running = false
             sessions[idx].preview = reply
         }
+        TaskAlerts.shared.completed(hostId: "demo-host", sessionId: sessionId, runId: runId)
     }
 
     private func demoFiles(relativePath: String) -> [WorkspaceFileEntry] {

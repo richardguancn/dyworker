@@ -456,6 +456,8 @@ export interface RemoteRelayDeps {
   // 领域能力注入（所有远程 RPC 的真实执行端，均接收 caller 上下文做权限裁剪与复核）
   getHostInfo: (caller?: RemoteCallerContext) => Promise<any>;
   listSessions: (caller?: RemoteCallerContext) => Promise<any[]>;
+  observeAgentEvent?: (runId: string, event: any) => void;
+  readProcess?: (sessionId: string, messageId: string, version: string, offset: number, caller?: RemoteCallerContext) => Promise<any>;
   listSessionModels?: (sessionId: string, caller?: RemoteCallerContext) => Promise<any>;
   getSession: (sessionId: string, caller?: RemoteCallerContext) => Promise<any | null>;
   createSession: (params: { workspacePath: string; title?: string }, caller?: RemoteCallerContext) => Promise<any>;
@@ -1313,6 +1315,7 @@ export function createRemoteRelayManager(deps: RemoteRelayDeps) {
       case "notifications.register":
       case "sessions.list":
       case "sessions.get":
+      case "sessions.process":
       case "inbox.list":
         return "viewSessions";
       case "sessions.create":
@@ -1411,6 +1414,12 @@ export function createRemoteRelayManager(deps: RemoteRelayDeps) {
         const sessionId = String(params?.sessionId || "").trim();
         if (!sessionId || !deps.listSessionModels) throw new Error("无法读取会话模型");
         return deps.listSessionModels(sessionId, caller);
+      }
+      case "sessions.process": {
+        const sessionId = String(params?.sessionId || "").trim();
+        const messageId = String(params?.messageId || "").trim();
+        if (!sessionId || !messageId || !deps.readProcess) throw new Error("无法读取处理过程");
+        return deps.readProcess(sessionId, messageId, params.version, params.offset, caller);
       }
       case "sessions.get": {
         const sessionId = String(params?.sessionId || "").trim();
@@ -2716,6 +2725,7 @@ export function createRemoteRelayManager(deps: RemoteRelayDeps) {
     emitAgentEvent: (sessionId: string, runId: string, event: any) => {
       // 过滤高频/仅桌面调试的 trace 大体积包，保留手机端所需的实时事件
       if (!event || event.type === "trace") return;
+      deps.observeAgentEvent?.(runId, event);
       void (async () => {
         const scope = deps.resolveSessionScope
           ? await Promise.resolve(deps.resolveSessionScope(sessionId)).catch(() => null)

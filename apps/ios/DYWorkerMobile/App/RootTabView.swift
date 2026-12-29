@@ -26,6 +26,22 @@ struct RootTabView: View {
                 }
                 .tag(2)
         }
+        .overlay(alignment: .top) {
+            if let task = TaskAlerts.shared.foregroundNotice {
+                Button {
+                    TaskAlerts.shared.foregroundNotice = nil
+                    TaskAlerts.shared.requestedTask = task
+                } label: {
+                    Label("任务已完成 · 查看结果", systemImage: "checkmark.circle.fill")
+                        .font(.subheadline.weight(.medium))
+                        .padding(.horizontal, 16).padding(.vertical, 12)
+                        .background(.regularMaterial, in: Capsule())
+                        .shadow(color: .black.opacity(0.12), radius: 6, y: 3)
+                }.padding(.top, 8)
+            }
+        }
+        .onChange(of: TaskAlerts.shared.requestedTask, initial: true) { _, _ in openNotification() }
+        .onChange(of: store.sessions) { _, _ in openNotification() }
         .sheet(isPresented: $bindableStore.showPairingSheet) {
             PairingSheetView()
                 .environment(store)
@@ -38,6 +54,15 @@ struct RootTabView: View {
         } message: {
             Text(store.bannerMessage ?? "")
         }
+    }
+
+    private func openNotification() {
+        guard let task = TaskAlerts.shared.requestedTask,
+              let host = store.isDemoMode ? "demo-host" : store.activeHostId,
+              let session = store.sessions.first(where: { TaskAlerts.tag(host + ":" + $0.id) == task }) else { return }
+        TaskAlerts.shared.requestedTask = nil
+        selectedTab = 0
+        store.notificationSessionId = session.id
     }
 }
 

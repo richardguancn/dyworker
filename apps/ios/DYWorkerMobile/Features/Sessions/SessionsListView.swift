@@ -99,6 +99,11 @@ struct SessionsListView: View {
                     }
                 }
             }
+            .onChange(of: store.notificationSessionId, initial: true) { _, id in
+                guard let id else { return }
+                navigationPath = NavigationPath([id])
+                store.notificationSessionId = nil
+            }
             .navigationDestination(for: String.self) { sessionId in
                 ChatDetailView(sessionId: sessionId)
             }

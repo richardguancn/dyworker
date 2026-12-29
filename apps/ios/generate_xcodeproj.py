@@ -22,7 +22,7 @@ for root, _, files in os.walk(SRC_DIR):
 swift_files.sort()
 
 web_assets_dir = os.path.join(SRC_DIR, "Resources", "WebAssets")
-web_asset_files = []
+resource_files = [("DYWorkerMobile/Resources/Send.wav", "Send.wav")]
 if os.path.isdir(web_assets_dir):
     for f in sorted(os.listdir(web_assets_dir)):
         if f.startswith(".") or f == ".DS_Store":
@@ -30,7 +30,7 @@ if os.path.isdir(web_assets_dir):
         full = os.path.join(web_assets_dir, f)
         if os.path.isfile(full):
             rel = os.path.relpath(full, BASE_DIR)
-            web_asset_files.append((rel, f))
+            resource_files.append((rel, f))
 
 file_refs = []
 build_files = []
@@ -50,12 +50,12 @@ for rel, name in swift_files:
     source_build_ids.append(f"\t\t\t\t{b_id} /* {name} in Sources */,")
     group_children_ids.append(f"\t\t\t\t{f_id} /* {name} */,")
 
-for rel, name in web_asset_files:
+for rel, name in resource_files:
     f_id = make_id(f"FILEREF:{rel}")
     b_id = make_id(f"BUILDFILE:{rel}")
-    # 使用 text 类型避免 Xcode 把 .js 当作待编译源码
+    resource_type = "audio.wav" if name.endswith(".wav") else "text"
     file_refs.append(
-        f'\t\t{f_id} /* {name} */ = {{isa = PBXFileReference; lastKnownFileType = text; name = "{name}"; path = "{rel}"; sourceTree = "<group>"; }};'
+        f'\t\t{f_id} /* {name} */ = {{isa = PBXFileReference; lastKnownFileType = {resource_type}; name = "{name}"; path = "{rel}"; sourceTree = "<group>"; }};'
     )
     build_files.append(
         f"\t\t{b_id} /* {name} in Resources */ = {{isa = PBXBuildFile; fileRef = {f_id} /* {name} */; }};"
@@ -251,6 +251,7 @@ pbxproj = f"""// !$*UTF8*$!
 			isa = XCBuildConfiguration;
 			buildSettings = {{
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = DYWorkerMobile/App/DYWorkerMobile.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_TEAM = FB2LB8L36P;
@@ -272,6 +273,7 @@ pbxproj = f"""// !$*UTF8*$!
 			isa = XCBuildConfiguration;
 			buildSettings = {{
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = DYWorkerMobile/App/DYWorkerMobile.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_TEAM = FB2LB8L36P;
@@ -319,4 +321,4 @@ pbxproj = f"""// !$*UTF8*$!
 pbx_path = os.path.join(PROJ_DIR, "project.pbxproj")
 with open(pbx_path, "w", encoding="utf-8") as f:
     f.write(pbxproj)
-print(f"Generated {pbx_path} with {len(swift_files)} Swift source files and {len(web_asset_files)} web asset(s).")
+print(f"Generated {pbx_path} with {len(swift_files)} Swift source files and {len(resource_files)} resource(s).")

@@ -18,6 +18,11 @@ enum IAMAuthError: LocalizedError {
     }
 }
 
+private struct IAMLoginDefaults: Codable {
+    let issuer: String
+    let clientId: String
+}
+
 private struct StoredIAMSession: Codable {
     let issuer: String
     let clientId: String
@@ -33,6 +38,7 @@ private struct StoredIAMSession: Codable {
 @MainActor
 final class IAMAuthManager: NSObject, ASWebAuthenticationPresentationContextProviding {
     private static let keychainAccount = "dyworker.iam.session.v1"
+    private static let defaultsAccount = "dyworker.iam.loginDefaults.v1"
     private static let callbackScheme = "dyworker"
     private static let redirectUri = "dyworker://oauth/callback"
 
@@ -68,19 +74,41 @@ final class IAMAuthManager: NSObject, ASWebAuthenticationPresentationContextProv
         return comps.url?.absoluteString ?? ""
     }
 
+    // 独立保存上一次成功使用的两项登录设置，不保留账号、令牌或自定义中继。
+    private func rememberLoginDefaults() {
+        guard !issuer.isEmpty, !clientId.isEmpty,
+              let url = URLComponents(string: issuer),
+              url.user == nil, url.password == nil, url.query == nil, url.fragment == nil,
+              let data = try? JSONEncoder().encode(IAMLoginDefaults(issuer: issuer, clientId: clientId))
+        else { return }
+        KeychainStore.save(data, account: Self.defaultsAccount)
+    }
+
     private func load() {
+        if let data = KeychainStore.load(account: Self.defaultsAccount),
+           let saved = try? JSONDecoder().decode(IAMLoginDefaults.self, from: data) {
+            issuer = saved.issuer
+            clientId = saved.clientId
+        }
         guard let data = KeychainStore.load(account: Self.keychainAccount),
               let saved = try? JSONDecoder().decode(StoredIAMSession.self, from: data)
         else { return }
+        let needsMigration = issuer != saved.issuer || clientId != saved.clientId
         issuer = saved.issuer
         clientId = saved.clientId
+        if needsMigration { rememberLoginDefaults() }
+        guard !saved.refreshToken.isEmpty ||
+            (!saved.accessToken.isEmpty && saved.expiresAt > Int64(Date().timeIntervalSince1970)) else {
+            KeychainStore.delete(account: Self.keychainAccount)
+            return
+        }
         relayUrl = saved.relayUrl
         userSub = saved.userSub
         userName = saved.userName
         accessToken = saved.accessToken
         refreshToken = saved.refreshToken
         expiresAt = saved.expiresAt
-        loggedIn = !refreshToken.isEmpty || (!accessToken.isEmpty && expiresAt > Int64(Date().timeIntervalSince1970))
+        loggedIn = true
     }
 
     private func save() {
@@ -247,6 +275,7 @@ final class IAMAuthManager: NSObject, ASWebAuthenticationPresentationContextProv
         self.userSub = (idClaims["sub"] as? String) ?? (accessClaims["sub"] as? String) ?? ""
         self.userName = (idClaims["name"] as? String) ?? (idClaims["preferred_username"] as? String) ?? self.userSub
         self.loggedIn = true
+        rememberLoginDefaults()
         save()
     }
 

@@ -1,6 +1,8 @@
 // 桌面版远程中继适配器：把 Electron 主进程的会话、代理执行、收件箱与工作区文件能力
 // 收敛适配给 ctx.remoteRelay（12 个 RPC 指令），避免把大量胶水代码堆进 main.mts。
 import crypto from "node:crypto";
+import { processActivitiesWithCommentary } from "../../../src/processCommentary.ts";
+import { appendBranchActivity, patchActivityTree } from "../../../src/lib/activity.ts";
 import { remoteModels } from "./remote-models.mts";
 import { listServerModels } from "../../../electron/agent/model-discovery.mts";
 import { settingsForSession } from "../../../electron/session-model.mts";
@@ -584,6 +586,36 @@ export function createDesktopRemoteRelayHandlers(deps: {
     };
   }
 
+  // 与电脑端使用同一套旧会话说明恢复规则。只传展示字段，绝不下发原始模型请求。
+  function messageProcess(message: any, caller?: RemoteCallerContext) {
+    const policy = getPolicy(caller);
+    const rows = Array.isArray(message.activities)
+      ? processActivitiesWithCommentary(message) : [];
+    function project(items: any[], prefix: string): any[] {
+      return items.map((item, index) => {
+        const id = String(item?.id || prefix + index);
+        return {
+          id,
+          kind: String(item?.kind || "activity"),
+          title: String(item?.title || ""),
+          detail: typeof item?.detail === "string" ? item.detail : undefined,
+          status: String(item?.status || "success"),
+          commentary: typeof item?.commentary === "string" ? item.commentary : undefined,
+          durationMs: Number.isFinite(item?.durationMs) ? item.durationMs : undefined,
+          children: Array.isArray(item?.children) ? project(item.children, id + ".") : undefined,
+        };
+      });
+    }
+    return inspectAndFilterOutgoing({
+      reasoning: message.reasoning ? String(message.reasoning) : undefined,
+      durationMs: Number.isFinite(message.durationMs) ? message.durationMs : undefined,
+      plan: Array.isArray(message.plan)
+        ? message.plan.map(step => ({ title: String(step?.title || ""), status: String(step?.status || "pending") }))
+        : undefined,
+      activities: project(rows, "activity-"),
+    }, policy);
+  }
+
   async function formatSessionDetail(session: any, caller?: RemoteCallerContext) {
     const settings = !caller || caller.effective.actions.sendMessages ? await readSettings().catch(() => null) : null;
     const catalog = settings ? (await modelsFor(settings, session, caller)).catalog : undefined;
@@ -602,9 +634,15 @@ export function createDesktopRemoteRelayHandlers(deps: {
       : { messages: Array.isArray(session?.messages) ? session.messages : [], isMixedSession: false, filteredCount: 0 };
     const allMessages = filteredRawMessages;
     const startIndex = Math.max(0, allMessages.length - 80);
+    // 控制整次会话同步的体积。大记录点开后按字节分批取全，不截断单步内容。
+    let remainingProcessBytes = 2 * 1024 * 1024;
     const messages = allMessages.slice(startIndex).map((m: any, offset: number) => {
       const msgId = String(m?.id || `msg-${startIndex + offset}`);
-      const activities = Array.isArray(m?.activities) ? m.activities : [];
+      const process = messageProcess(m, caller);
+      const encoded = JSON.stringify(process);
+      const bytes = Buffer.byteLength(encoded);
+      const deferred = bytes > Math.min(remainingProcessBytes, 256 * 1024);
+      if (!deferred) remainingProcessBytes -= bytes;
       const changes = Array.isArray(m?.changes) ? m.changes : [];
       const attachments = Array.isArray(m?.attachments) ? m.attachments : [];
       const rawText = extractMessageText(m);
@@ -615,17 +653,10 @@ export function createDesktopRemoteRelayHandlers(deps: {
         text: safeText,
         createdAt: String(m?.createdAt || new Date().toISOString()),
         runId: m?.runId ? String(m.runId) : undefined,
-        reasoning: m?.reasoning
-          ? inspectAndFilterOutgoing(String(m.reasoning).slice(0, 6000), policy)
-          : undefined,
-        totalActivities: activities.length,
-        activities: activities.slice(-60).map((a: any) => ({
-          id: String(a?.id || crypto.randomUUID()),
-          kind: String(a?.kind || "activity"),
-          title: inspectAndFilterOutgoing(String(a?.title || ""), policy),
-          detail: a?.detail ? inspectAndFilterOutgoing(String(a.detail).slice(0, 400), policy) : undefined,
-          status: String(a?.status || "success"),
-        })),
+        totalActivities: process.activities.length,
+        ...(deferred
+          ? { activities: [], processVersion: crypto.createHash("sha256").update(encoded).digest("hex") }
+          : process),
         ...(changes.length
           ? {
               changes: changes.slice(0, 30).map((c: any) => ({
@@ -685,7 +716,43 @@ export function createDesktopRemoteRelayHandlers(deps: {
     await ctx.sessions.upsert(nextSession);
   }
 
+  // 没有桌面窗口时，远程运行由这里补存回复，过程也必须与回复一起保留。
+  const remoteRuns = new Map<string, { activities: any[]; plan?: any[]; reasoning?: string }>();
   const handlers = {
+    observeAgentEvent(runId: string, event: any) {
+      const run = remoteRuns.get(runId);
+      if (!run) return;
+      if (event.type === "activity" && event.activity) {
+        const item = event.activity;
+        if (item.branch) run.activities = appendBranchActivity(run.activities, item).list;
+        else run.activities.push(item);
+      } else if (event.type === "activity-update") {
+        run.activities = patchActivityTree(run.activities, event.id, event.status, event.detail, event.durationMs, event.commentary);
+      } else if (event.type === "plan-update") {
+        run.plan = event.steps;
+      } else if (event.type === "assistant-reasoning") {
+        run.reasoning = event.text;
+      } else if (event.type === "context-compacted") {
+        run.activities.push({ id: crypto.randomUUID(), kind: "commentary", status: "success",
+          title: "上下文已压缩", detail: event.summary || "上下文已压缩，已保留继续任务所需的内容。" });
+      }
+    },
+
+    async readProcess(sessionId: string, messageId: string, version: string, offset: number, caller?: RemoteCallerContext) {
+      const target = await readSessionById(sessionId);
+      if (!target || !isSessionAllowedForCaller(target, caller)) throw new Error("未找到指定会话或无权访问");
+      const visible = filterRemoteConversation(target, caller, getPolicy(caller)).messages;
+      const message = visible.find((m, index) => String(m?.id || "msg-" + index) === messageId);
+      if (!message) throw new Error("未找到指定消息或无权访问");
+      const bytes = Buffer.from(JSON.stringify(messageProcess(message, caller)));
+      if (crypto.createHash("sha256").update(bytes).digest("hex") !== version) {
+        throw new Error("处理过程已更新，请刷新后重试");
+      }
+      if (!Number.isSafeInteger(offset) || offset < 0 || offset >= bytes.length) throw new Error("无效的读取位置");
+      const chunk = bytes.subarray(offset, offset + 512 * 1024);
+      return { chunk: chunk.toString("base64"), totalBytes: bytes.length };
+    },
+
     resolveSessionScope: async (sessionId: string) => {
       const target = await readSessionById(sessionId).catch(() => null);
       if (!target) return null;
@@ -1013,6 +1080,7 @@ export function createDesktopRemoteRelayHandlers(deps: {
         }),
       });
 
+      remoteRuns.set(runId, { activities: [] });
       void executeAgentRun({
         sender,
         payload: {
@@ -1073,6 +1141,8 @@ export function createDesktopRemoteRelayHandlers(deps: {
               createdAt: new Date().toISOString(),
               runId,
               taskStatus: res.result.status,
+              ...remoteRuns.get(runId),
+              ...(res.result.plan?.length ? { plan: res.result.plan } : {}),
               ...(res.result.changes ? { changes: res.result.changes } : {}),
             };
             await saveExistingSession({
@@ -1092,7 +1162,7 @@ export function createDesktopRemoteRelayHandlers(deps: {
           type: "agent-finished",
           result: { status: "error", finalText: "", reason },
         });
-      });
+      }).finally(() => remoteRuns.delete(runId));
 
       return { ok: true, runId };
     },

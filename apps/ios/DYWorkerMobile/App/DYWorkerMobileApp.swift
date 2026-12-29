@@ -2,6 +2,7 @@ import SwiftUI
 
 @main
 struct DYWorkerMobileApp: App {
+    @UIApplicationDelegateAdaptor(NotificationDelegate.self) private var delegate
     @Environment(\.scenePhase) private var scenePhase
     @State private var store = AppStore()
     @State private var showPrivacyCurtain = false
@@ -11,6 +12,12 @@ struct DYWorkerMobileApp: App {
             ZStack {
                 RootTabView()
                     .environment(store)
+                    .onChange(of: TaskAlerts.shared.deviceToken) { _, token in
+                        Task { await store.registerNotifications(token: token) }
+                    }
+                    .onChange(of: store.status, initial: true) { _, status in
+                        if status.isOnline { Task { await TaskAlerts.shared.enable() } }
+                    }
 
                 if store.reauthRequired && !store.isDemoMode {
                     ReauthRequiredOverlay(
