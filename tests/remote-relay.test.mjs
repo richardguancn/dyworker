@@ -438,8 +438,10 @@ test("Relay server + desktop manager + simulated iOS client full E2EE flow", asy
 
   const resolvedApprovals = [];
   const sentPrompts = [];
+  const pushes = [];
 
   const manager = createRemoteRelayManager({
+    completionPush: async (...params) => { pushes.push(params); return false; },
     stateFile: path.join(tmpDir, "remote-relay.json"),
     appVersion: "0.5.0",
     platform: "darwin",
@@ -566,9 +568,26 @@ test("Relay server + desktop manager + simulated iOS client full E2EE flow", asy
   assert.equal(pushData.event, "agent.event");
   assert.equal(pushData.data.event.text, "正在整理…");
 
+  assert.equal(hostRes.result.supportsPush, true);
+  const token = "ab".repeat(32);
+  assert.equal((await rpc("bad", "notifications.register", { token: "invalid" })).ok, false);
+  assert.equal((await rpc("register", "notifications.register", { token })).ok, true);
+  for (const status of ["paused", "cancelled", "error", "done", "done"]) {
+    manager.emitAgentEvent("s1", "run-123", { type: "agent-finished", result: { status, finalText: "private" } });
+  }
+  // 模拟苹果拒收，在线设备仍能收到一次本地提醒。
+  await waitFor(m => m.type === "envelope" && decryptJson(sharedKey, m.payload).event === "task.completed");
+  assert.equal(pushes.length, 1);
+  assert.equal(pushes[0][0], token);
+  assert.match(pushes[0][1], /^[a-f0-9]{64}$/);
+  assert.match(pushes[0][2], /^[a-f0-9]{64}$/);
+
   // 吊销设备后客户端应被踢下线
   const afterRevoke = await manager.revokeDevice("ios-dev-1");
   assert.equal(afterRevoke.devices.length, 0);
+  manager.emitAgentEvent("s1", "run-456", { type: "agent-finished", result: { status: "done" } });
+  await new Promise(r => setTimeout(r, 20));
+  assert.equal(pushes.length, 1);
   const revokedMsg = await waitFor((m) => m.type === "error" && m.code === "DEVICE_REVOKED");
   assert.equal(revokedMsg.code, "DEVICE_REVOKED");
 
@@ -734,6 +753,26 @@ test("Desktop remote relay adapter extracts content, awaits activeSessionId, fil
   assert.equal(capturedPayload.approvalMode, "interactive");
   assert.equal(capturedPayload.demoMode, false);
   assert.ok(broadcastedUpdates.some((u) => u && typeof u === "object" && u.sessionId === "s-live" && u.userMessage?.content === "继续检查"));
+
+  const catalog = detail.modelCatalog;
+  assert.doesNotMatch(JSON.stringify(catalog), /sk-default|sk-alt|https:|apiKey/);
+  const flash = catalog.choices.find(item => item.id === catalog.selectedId);
+  const alt = catalog.choices.find(item => item.name === "alt-model");
+  assert.equal(alt.efforts.length, 0);
+  const sendChoice = (id, effort) => handlers.sendAgentPrompt({
+    sessionId: "s-live", prompt: "切换模型", modelChoice: { id, effort, endpoint: "https://invalid.example" },
+  });
+  await assert.rejects(sendChoice("missing", ""), /模型配置/);
+  await assert.rejects(sendChoice(alt.id, "high"), /思考强度/);
+  await sendChoice(alt.id, "");
+  assert.equal(capturedPayload.settings.apiKey, "sk-alt");
+  assert.equal(capturedPayload.settings.model, "alt-model");
+  assert.equal((await handlers.getSession("s-live")).modelCatalog.selectedId, alt.id);
+  await sendChoice(flash.id, "max");
+  assert.equal(capturedPayload.settings.reasoningEffort, "max");
+  assert.equal(capturedPayload.settings.apiKey, "sk-default");
+  assert.equal(storedSessions.find(s => s.id === "s-live").modelSelection.reasoningEffort, "max");
+  assert.equal(storedSessions.some(s => s.id !== "s-live" && s.modelSelection), false);
 
   // 模拟 executeAgentRun 返回失败：必须向手机推送带 reason 的 agent-finished 事件
   runMock = async () => ({ ok: false, error: "模型配额不足" });

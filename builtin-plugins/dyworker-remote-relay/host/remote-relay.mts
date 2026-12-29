@@ -4,6 +4,7 @@
 // - 主动出站通过 WebSocket 连接服务中继（支持自动重连与心跳），无需公网 IP
 // - 所有业务数据经 X25519 + HKDF-SHA256 + AES-256-GCM 端到端加密（E2EE）
 // - 收敛暴露 12 个远程 RPC 指令，并将流式代理事件、会话更新、收件箱变化实时镜像给 iOS 端
+import { createCompletionPush, type CompletionPush } from "./completion-push.mts";
 import { execFile } from "node:child_process";
 import crypto from "node:crypto";
 import { promises as fs } from "node:fs";
@@ -431,6 +432,7 @@ function isBinaryMime(mime: string, filePath: string): boolean {
 }
 
 export interface RemoteRelayDeps {
+  completionPush?: CompletionPush;
   stateFile: string;
   auditFile?: string;
   appVersion: string;
@@ -454,10 +456,12 @@ export interface RemoteRelayDeps {
   // 领域能力注入（所有远程 RPC 的真实执行端，均接收 caller 上下文做权限裁剪与复核）
   getHostInfo: (caller?: RemoteCallerContext) => Promise<any>;
   listSessions: (caller?: RemoteCallerContext) => Promise<any[]>;
+  listSessionModels?: (sessionId: string, caller?: RemoteCallerContext) => Promise<any>;
   getSession: (sessionId: string, caller?: RemoteCallerContext) => Promise<any | null>;
   createSession: (params: { workspacePath: string; title?: string }, caller?: RemoteCallerContext) => Promise<any>;
   forkSafeSession?: (params: { sessionId: string; title?: string }, caller?: RemoteCallerContext) => Promise<any>;
   sendAgentPrompt: (params: {
+    modelChoice?: unknown;
     sessionId: string;
     prompt: string;
     clientRequestId?: string;
@@ -538,6 +542,10 @@ export function createRemoteRelayManager(deps: RemoteRelayDeps) {
   let pairCode: RemoteRelayPublicState["pairCode"] = null;
   let pairCodePreapproved: RemoteGrantInput | null = null;
   const onlineDevices = new Set<string>();
+  const push = deps.completionPush ?? createCompletionPush();
+  // 仅在当前主机身份内存中保存，断网后仍可通知。重新配对或撤权后不继承。
+  const pushDevices = new Map<string, { token: string; publicKey: string }>();
+  const notifiedRuns = new Set<string>();
   const sharedKeys = new Map<string, Buffer>();
   const pendingPairRequests = new Map<string, { resolve: (val: any) => void; reject: (err: Error) => void; timer: ReturnType<typeof setTimeout> }>();
   const pendingDeviceApprovals = new Map<string, RemotePendingDeviceRequest>();
@@ -764,6 +772,7 @@ export function createRemoteRelayManager(deps: RemoteRelayDeps) {
     if (secretStorageLocked || !state) return null;
     if (sub !== activeAccountSub) {
       sharedKeys.clear();
+      pushDevices.clear();
       activeAccountSub = sub;
     }
     if (sub) {
@@ -1277,7 +1286,7 @@ export function createRemoteRelayManager(deps: RemoteRelayDeps) {
   function broadcastEventToAuthorized(
     event: string,
     data: any,
-    opts?: { workspacePath?: string; requiredAction?: keyof RemoteDeviceActions },
+    opts?: { workspacePath?: string; requiredAction?: keyof RemoteDeviceActions; pushing?: Set<string> },
   ) {
     if (!connected || onlineDevices.size === 0) return;
     for (const deviceId of [...onlineDevices]) {
@@ -1291,7 +1300,8 @@ export function createRemoteRelayManager(deps: RemoteRelayDeps) {
         ? deps.sanitizeOutgoingEvent(event, data, check.caller)
         : data;
       if (sanitized === null) continue;
-      sendEncryptedRaw(deviceId, { kind: "event", event, data: sanitized });
+      const outgoing = opts?.pushing?.has(deviceId) ? { ...sanitized, pushPending: true } : sanitized;
+      sendEncryptedRaw(deviceId, { kind: "event", event, data: outgoing });
     }
   }
 
@@ -1300,6 +1310,7 @@ export function createRemoteRelayManager(deps: RemoteRelayDeps) {
       case "host.info":
       case "security.confirmReauth":
         return undefined;
+      case "notifications.register":
       case "sessions.list":
       case "sessions.get":
       case "inbox.list":
@@ -1307,6 +1318,7 @@ export function createRemoteRelayManager(deps: RemoteRelayDeps) {
       case "sessions.create":
       case "sessions.forkSafe":
         return "createSessions";
+      case "sessions.models":
       case "agent.send":
         return "sendMessages";
       case "agent.cancel":
@@ -1358,7 +1370,20 @@ export function createRemoteRelayManager(deps: RemoteRelayDeps) {
   async function dispatchRpc(method: string, params: any = {}, caller: RemoteCallerContext) {
     switch (method) {
       case "host.info":
-        return deps.getHostInfo(caller);
+        return { ...await deps.getHostInfo(caller), ...(push ? { supportsPush: true } : {}) };
+      case "notifications.register": {
+        const token = params?.token;
+        if (token === "") {
+          pushDevices.delete(caller.deviceId);
+          return { ok: true };
+        }
+        const device = getActiveIdentity()?.devices.find(d => d.deviceId === caller.deviceId);
+        if (!push || !device || typeof token !== "string" || !/^(?:[0-9a-f]{2}){16,256}$/.test(token)) {
+          throw new Error("无法注册任务提醒");
+        }
+        pushDevices.set(caller.deviceId, { token, publicKey: device.publicKey });
+        return { ok: true };
+      }
       case "security.confirmReauth": {
         if (params?.verified === true) {
           reauthRequiredDevices.delete(caller.deviceId);
@@ -1381,6 +1406,11 @@ export function createRemoteRelayManager(deps: RemoteRelayDeps) {
       case "sessions.list": {
         const sessions = await deps.listSessions(caller);
         return { sessions };
+      }
+      case "sessions.models": {
+        const sessionId = String(params?.sessionId || "").trim();
+        if (!sessionId || !deps.listSessionModels) throw new Error("无法读取会话模型");
+        return deps.listSessionModels(sessionId, caller);
       }
       case "sessions.get": {
         const sessionId = String(params?.sessionId || "").trim();
@@ -1461,6 +1491,7 @@ export function createRemoteRelayManager(deps: RemoteRelayDeps) {
         return deps.sendAgentPrompt({
           sessionId,
           prompt,
+          ...(params?.modelChoice !== undefined ? { modelChoice: params.modelChoice } : {}),
           ...(params?.clientRequestId ? { clientRequestId: String(params.clientRequestId).slice(0, 128) } : {}),
           attachments,
         }, caller);
@@ -1729,6 +1760,7 @@ export function createRemoteRelayManager(deps: RemoteRelayDeps) {
     try {
       const key = deriveSharedKey(identity.privateKeyPem, devicePublicKey);
       sharedKeys.set(deviceId, key);
+      pushDevices.delete(deviceId);
     } catch {
       return;
     }
@@ -2288,6 +2320,7 @@ export function createRemoteRelayManager(deps: RemoteRelayDeps) {
     const prevAuthKey = lastAuthKey;
 
     enabled = cfg.enabled === true;
+    if (!enabled || secretStorageLocked || policyMode === "managed-error") pushDevices.clear();
     relayUrl = String(cfg.relayUrl || "").trim();
 
     if (secretStorageLocked) {
@@ -2569,6 +2602,7 @@ export function createRemoteRelayManager(deps: RemoteRelayDeps) {
       sendEncryptedRaw(target, { kind: "event", event: "security.disconnected", data: { reason } });
       sendRaw({ type: "host.disconnectDevice", deviceId: target, reason });
     }
+    pushDevices.delete(target);
     onlineDevices.delete(target);
     auditLogger.record({
       actorSub: dev?.grant?.userSub || activeAccountSub || "",
@@ -2608,6 +2642,7 @@ export function createRemoteRelayManager(deps: RemoteRelayDeps) {
     }
     identity.devices = identity.devices.filter((d) => d.deviceId !== target);
     sharedKeys.delete(target);
+    pushDevices.delete(target);
     onlineDevices.delete(target);
     reauthRequiredDevices.delete(target);
     auditLogger.clearDeviceWindow(target);
@@ -2654,6 +2689,7 @@ export function createRemoteRelayManager(deps: RemoteRelayDeps) {
 
   async function stop() {
     stopped = true;
+    pushDevices.clear();
     offAuthChange?.();
     offAuthChange = null;
     for (const [k, waiter] of pendingPairRequests) {
@@ -2688,10 +2724,28 @@ export function createRemoteRelayManager(deps: RemoteRelayDeps) {
           // 无法确认会话归属工作区时默认拒绝推送（fail-closed）
           return;
         }
+        const pushing = new Set<string>();
+        if (push && enabled && !stopped && event.type === "agent-finished" && event.result?.status === "done") {
+          const key = sha256Hex(sessionId + ":" + runId);
+          if (notifiedRuns.has(key)) return;
+          notifiedRuns.add(key);
+          if (notifiedRuns.size > 512) notifiedRuns.delete(notifiedRuns.values().next().value);
+          for (const [deviceId, registration] of pushDevices) {
+            const check = isDeviceAuthorizedForAction(deviceId, "viewSessions", scope.workspacePath);
+            if (!check.ok || check.device.publicKey !== registration.publicKey) continue;
+            pushing.add(deviceId);
+            const task = sha256Hex(check.caller.hostId + ":" + sessionId);
+            void push(registration.token, task, key).catch(() => false).then(ok => {
+              if (ok || !onlineDevices.has(deviceId) || pushDevices.get(deviceId) !== registration) return;
+              if (!isDeviceAuthorizedForAction(deviceId, "viewSessions", scope.workspacePath).ok) return;
+              sendEncryptedRaw(deviceId, { kind: "event", event: "task.completed", data: { sessionId, runId } });
+            });
+          }
+        }
         broadcastEventToAuthorized(
           "agent.event",
           { sessionId, runId, event },
-          { workspacePath: scope.workspacePath, requiredAction: "viewSessions" },
+          { workspacePath: scope.workspacePath, requiredAction: "viewSessions", pushing },
         );
       })();
     },

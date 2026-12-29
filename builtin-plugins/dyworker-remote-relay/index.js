@@ -4,6 +4,55 @@
 import { promises as fs7 } from "node:fs";
 import path7 from "node:path";
 
+// builtin-plugins/dyworker-remote-relay/host/completion-push.mts
+import { createPrivateKey, sign } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { connect } from "node:http2";
+function createCompletionPush(env = process.env) {
+  const { DYWORKER_APNS_KEY_FILE: file, DYWORKER_APNS_KEY_ID: kid, DYWORKER_APNS_TEAM_ID: iss } = env;
+  if (!file || !kid || !iss) return;
+  const origin = env.DYWORKER_APNS_ENV === "development" ? "https://api.sandbox.push.apple.com" : "https://api.push.apple.com";
+  let jwt = "";
+  let issuedAt = 0;
+  const encode = (value) => Buffer.from(JSON.stringify(value)).toString("base64url");
+  return async (token, task, notification) => {
+    if (!/^(?:[0-9a-f]{2}){16,256}$/.test(token)) return false;
+    const now = Math.floor(Date.now() / 1e3);
+    if (!jwt || now - issuedAt >= 3e3) {
+      const key = createPrivateKey(await readFile(file));
+      const data = encode({ alg: "ES256", kid }) + "." + encode({ iss, iat: now });
+      jwt = data + "." + sign("sha256", Buffer.from(data), { key, dsaEncoding: "ieee-p1363" }).toString("base64url");
+      issuedAt = now;
+    }
+    return new Promise((resolve) => {
+      const client = connect(origin);
+      const timer = setTimeout(() => finish(false), 8e3);
+      function finish(ok) {
+        clearTimeout(timer);
+        resolve(ok);
+        client.destroy();
+      }
+      client.on("error", () => finish(false));
+      const request = client.request({
+        ":method": "POST",
+        ":path": "/3/device/" + token,
+        authorization: "bearer " + jwt,
+        "apns-topic": "com.maquesoft.dyworker.ios",
+        "apns-push-type": "alert",
+        "apns-collapse-id": notification,
+        "apns-expiration": String(now + 3600)
+      });
+      request.on("error", () => finish(false));
+      request.on("response", (headers) => finish(headers[":status"] === 200));
+      request.end(JSON.stringify({
+        aps: { alert: { title: "\u4EFB\u52A1\u5DF2\u5B8C\u6210", body: "\u8F7B\u70B9\u67E5\u770B\u7535\u8111\u7AEF\u7684\u5904\u7406\u7ED3\u679C\u3002" }, sound: "default" },
+        task,
+        notification
+      }));
+    });
+  };
+}
+
 // builtin-plugins/dyworker-remote-relay/host/remote-relay.mts
 import { execFile } from "node:child_process";
 import crypto4 from "node:crypto";
@@ -1076,6 +1125,9 @@ function createRemoteRelayManager(deps) {
   let pairCode = null;
   let pairCodePreapproved = null;
   const onlineDevices = /* @__PURE__ */ new Set();
+  const push = deps.completionPush ?? createCompletionPush();
+  const pushDevices = /* @__PURE__ */ new Map();
+  const notifiedRuns = /* @__PURE__ */ new Set();
   const sharedKeys = /* @__PURE__ */ new Map();
   const pendingPairRequests = /* @__PURE__ */ new Map();
   const pendingDeviceApprovals = /* @__PURE__ */ new Map();
@@ -1281,6 +1333,7 @@ function createRemoteRelayManager(deps) {
     if (secretStorageLocked || !state) return null;
     if (sub !== activeAccountSub) {
       sharedKeys.clear();
+      pushDevices.clear();
       activeAccountSub = sub;
     }
     if (sub) {
@@ -1305,7 +1358,7 @@ function createRemoteRelayManager(deps) {
     lastError = "";
     reconnectAttempt = 0;
     emitState();
-    void connect();
+    void connect2();
   }
   function serializeIdentityForDisk(identity) {
     const encSecret = encryptSecretField(identity.hostSecret);
@@ -1746,7 +1799,8 @@ function createRemoteRelayManager(deps) {
       if (!check.ok) continue;
       const sanitized = deps.sanitizeOutgoingEvent ? deps.sanitizeOutgoingEvent(event, data, check.caller) : data;
       if (sanitized === null) continue;
-      sendEncryptedRaw(deviceId, { kind: "event", event, data: sanitized });
+      const outgoing = opts?.pushing?.has(deviceId) ? { ...sanitized, pushPending: true } : sanitized;
+      sendEncryptedRaw(deviceId, { kind: "event", event, data: outgoing });
     }
   }
   function requiredActionForMethod(method) {
@@ -1754,6 +1808,7 @@ function createRemoteRelayManager(deps) {
       case "host.info":
       case "security.confirmReauth":
         return void 0;
+      case "notifications.register":
       case "sessions.list":
       case "sessions.get":
       case "inbox.list":
@@ -1761,6 +1816,7 @@ function createRemoteRelayManager(deps) {
       case "sessions.create":
       case "sessions.forkSafe":
         return "createSessions";
+      case "sessions.models":
       case "agent.send":
         return "sendMessages";
       case "agent.cancel":
@@ -1810,7 +1866,20 @@ function createRemoteRelayManager(deps) {
   async function dispatchRpc(method, params = {}, caller) {
     switch (method) {
       case "host.info":
-        return deps.getHostInfo(caller);
+        return { ...await deps.getHostInfo(caller), ...push ? { supportsPush: true } : {} };
+      case "notifications.register": {
+        const token = params?.token;
+        if (token === "") {
+          pushDevices.delete(caller.deviceId);
+          return { ok: true };
+        }
+        const device = getActiveIdentity()?.devices.find((d) => d.deviceId === caller.deviceId);
+        if (!push || !device || typeof token !== "string" || !/^(?:[0-9a-f]{2}){16,256}$/.test(token)) {
+          throw new Error("\u65E0\u6CD5\u6CE8\u518C\u4EFB\u52A1\u63D0\u9192");
+        }
+        pushDevices.set(caller.deviceId, { token, publicKey: device.publicKey });
+        return { ok: true };
+      }
       case "security.confirmReauth": {
         if (params?.verified === true) {
           reauthRequiredDevices.delete(caller.deviceId);
@@ -1833,6 +1902,11 @@ function createRemoteRelayManager(deps) {
       case "sessions.list": {
         const sessions = await deps.listSessions(caller);
         return { sessions };
+      }
+      case "sessions.models": {
+        const sessionId = String(params?.sessionId || "").trim();
+        if (!sessionId || !deps.listSessionModels) throw new Error("\u65E0\u6CD5\u8BFB\u53D6\u4F1A\u8BDD\u6A21\u578B");
+        return deps.listSessionModels(sessionId, caller);
       }
       case "sessions.get": {
         const sessionId = String(params?.sessionId || "").trim();
@@ -1913,6 +1987,7 @@ function createRemoteRelayManager(deps) {
         return deps.sendAgentPrompt({
           sessionId,
           prompt,
+          ...params?.modelChoice !== void 0 ? { modelChoice: params.modelChoice } : {},
           ...params?.clientRequestId ? { clientRequestId: String(params.clientRequestId).slice(0, 128) } : {},
           attachments
         }, caller);
@@ -2165,6 +2240,7 @@ function createRemoteRelayManager(deps) {
     try {
       const key = deriveSharedKey(identity.privateKeyPem, devicePublicKey);
       sharedKeys.set(deviceId, key);
+      pushDevices.delete(deviceId);
     } catch {
       return;
     }
@@ -2504,7 +2580,7 @@ function createRemoteRelayManager(deps) {
     reconnectAttempt = Math.min(reconnectAttempt + 1, 6);
     reconnectTimer = setTimeout(() => {
       reconnectTimer = null;
-      void connect();
+      void connect2();
     }, delay);
     if (typeof reconnectTimer.unref === "function") reconnectTimer.unref();
   }
@@ -2522,7 +2598,7 @@ function createRemoteRelayManager(deps) {
       }
     }
   }
-  async function connect() {
+  async function connect2() {
     if (stopped || !enabled || !effectiveRelayUrl) return;
     if (secretStorageLocked) {
       lastError = lastError || "\u7CFB\u7EDF\u5B89\u5168\u5B58\u50A8\u4E0D\u53EF\u7528\uFF0C\u5DF2\u963B\u6B62\u8FDE\u63A5";
@@ -2643,6 +2719,7 @@ function createRemoteRelayManager(deps) {
     const prevEnabled = enabled;
     const prevAuthKey = lastAuthKey;
     enabled = cfg.enabled === true;
+    if (!enabled || secretStorageLocked || policyMode === "managed-error") pushDevices.clear();
     relayUrl = String(cfg.relayUrl || "").trim();
     if (secretStorageLocked) {
       closeSocket();
@@ -2700,7 +2777,7 @@ function createRemoteRelayManager(deps) {
       closeSocket();
       reconnectAttempt = 0;
     }
-    await connect();
+    await connect2();
     emitState();
     return getPublicState();
   }
@@ -2715,7 +2792,7 @@ function createRemoteRelayManager(deps) {
     const urlCheck = validateManagedRelayUrl(effectiveRelayUrl, activePolicy);
     if (!urlCheck.ok) throw new Error(urlCheck.error || "\u4E2D\u7EE7\u5730\u5740\u4E0D\u7B26\u5408\u5B89\u5168\u7B56\u7565");
     if (!connected) {
-      await connect();
+      await connect2();
       const deadline = Date.now() + 3e3;
       while (!connected && Date.now() < deadline) {
         await new Promise((r) => setTimeout(r, 100));
@@ -2899,6 +2976,7 @@ function createRemoteRelayManager(deps) {
       sendEncryptedRaw(target, { kind: "event", event: "security.disconnected", data: { reason } });
       sendRaw({ type: "host.disconnectDevice", deviceId: target, reason });
     }
+    pushDevices.delete(target);
     onlineDevices.delete(target);
     auditLogger.record({
       actorSub: dev?.grant?.userSub || activeAccountSub || "",
@@ -2936,6 +3014,7 @@ function createRemoteRelayManager(deps) {
     }
     identity.devices = identity.devices.filter((d) => d.deviceId !== target);
     sharedKeys.delete(target);
+    pushDevices.delete(target);
     onlineDevices.delete(target);
     reauthRequiredDevices.delete(target);
     auditLogger.clearDeviceWindow(target);
@@ -2980,6 +3059,7 @@ function createRemoteRelayManager(deps) {
   }
   async function stop() {
     stopped = true;
+    pushDevices.clear();
     offAuthChange?.();
     offAuthChange = null;
     for (const [k, waiter] of pendingPairRequests) {
@@ -3009,10 +3089,28 @@ function createRemoteRelayManager(deps) {
         if (!scope?.workspacePath) {
           return;
         }
+        const pushing = /* @__PURE__ */ new Set();
+        if (push && enabled && !stopped && event.type === "agent-finished" && event.result?.status === "done") {
+          const key = sha256Hex(sessionId + ":" + runId);
+          if (notifiedRuns.has(key)) return;
+          notifiedRuns.add(key);
+          if (notifiedRuns.size > 512) notifiedRuns.delete(notifiedRuns.values().next().value);
+          for (const [deviceId, registration] of pushDevices) {
+            const check = isDeviceAuthorizedForAction(deviceId, "viewSessions", scope.workspacePath);
+            if (!check.ok || check.device.publicKey !== registration.publicKey) continue;
+            pushing.add(deviceId);
+            const task = sha256Hex(check.caller.hostId + ":" + sessionId);
+            void push(registration.token, task, key).catch(() => false).then((ok) => {
+              if (ok || !onlineDevices.has(deviceId) || pushDevices.get(deviceId) !== registration) return;
+              if (!isDeviceAuthorizedForAction(deviceId, "viewSessions", scope.workspacePath).ok) return;
+              sendEncryptedRaw(deviceId, { kind: "event", event: "task.completed", data: { sessionId, runId } });
+            });
+          }
+        }
         broadcastEventToAuthorized(
           "agent.event",
           { sessionId, runId, event },
-          { workspacePath: scope.workspacePath, requiredAction: "viewSessions" }
+          { workspacePath: scope.workspacePath, requiredAction: "viewSessions", pushing }
         );
       })();
     },
@@ -3050,15 +3148,277 @@ function createRemoteRelayManager(deps) {
 
 // builtin-plugins/dyworker-remote-relay/host/remote-relay-desktop.mts
 import crypto7 from "node:crypto";
-import { promises as fs6 } from "node:fs";
-import os3 from "node:os";
-import path6 from "node:path";
 
-// builtin-plugins/dyworker-remote-relay/host/remote-preview.mts
-import AdmZip from "adm-zip";
-import crypto6 from "node:crypto";
-import { promises as fs5 } from "node:fs";
-import path5 from "node:path";
+// builtin-plugins/dyworker-remote-relay/host/remote-models.mts
+import { createHash } from "node:crypto";
+
+// electron/deepseek-flash.ts
+var DEEPSEEK_FLASH = "deepseek-flash";
+var releaseNames = /* @__PURE__ */ new Set(["deepseek-flash-1214", "deepseek-v4.1-flash-1214"]);
+var flashNames = /* @__PURE__ */ new Set([DEEPSEEK_FLASH, ...releaseNames]);
+function isOfficialDeepSeekFlash(endpoint, bareModel) {
+  if (!flashNames.has(bareModel.toLowerCase())) return false;
+  try {
+    return new URL(endpoint).origin === "https://api.deepseek.com";
+  } catch {
+    return false;
+  }
+}
+
+// electron/model-reasoning.ts
+var reasoningKinds = ["standard", "deepseek", "kimi", "glm", "qwen", "qwen-local", "minimax", "doubao"];
+function reasoningModelKey(endpoint, model) {
+  return JSON.stringify([String(endpoint || "").trim().replace(/\/+$/, ""), String(model || "").trim()]);
+}
+function normalizeReasoningOverrides(value) {
+  const result = [];
+  const seen = /* @__PURE__ */ new Set();
+  for (const item of Array.isArray(value) ? value : []) {
+    if (!item || typeof item !== "object") continue;
+    const endpoint = String(item.endpoint || "").trim();
+    const model = String(item.model || "").trim();
+    const key = reasoningModelKey(endpoint, model);
+    if (!endpoint || !model || seen.has(key) || !Array.isArray(item.options) || !reasoningKinds.includes(item.kind)) continue;
+    const options = [];
+    for (const option of item.options.slice(0, 32)) {
+      const value2 = String(option?.value || "").trim();
+      const label = String(option?.label || "").trim();
+      if (!/^[a-zA-Z0-9_.-]{1,80}$/.test(value2) || !label || label.length > 80 || options.some((entry) => entry.value === value2)) continue;
+      options.push({ value: value2, label });
+    }
+    const defaultEffort = String(item.defaultEffort || "").trim();
+    result.push({
+      endpoint,
+      model,
+      kind: item.kind,
+      options,
+      defaultEffort: options.some((option) => option.value === defaultEffort) ? defaultEffort : ""
+    });
+    seen.add(key);
+  }
+  return result;
+}
+function findReasoningOverride(overrides, endpoint, model) {
+  const key = reasoningModelKey(endpoint, model);
+  return normalizeReasoningOverrides(overrides).find((item) => reasoningModelKey(item.endpoint, item.model) === key);
+}
+var labels = {
+  off: "\u5173\u95ED\u601D\u8003",
+  on: "\u5F00\u542F\u601D\u8003",
+  auto: "\u81EA\u52A8\u51B3\u5B9A",
+  adaptive: "\u81EA\u9002\u5E94\u601D\u8003",
+  minimal: "\u6700\u4F4E",
+  low: "\u4F4E",
+  medium: "\u4E2D",
+  high: "\u9AD8",
+  xhigh: "\u8D85\u9AD8",
+  max: "\u6700\u9AD8",
+  ultra: "\u6781\u9AD8"
+};
+var deepseekMapping = [
+  ["minimal", "low"],
+  ["low", "low"],
+  ["medium", "high"],
+  ["high", "high"],
+  ["xhigh", "high"],
+  ["max", "max"],
+  ["ultra", "max"]
+].map(([requested, actual]) => ({ requested, actual }));
+function reasoningProvider(endpoint) {
+  let host;
+  try {
+    host = new URL(String(endpoint || "").trim()).hostname.toLowerCase();
+  } catch {
+    return null;
+  }
+  if (host === "api.deepseek.com") return "deepseek";
+  if (["api.kimi.com", "api.kimi.ai"].includes(host)) return "kimi";
+  if (["api.moonshot.cn", "api.moonshot.ai"].includes(host)) return "kimi-open";
+  if (host === "open.bigmodel.cn") return "glm";
+  if (["dashscope.aliyuncs.com", "dashscope-intl.aliyuncs.com", "dashscope-us.aliyuncs.com"].includes(host) || host.endsWith(".maas.aliyuncs.com")) return "qwen";
+  if (["api.minimaxi.com", "api.minimax.io"].includes(host)) return "minimax";
+  if (host === "api.openai.com") return "openai";
+  if (host === "generativelanguage.googleapis.com") return "gemini";
+  if (host === "api.x.ai") return "xai";
+  if (/^ark\.[^.]+\.volces\.com$/.test(host)) return "doubao";
+  return null;
+}
+function getModelReasoningConfig({ endpoint = "", provider, model = "", overrides }) {
+  const override = findReasoningOverride(overrides, endpoint, model);
+  if (override) return {
+    kind: override.kind,
+    efforts: override.options.map((option) => option.value),
+    defaultEffort: override.defaultEffort,
+    labels: Object.fromEntries(override.options.map((option) => [option.value, option.label])),
+    aliases: {},
+    source: "custom",
+    description: override.options.length ? "\u4F7F\u7528\u6B64\u63A5\u5165\u5730\u5740\u548C\u6A21\u578B\u7684\u81EA\u5B9A\u4E49\u6863\u4F4D\u3002" : "\u6B64\u6A21\u578B\u5DF2\u8BBE\u4E3A\u4E0D\u652F\u6301\u8C03\u6574\u601D\u8003\u5F3A\u5EA6\u3002"
+  };
+  return getBuiltinReasoningConfig({ endpoint, provider, model });
+}
+function getBuiltinReasoningConfig({ endpoint = "", provider, model = "" }) {
+  const id = provider ?? reasoningProvider(endpoint);
+  const name2 = String(model || "").trim().replace(/\s*\[[\d.]+\s*[kKmM]?\]$/, "").toLowerCase();
+  const config = (kind, efforts, defaultEffort = "", description = "", aliases = {}, customLabels = {}) => ({
+    kind,
+    efforts,
+    defaultEffort,
+    description,
+    aliases,
+    labels: { ...labels, ...customLabels }
+  });
+  switch (id) {
+    case "deepseek":
+      if (isOfficialDeepSeekFlash(endpoint, name2)) {
+        return config(
+          "deepseek",
+          ["off", "low", "high", "max"],
+          "high",
+          "\u9ED8\u8BA4\u4F7F\u7528\u9AD8\u3002\u652F\u6301\u5173\u95ED\u601D\u8003\u3001\u4F4E\u3001\u9AD8\u3001\u6700\u9AD8\u3002",
+          { none: "off", ...Object.fromEntries(deepseekMapping.map((item) => [item.requested, item.actual])) }
+        );
+      }
+      return config(
+        "deepseek",
+        ["low", "high", "max"],
+        "high",
+        "\u601D\u8003\u9ED8\u8BA4\u5F00\u542F\uFF0C\u652F\u6301\u4F4E\u3001\u9AD8\u3001\u6700\u9AD8\u4E09\u6863\uFF0C\u9ED8\u8BA4\u4F7F\u7528\u9AD8\u3002",
+        Object.fromEntries(deepseekMapping.map((item) => [item.requested, item.actual]))
+      );
+    case "kimi":
+    case "kimi-open":
+      if (!name2 || /^(k3|kimi-k3)(?:[-_]|$)/.test(name2)) {
+        return config(
+          "kimi",
+          ["low", "high", "max"],
+          "high",
+          "\u9ED8\u8BA4\u4F7F\u7528\u9AD8\uFF08high\uFF09\u3002\u652F\u6301\u4F4E\u3001\u9AD8\u3001\u6700\u9AD8\u4E09\u6863\u3002",
+          { minimal: "low", minimum: "low", light: "low", medium: "high", xhigh: "max", ultra: "max" }
+        );
+      }
+      if (id === "kimi-open" && /^kimi-k2\.6(?:[-_]|$)/.test(name2)) {
+        return config("kimi", ["off", "on"], "on", "\u8BE5\u6A21\u578B\u652F\u6301\u5F00\u542F\u6216\u5173\u95ED\u601D\u8003\uFF0C\u4E0D\u652F\u6301\u4F4E\u3001\u9AD8\u3001\u6700\u9AD8\u6863\u4F4D\u3002", { none: "off" });
+      }
+      return config("kimi", [], "", "\u8BE5\u6A21\u578B\u4E0D\u63D0\u4F9B\u5DF2\u786E\u8BA4\u53EF\u8C03\u7684\u601D\u8003\u5F3A\u5EA6\u6863\u4F4D\u3002");
+    case "glm":
+      if (/^glm-5\.4(?:[-_]|$)/.test(name2)) {
+        return config(
+          "glm",
+          ["off", "low", "medium", "high", "max"],
+          "high",
+          "\u9ED8\u8BA4\u4F7F\u7528\u589E\u5F3A\u601D\u8003\uFF08high\uFF09\uFF0C\u652F\u6301\u5173\u95ED\u3001\u4F4E\u3001\u4E2D\u3001\u9AD8\u3001\u6700\u9AD8\u4E94\u6863\u3002",
+          { none: "off", minimal: "low", xhigh: "max", ultra: "max" }
+        );
+      }
+      if (!name2 || /^glm-5\.3(?:[-_]|$)/.test(name2)) {
+        return config(
+          "glm",
+          ["low", "high", "max"],
+          "max",
+          "\u9ED8\u8BA4\u4F7F\u7528\u6DF1\u5EA6\u601D\u8003\uFF08max\uFF09\uFF1B\u8BE5\u6A21\u578B\u4E0D\u80FD\u5173\u95ED\u601D\u8003\u3002",
+          {},
+          { low: "\u8F7B\u91CF\u601D\u8003", high: "\u589E\u5F3A\u601D\u8003", max: "\u6DF1\u5EA6\u601D\u8003" }
+        );
+      }
+      if (/^glm-5\.2(?:[-_]|$)/.test(name2)) {
+        return config(
+          "glm",
+          ["off", "high", "max"],
+          "max",
+          "\u9ED8\u8BA4\u4F7F\u7528\u6DF1\u5EA6\u601D\u8003\uFF08max\uFF09\uFF1B\u65E7\u8BBE\u7F6E\u4E2D\u7684\u4F4E\u3001\u4E2D\u5BF9\u5E94\u589E\u5F3A\u601D\u8003\u3002",
+          { none: "off", minimal: "off", low: "high", medium: "high", xhigh: "max" },
+          { high: "\u589E\u5F3A\u601D\u8003", max: "\u6DF1\u5EA6\u601D\u8003" }
+        );
+      }
+      if (/^glm-(5(?:\.[01])?|4\.[567])(?:[-_]|$)/.test(name2)) {
+        return config("glm", ["off", "on"], "", "\u8BE5\u6A21\u578B\u652F\u6301\u601D\u8003\u5F00\u5173\uFF0C\u4E0D\u63D0\u4F9B\u5F3A\u5EA6\u6863\u4F4D\u3002", { none: "off" });
+      }
+      return config("glm", [], "", "\u8BE5\u6A21\u578B\u4E0D\u63D0\u4F9B\u5DF2\u786E\u8BA4\u53EF\u8C03\u7684\u601D\u8003\u5F3A\u5EA6\u6863\u4F4D\u3002");
+    case "qwen":
+      if (/^qwen3[.-]8(?:[-_]|$)/.test(name2)) {
+        return config(
+          "qwen",
+          ["off", "low", "medium", "xhigh"],
+          "xhigh",
+          "\u9ED8\u8BA4\u4F7F\u7528\u8D85\u9AD8\uFF08xhigh\uFF09\u3002\u652F\u6301\u5173\u95ED\u3001\u4F4E\u3001\u4E2D\u3001\u8D85\u9AD8\u3002",
+          { none: "off", minimal: "low", high: "xhigh", max: "xhigh" }
+        );
+      }
+      return config("qwen", [], "", "\u8BE5\u6A21\u578B\u7684\u601D\u8003\u8BBE\u7F6E\u5C1A\u672A\u786E\u8BA4\uFF0C\u4F7F\u7528\u6A21\u578B\u9ED8\u8BA4\u3002");
+    case "minimax":
+      if (/^minimax-m3\.1-flash-preview(?:[-_]|$)/.test(name2)) {
+        return config("minimax", ["low", "medium", "high", "xhigh", "max"], "max", "\u9ED8\u8BA4\u4F7F\u7528\u6700\u9AD8\uFF08max\uFF09\uFF1B\u8BE5\u6A21\u578B\u4E0D\u80FD\u5173\u95ED\u601D\u8003\u3002");
+      }
+      if (!name2 || name2 === "minimax-m3") return config("minimax", ["off", "adaptive"], "adaptive", "\u9ED8\u8BA4\u5F00\u542F\u81EA\u9002\u5E94\u601D\u8003\u3002", { none: "off", on: "adaptive" });
+      return config("minimax", [], "", "\u8BE5\u6A21\u578B\u59CB\u7EC8\u5F00\u542F\u601D\u8003\uFF0C\u4E0D\u63D0\u4F9B\u5DF2\u786E\u8BA4\u53EF\u8C03\u7684\u5F3A\u5EA6\u6863\u4F4D\u3002");
+    case "openai":
+      if (/^gpt-5\.6(?:[-_]|$)/.test(name2)) return config("standard", ["off", "low", "medium", "high", "xhigh", "max"], "medium", "\u9ED8\u8BA4\u4F7F\u7528\u4E2D\uFF08medium\uFF09\u3002", { none: "off" });
+      if (/^gpt-5\.3-codex(?:[-_]|$)/.test(name2)) return config("standard", ["low", "medium", "high", "xhigh"], "", "\u652F\u6301\u4F4E\u3001\u4E2D\u3001\u9AD8\u3001\u8D85\u9AD8\uFF1B\u4E0D\u652F\u6301\u5173\u95ED\u548C\u6700\u9AD8\u3002");
+      if (/^gpt-5\.2(?:[-_]|$)/.test(name2)) return config("standard", ["off", "low", "medium", "high", "xhigh"], "off", "\u9ED8\u8BA4\u5173\u95ED\u601D\u8003\u3002", { none: "off" });
+      return config("standard", [], "", "\u8BE5\u6A21\u578B\u7684\u601D\u8003\u5F3A\u5EA6\u652F\u6301\u8303\u56F4\u5C1A\u672A\u786E\u8BA4\uFF0C\u4F7F\u7528\u6A21\u578B\u9ED8\u8BA4\u3002");
+    case "gemini":
+      if (/^gemini-3\.1-pro(?:[-_]|$)/.test(name2)) return config("standard", ["low", "medium", "high"], "high", "\u9ED8\u8BA4\u4F7F\u7528\u9AD8\uFF08high\uFF09\uFF1B\u4E0D\u80FD\u5173\u95ED\u601D\u8003\u3002", { minimal: "low" });
+      if (/^gemini-3-pro(?:[-_]|$)/.test(name2)) return config("standard", ["low", "high"], "high", "\u9ED8\u8BA4\u4F7F\u7528\u9AD8\uFF08high\uFF09\uFF1B\u4EC5\u652F\u6301\u4F4E\u3001\u9AD8\u3002");
+      if (/^gemini-3-flash(?:[-_]|$)/.test(name2)) return config("standard", ["minimal", "low", "medium", "high"], "high", "\u9ED8\u8BA4\u4F7F\u7528\u9AD8\uFF08high\uFF09\uFF1B\u6700\u4F4E\u6863\u4ECD\u4F1A\u601D\u8003\u3002");
+      if (/^gemini-2\.5-(pro|flash)(?:[-_]|$)/.test(name2)) return config("standard", [...name2.includes("-flash") ? ["off"] : [], "low", "medium", "high"], "", "\u9ED8\u8BA4\u4F7F\u7528\u6A21\u578B\u63A8\u8350\u7684\u601D\u8003\u9884\u7B97\u3002", { none: "off" });
+      return config("standard", [], "", "\u8BE5\u6A21\u578B\u7684\u601D\u8003\u5F3A\u5EA6\u652F\u6301\u8303\u56F4\u5C1A\u672A\u786E\u8BA4\uFF0C\u4F7F\u7528\u6A21\u578B\u9ED8\u8BA4\u3002");
+    case "xai":
+      if (/^grok-4\.[567](?:[-_]|$)/.test(name2)) return config("standard", ["low", "medium", "high", ...name2.startsWith("grok-4.5") ? [] : ["xhigh"]], "high", "\u9ED8\u8BA4\u4F7F\u7528\u9AD8\uFF08high\uFF09\uFF1B\u4E0D\u80FD\u5173\u95ED\u601D\u8003\u3002", name2.startsWith("grok-4.5") ? { xhigh: "high" } : {});
+      return config("standard", [], "", "\u8BE5\u6A21\u578B\u7684\u601D\u8003\u5F3A\u5EA6\u652F\u6301\u8303\u56F4\u5C1A\u672A\u786E\u8BA4\uFF0C\u4F7F\u7528\u6A21\u578B\u9ED8\u8BA4\u3002");
+    case "doubao":
+      if (name2 === "doubao-seed-evolving") return config("doubao", ["off", "low", "medium", "high"], "high", "\u9ED8\u8BA4\u4F7F\u7528\u9AD8\uFF08high\uFF09\uFF1B\u4E0D\u652F\u6301\u81EA\u52A8\u51B3\u5B9A\u662F\u5426\u601D\u8003\u3002", { none: "off", minimal: "off", xhigh: "high", max: "high" });
+      if (name2 === "doubao-seed-1-6-250615") return config("doubao", ["off", "on", "auto"], "", "\u8BE5\u7248\u672C\u652F\u6301\u601D\u8003\u6A21\u5F0F\uFF0C\u4E0D\u652F\u6301\u5F3A\u5EA6\u6863\u4F4D\u3002", { none: "off" });
+      return config("doubao", [], "", "\u8BF7\u786E\u8BA4\u6A21\u578B\u6216\u63A5\u5165\u70B9\u652F\u6301\u7684\u601D\u8003\u8BBE\u7F6E\uFF1B\u5F53\u524D\u4F7F\u7528\u6A21\u578B\u9ED8\u8BA4\u3002");
+    default:
+      if (id === "qwen-local") {
+        return config(
+          "qwen-local",
+          ["off", "low", "medium", "xhigh"],
+          "xhigh",
+          "\u9ED8\u8BA4\u5F00\u542F\u601D\u8003\u5E76\u4F7F\u7528\u8D85\u9AD8\uFF08xhigh\uFF09\uFF1B\u9700\u672C\u5730\u670D\u52A1\u652F\u6301\u5BF9\u5E94\u8BBE\u7F6E\u3002",
+          { none: "off", on: "xhigh", minimal: "low", high: "xhigh", max: "xhigh" }
+        );
+      }
+      return { ...config("standard", [], "", "\u5C1A\u672A\u786E\u8BA4\u6B64\u670D\u52A1\u548C\u6A21\u578B\u652F\u6301\u54EA\u4E9B\u6863\u4F4D\u3002\u53EF\u7BA1\u7406\u6863\u4F4D\uFF0C\u6216\u4F7F\u7528\u6A21\u578B\u9ED8\u8BA4\u3002"), source: "unknown" };
+  }
+}
+function selectedReasoningEffort(config, effort) {
+  const raw = String(effort || "").trim();
+  if (config.efforts.includes(raw)) return raw;
+  const alias = config.aliases[raw];
+  return alias && config.efforts.includes(alias) ? alias : config.defaultEffort;
+}
+
+// electron/session-model.mts
+function modelSelection(settings, profileId, useProfileKey = false) {
+  if (!settings?.endpoint || !settings?.model) return void 0;
+  const matchesCredential = (item) => item.endpoint === settings.endpoint && item.apiKey === settings.apiKey;
+  const profile = settings.profiles?.find((item) => matchesCredential(item) && item.model === settings.model) || settings.profiles?.find(matchesCredential);
+  const id = profileId || profile?.id;
+  return {
+    profileId: id,
+    endpoint: settings.endpoint,
+    model: settings.model,
+    reasoningEffort: settings.reasoningEffort || "",
+    ...useProfileKey ? { useProfileKey: true } : {}
+  };
+}
+function settingsForSession(settings, session) {
+  const selection = session?.modelSelection;
+  if (!selection) return settings;
+  const profiles = settings.profiles || [];
+  const matches = (item) => item.endpoint === selection.endpoint && item.model === selection.model;
+  const profile = profiles.find((item) => item.id === selection.profileId && item.endpoint === selection.endpoint) || (!selection.useProfileKey ? profiles.find(matches) : void 0);
+  return {
+    ...settings,
+    endpoint: selection.endpoint,
+    model: selection.model,
+    apiKey: profile?.apiKey ?? (!selection.useProfileKey && matches(settings) ? settings.apiKey : ""),
+    ...profile?.transcriptionEndpoint !== void 0 ? { transcriptionEndpoint: profile.transcriptionEndpoint } : {},
+    ...profile?.transcriptionModel ? { transcriptionModel: profile.transcriptionModel } : {},
+    reasoningEffort: selection.reasoningEffort
+  };
+}
 
 // builtin-plugins/dyworker-remote-relay/host/remote-agent-guard.mts
 import crypto5 from "node:crypto";
@@ -3629,7 +3989,171 @@ async function verifyApprovalBinding(binding, expectedContentHash) {
   return { ok: true };
 }
 
+// builtin-plugins/dyworker-remote-relay/host/remote-models.mts
+function remoteModels(settings, session, policy, discovered = []) {
+  const current = settingsForSession(settings, session);
+  const profiles = Array.isArray(settings.profiles) ? settings.profiles : [];
+  const selections = /* @__PURE__ */ new Map();
+  const choices = [];
+  function add(source, profileId, name2) {
+    if (!source?.endpoint || !source.model || !validateRemoteModelEndpoint(source.endpoint, policy).ok) return;
+    const selection = modelSelection({ ...settings, ...source }, profileId, !!profileId);
+    if (!selection) return;
+    const id = createHash("sha256").update(JSON.stringify([selection.profileId, selection.endpoint, selection.model])).digest("hex");
+    if (selections.has(id)) return id;
+    const config = getModelReasoningConfig({ ...selection, overrides: settings.reasoningOverrides });
+    const efforts = config.efforts.map((value) => ({ value, label: config.labels[value] || value }));
+    if (efforts.length && !config.defaultEffort) efforts.unshift({ value: "", label: "\u6A21\u578B\u9ED8\u8BA4" });
+    selections.set(id, selection);
+    choices.push({
+      id,
+      name: name2 && name2 !== selection.model ? name2 + " \xB7 " + selection.model : selection.model,
+      effort: selectedReasoningEffort(config, selection.reasoningEffort),
+      efforts
+    });
+    return id;
+  }
+  const profile = profiles.find((p) => p.id === session.modelSelection?.profileId && p.endpoint === current.endpoint) ?? (!session.modelSelection?.useProfileKey ? profiles.find((p) => p.endpoint === current.endpoint && p.model === current.model && p.apiKey === current.apiKey) : void 0);
+  const selectedId = session.modelSelection?.useProfileKey && !profile ? void 0 : add(current, profile?.id, profile?.name);
+  add(settings);
+  for (const p of profiles) add(p, p.id, p.name);
+  if (selectedId && profile) {
+    for (const model of discovered) {
+      if (!profiles.some((p) => p.endpoint === profile.endpoint && p.apiKey === profile.apiKey && p.model === model)) {
+        add({ ...profile, model, reasoningEffort: "" }, profile.id);
+      }
+    }
+  }
+  return {
+    catalog: { selectedId, choices },
+    discoveryProfile: selectedId ? profile : void 0,
+    resolve(input) {
+      const { id, effort } = input || {};
+      const choice = choices.find((item) => item.id === id);
+      const selection = selections.get(id);
+      if (!choice || !selection) throw new Error("\u6A21\u578B\u914D\u7F6E\u5DF2\u53D8\u66F4\uFF0C\u8BF7\u91CD\u65B0\u6253\u5F00\u4F1A\u8BDD\u9009\u62E9\u6A21\u578B");
+      if (effort !== "" && !choice.efforts.some((item) => item.value === effort)) {
+        throw new Error("\u8BE5\u6A21\u578B\u4E0D\u652F\u6301\u6240\u9009\u601D\u8003\u5F3A\u5EA6\uFF0C\u8BF7\u91CD\u65B0\u9009\u62E9");
+      }
+      return { ...selection, reasoningEffort: effort };
+    }
+  };
+}
+
+// electron/agent/model-discovery.mts
+function normalizeModelEndpoint(endpoint) {
+  const value = String(endpoint || "").trim();
+  if (!value) return "";
+  try {
+    const url = new URL(value);
+    if (url.hostname === "api.deepseek.com" && (url.pathname === "" || url.pathname === "/")) {
+      url.pathname = "/responses";
+      url.search = "";
+      url.hash = "";
+      return url.toString();
+    }
+  } catch {
+  }
+  return value;
+}
+var SERVER_LIST_MODELS_TIMEOUT_MS = 15e3;
+function readServerContextLimit(entry) {
+  if (!entry || typeof entry !== "object") return null;
+  for (const raw of [entry.max_model_len, entry.context_length, entry.context_window, entry.max_context_length]) {
+    const value = Number(raw);
+    if (Number.isFinite(value) && value > 0) return Math.floor(value);
+  }
+  return null;
+}
+function modelsUrlFromEndpoint(endpoint) {
+  try {
+    const url = new URL(normalizeModelEndpoint(endpoint));
+    if (!/^https?:$/.test(url.protocol)) return "";
+    if (!/\/(chat\/completions|responses|completions)\/?$/.test(url.pathname)) return "";
+    url.pathname = url.pathname.replace(/\/(chat\/completions|responses|completions)\/?$/, "/models");
+    url.search = "";
+    url.hash = "";
+    return url.toString();
+  } catch {
+    return "";
+  }
+}
+async function listServerModels({ endpoint, apiKey = "", fetchImpl = fetch }) {
+  const url = modelsUrlFromEndpoint(endpoint);
+  if (!url) {
+    return {
+      ok: false,
+      error: "\u65E0\u6CD5\u4ECE\u670D\u52A1\u5730\u5740\u63A8\u5BFC\u6A21\u578B\u5217\u8868\u63A5\u53E3\uFF1A\u8BF7\u586B\u5199\u5B8C\u6574\u7684 Chat Completions \u5730\u5740\uFF08\u5982 https://api.example.com/v1/chat/completions\uFF09"
+    };
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), SERVER_LIST_MODELS_TIMEOUT_MS);
+  let response;
+  try {
+    response = await fetchImpl(url, {
+      headers: apiKey ? { Authorization: `Bearer ${apiKey}` } : {},
+      signal: controller.signal
+    });
+  } catch (error) {
+    const aborted = error?.name === "AbortError";
+    return { ok: false, error: aborted ? "\u83B7\u53D6\u6A21\u578B\u5217\u8868\u8D85\u65F6\uFF0815 \u79D2\u65E0\u54CD\u5E94\uFF09\uFF0C\u670D\u52A1\u5730\u5740\u53EF\u80FD\u4E0D\u53EF\u8FBE" : `\u65E0\u6CD5\u8FDE\u63A5\u670D\u52A1\u5730\u5740\uFF1A${error?.message || error}` };
+  } finally {
+    clearTimeout(timer);
+  }
+  let text = "";
+  try {
+    text = await response.text();
+  } catch {
+    text = "";
+  }
+  const detail = text.replace(/\s+/g, " ").slice(0, 300);
+  let payload = null;
+  try {
+    payload = JSON.parse(text);
+  } catch {
+    payload = null;
+  }
+  if (!response.ok) {
+    if (response.status === 401 || response.status === 403) {
+      return { ok: false, status: response.status, error: `\u5BC6\u94A5\u88AB\u62D2\u7EDD\uFF08HTTP ${response.status}\uFF09\uFF1A${detail || "\u8BF7\u68C0\u67E5 API Key \u662F\u5426\u6B63\u786E\u3001\u662F\u5426\u8FC7\u671F\u6216\u6743\u9650\u4E0D\u8DB3"}` };
+    }
+    if (response.status === 404) {
+      return { ok: false, status: response.status, error: `\u8BE5\u670D\u52A1\u672A\u63D0\u4F9B\u6A21\u578B\u5217\u8868\u63A5\u53E3\uFF08HTTP 404\uFF09\uFF1A${detail || "\u53EF\u624B\u52A8\u586B\u5199\u6A21\u578B\u540D\u79F0\uFF0C\u6216\u786E\u8BA4\u670D\u52A1\u5730\u5740\u662F\u5426\u6B63\u786E"}` };
+    }
+    if (response.status === 429) {
+      return { ok: false, status: response.status, error: `\u8BF7\u6C42\u88AB\u9650\u6D41\uFF08HTTP 429\uFF09\uFF1A${detail || "\u8BF7\u7A0D\u540E\u91CD\u8BD5"}` };
+    }
+    return { ok: false, status: response.status, error: `\u83B7\u53D6\u6A21\u578B\u5217\u8868\u5931\u8D25\uFF08HTTP ${response.status}\uFF09\uFF1A${detail || "\u670D\u52A1\u53EF\u8FBE\uFF0C\u4F46\u8BF7\u6C42\u672A\u88AB\u63A5\u53D7"}` };
+  }
+  const rows = Array.isArray(payload?.data) ? payload.data : Array.isArray(payload?.models) ? payload.models : Array.isArray(payload) ? payload : null;
+  if (!rows) {
+    return { ok: false, error: `\u670D\u52A1\u8FD4\u56DE\u7684\u5185\u5BB9\u4E0D\u662F\u6A21\u578B\u5217\u8868\uFF08\u7F3A\u5C11 data \u5B57\u6BB5\uFF09\uFF1A${detail ? `${detail.slice(0, 120)}\u2026` : "\u54CD\u5E94\u4E3A\u7A7A"}\uFF0C\u8BF7\u624B\u52A8\u586B\u5199\u6A21\u578B\u540D\u79F0` };
+  }
+  const seen = /* @__PURE__ */ new Set();
+  const models = [];
+  for (const row of rows) {
+    const id = String(row?.id || String(row?.name || "").replace(/^models\//, "")).trim();
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    const limit = readServerContextLimit(row);
+    models.push({ id, ...limit ? { contextLimit: limit } : {} });
+  }
+  if (!models.length) {
+    return { ok: false, error: "\u670D\u52A1\u8FD4\u56DE\u7684\u6A21\u578B\u5217\u8868\u4E3A\u7A7A\uFF1A\u8BF7\u786E\u8BA4\u8BE5\u5BC6\u94A5\u540D\u4E0B\u6709\u53EF\u7528\u6A21\u578B\uFF08\u5982\u767E\u70BC\u9700\u5148\u5F00\u901A\u5BF9\u5E94\u6A21\u578B\u670D\u52A1\uFF09" };
+  }
+  return { ok: true, count: models.length, models };
+}
+
+// builtin-plugins/dyworker-remote-relay/host/remote-relay-desktop.mts
+import { promises as fs6 } from "node:fs";
+import os3 from "node:os";
+import path6 from "node:path";
+
 // builtin-plugins/dyworker-remote-relay/host/remote-preview.mts
+import AdmZip from "adm-zip";
+import crypto6 from "node:crypto";
+import { promises as fs5 } from "node:fs";
+import path5 from "node:path";
 var MAX_SINGLE_UPLOAD_BYTES = 6 * 1024 * 1024;
 var MAX_TOTAL_UPLOAD_BYTES = 8 * 1024 * 1024;
 var TEXT_SEGMENT_CHARS = 12e3;
@@ -5400,7 +5924,25 @@ function createDesktopRemoteRelayHandlers(deps) {
   } = deps;
   const readLocalImage = deps.readLocalImageForModel ?? (async () => ({ ok: false, error: "\u672A\u6CE8\u5165\u56FE\u7247\u5B89\u5168\u91CD\u7F16\u7801\u80FD\u529B" }));
   const resolveContextLimit = deps.resolveModelContextLimit ?? (() => 128e3);
-  const resolveSessionSettings = deps.settingsForSession ?? ((baseSettings) => baseSettings);
+  const resolveSessionSettings = deps.settingsForSession ?? settingsForSession;
+  const discovered = /* @__PURE__ */ new Map();
+  async function modelsFor(settings, session, caller, discover = false) {
+    const policy = getPolicy(caller);
+    const base = remoteModels(settings, session, policy);
+    const profile = base.discoveryProfile;
+    if (!profile) return base;
+    const key = crypto7.createHash("sha256").update(JSON.stringify([profile.id, profile.endpoint, profile.apiKey])).digest("hex");
+    let entry = discovered.get(key);
+    if (discover && (!entry || entry.until < Date.now())) {
+      const result = await listServerModels(profile).catch(() => null);
+      if (result?.ok) {
+        entry = { until: Date.now() + 3e5, models: result.models.slice(0, 200).map((m) => m.id) };
+        if (discovered.size >= 32) discovered.delete(discovered.keys().next().value);
+        discovered.set(key, entry);
+      }
+    }
+    return entry && entry.until >= Date.now() ? remoteModels(settings, session, policy, entry.models) : base;
+  }
   function collectLivePendingItems(sessionTitleMap, caller) {
     const items = [];
     for (const [sessionId, agentState] of activeAgents.entries()) {
@@ -5728,7 +6270,9 @@ ${access.summaryText || "\u65E0\u6CD5\u5728\u7535\u8111\u7AEF\u81EA\u52A8\u5B89\
       manifest: auth.manifest
     };
   }
-  function formatSessionDetail(session, caller) {
+  async function formatSessionDetail(session, caller) {
+    const settings = !caller || caller.effective.actions.sendMessages ? await readSettings().catch(() => null) : null;
+    const catalog = settings ? (await modelsFor(settings, session, caller)).catalog : void 0;
     const id = String(session?.id || "");
     const policy = getPolicy(caller);
     const agentState = activeAgents.get(id);
@@ -5792,6 +6336,7 @@ ${access.summaryText || "\u65E0\u6CD5\u5728\u7535\u8111\u7AEF\u81EA\u52A8\u5B89\
       running: isSessionBusy(id),
       ...agentState?.runId ? { activeRunId: String(agentState.runId) } : {},
       ...isMixedSession ? { isMixedSession: true, filteredMessageCount: filteredCount } : {},
+      ...catalog?.choices.length ? { modelCatalog: catalog } : {},
       messages,
       pendingApprovals,
       pendingQuestions
@@ -5912,6 +6457,12 @@ ${access.summaryText || "\u65E0\u6CD5\u5728\u7535\u8111\u7AEF\u81EA\u52A8\u5B89\
       const sessions = await readAllSessions();
       return (Array.isArray(sessions) ? sessions : []).filter((s) => s?.archived !== true && isSessionAllowedForCaller(s, caller)).sort((a, b) => String(b?.updatedAt || "").localeCompare(String(a?.updatedAt || ""))).slice(0, 80).map((s) => summarizeSession(s, caller));
     },
+    async listSessionModels(sessionId, caller) {
+      if (caller && !caller.effective.actions.viewSessions) throw new Error("\u65E0\u6743\u8BFB\u53D6\u4F1A\u8BDD\u6A21\u578B");
+      const target = await readSessionById(sessionId);
+      if (!target || !isSessionAllowedForCaller(target, caller)) throw new Error("\u672A\u627E\u5230\u6307\u5B9A\u4F1A\u8BDD\u6216\u65E0\u6743\u8BBF\u95EE");
+      return (await modelsFor(await readSettings(), target, caller, true)).catalog;
+    },
     async getSession(sessionId, caller) {
       const target = await readSessionById(sessionId);
       if (!target) return null;
@@ -5948,7 +6499,7 @@ ${access.summaryText || "\u65E0\u6CD5\u5728\u7535\u8111\u7AEF\u81EA\u52A8\u5B89\
       ctx.remoteRelay?.notifySessionsUpdated(nextSession.id);
       return formatSessionDetail(nextSession, caller);
     },
-    async sendAgentPrompt({ sessionId, prompt, clientRequestId, attachments = [] }, caller) {
+    async sendAgentPrompt({ sessionId, prompt, clientRequestId, modelChoice, attachments = [] }, caller) {
       await ctx.sessions.flush?.().catch(() => {
       });
       let session = await readSessionById(sessionId);
@@ -5965,6 +6516,10 @@ ${access.summaryText || "\u65E0\u6CD5\u5728\u7535\u8111\u7AEF\u81EA\u52A8\u5B89\
         }
       }
       const baseSettings = await readSettings();
+      if (modelChoice !== void 0) {
+        const models = await modelsFor(baseSettings, session, caller);
+        session = { ...session, modelSelection: models.resolve(modelChoice) };
+      }
       const sessionSettings = resolveSessionSettings(baseSettings || {}, session);
       const policy = getPolicy(caller);
       if (caller) {
@@ -6058,7 +6613,8 @@ ${access.summaryText || "\u65E0\u6CD5\u5728\u7535\u8111\u7AEF\u81EA\u52A8\u5B89\
       await saveExistingSession(session);
       await ctx.sessions.flush?.().catch(() => {
       });
-      broadcastSessionsUpdated({ sessionId, userMessage, title: session.title });
+      if (modelChoice !== void 0) broadcastSessionsUpdated(sessionId);
+      else broadcastSessionsUpdated({ sessionId, userMessage, title: session.title });
       ctx.remoteRelay?.notifySessionsUpdated(sessionId);
       const win = getMainWindow();
       const sender = win && !win.isDestroyed() ? win.webContents : null;

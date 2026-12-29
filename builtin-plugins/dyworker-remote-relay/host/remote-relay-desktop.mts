@@ -1,6 +1,9 @@
 // 桌面版远程中继适配器：把 Electron 主进程的会话、代理执行、收件箱与工作区文件能力
 // 收敛适配给 ctx.remoteRelay（12 个 RPC 指令），避免把大量胶水代码堆进 main.mts。
 import crypto from "node:crypto";
+import { remoteModels } from "./remote-models.mts";
+import { listServerModels } from "../../../electron/agent/model-discovery.mts";
+import { settingsForSession } from "../../../electron/session-model.mts";
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -196,7 +199,26 @@ export function createDesktopRemoteRelayHandlers(deps: {
   } = deps;
   const readLocalImage = deps.readLocalImageForModel ?? (async () => ({ ok: false, error: "未注入图片安全重编码能力" }));
   const resolveContextLimit = deps.resolveModelContextLimit ?? (() => 128000);
-  const resolveSessionSettings = deps.settingsForSession ?? ((baseSettings: any) => baseSettings);
+  const resolveSessionSettings = deps.settingsForSession ?? settingsForSession;
+  // 仅在用户主动展开列表时查询当前服务，聊天同步和流式刷新不发起额外的外部请求。
+  const discovered = new Map<string, { until: number; models: string[] }>();
+  async function modelsFor(settings: any, session: any, caller?: RemoteCallerContext, discover = false) {
+    const policy = getPolicy(caller);
+    const base = remoteModels(settings, session, policy);
+    const profile = base.discoveryProfile;
+    if (!profile) return base;
+    const key = crypto.createHash("sha256").update(JSON.stringify([profile.id, profile.endpoint, profile.apiKey])).digest("hex");
+    let entry = discovered.get(key);
+    if (discover && (!entry || entry.until < Date.now())) {
+      const result = await listServerModels(profile).catch(() => null);
+      if (result?.ok) {
+        entry = { until: Date.now() + 300_000, models: result.models.slice(0, 200).map(m => m.id) };
+        if (discovered.size >= 32) discovered.delete(discovered.keys().next().value);
+        discovered.set(key, entry);
+      }
+    }
+    return entry && entry.until >= Date.now() ? remoteModels(settings, session, policy, entry.models) : base;
+  }
 
   function collectLivePendingItems(sessionTitleMap: Map<string, string>, caller?: RemoteCallerContext) {
     const items: any[] = [];
@@ -562,7 +584,9 @@ export function createDesktopRemoteRelayHandlers(deps: {
     };
   }
 
-  function formatSessionDetail(session: any, caller?: RemoteCallerContext) {
+  async function formatSessionDetail(session: any, caller?: RemoteCallerContext) {
+    const settings = !caller || caller.effective.actions.sendMessages ? await readSettings().catch(() => null) : null;
+    const catalog = settings ? (await modelsFor(settings, session, caller)).catalog : undefined;
     const id = String(session?.id || "");
     const policy = getPolicy(caller);
     const agentState = activeAgents.get(id);
@@ -638,6 +662,7 @@ export function createDesktopRemoteRelayHandlers(deps: {
       running: isSessionBusy(id),
       ...(agentState?.runId ? { activeRunId: String(agentState.runId) } : {}),
       ...(isMixedSession ? { isMixedSession: true, filteredMessageCount: filteredCount } : {}),
+      ...(catalog?.choices.length ? { modelCatalog: catalog } : {}),
       messages,
       pendingApprovals,
       pendingQuestions,
@@ -780,6 +805,13 @@ export function createDesktopRemoteRelayHandlers(deps: {
         .map((s: any) => summarizeSession(s, caller));
     },
 
+    async listSessionModels(sessionId: string, caller?: RemoteCallerContext) {
+      if (caller && !caller.effective.actions.viewSessions) throw new Error("无权读取会话模型");
+      const target = await readSessionById(sessionId);
+      if (!target || !isSessionAllowedForCaller(target, caller)) throw new Error("未找到指定会话或无权访问");
+      return (await modelsFor(await readSettings(), target, caller, true)).catalog;
+    },
+
     async getSession(sessionId: string, caller?: RemoteCallerContext) {
       const target = await readSessionById(sessionId);
       if (!target) return null;
@@ -819,7 +851,8 @@ export function createDesktopRemoteRelayHandlers(deps: {
       return formatSessionDetail(nextSession, caller);
     },
 
-    async sendAgentPrompt({ sessionId, prompt, clientRequestId, attachments = [] }: {
+    async sendAgentPrompt({ sessionId, prompt, clientRequestId, modelChoice, attachments = [] }: {
+      modelChoice?: unknown;
       sessionId: string;
       prompt: string;
       clientRequestId?: string;
@@ -843,6 +876,10 @@ export function createDesktopRemoteRelayHandlers(deps: {
       }
 
       const baseSettings = await readSettings();
+      if (modelChoice !== undefined) {
+        const models = await modelsFor(baseSettings, session, caller);
+        session = { ...session, modelSelection: models.resolve(modelChoice) };
+      }
       const sessionSettings = resolveSessionSettings(baseSettings || {}, session);
       const policy = getPolicy(caller);
       if (caller) {
@@ -947,7 +984,9 @@ export function createDesktopRemoteRelayHandlers(deps: {
       };
       await saveExistingSession(session);
       await ctx.sessions.flush?.().catch(() => {});
-      broadcastSessionsUpdated({ sessionId, userMessage, title: session.title });
+      // 仅追加消息的桌面快捷路径不会同步模型，切换时让桌面重新读取完整会话。
+      if (modelChoice !== undefined) broadcastSessionsUpdated(sessionId);
+      else broadcastSessionsUpdated({ sessionId, userMessage, title: session.title });
       ctx.remoteRelay?.notifySessionsUpdated(sessionId);
 
       const win = getMainWindow();
